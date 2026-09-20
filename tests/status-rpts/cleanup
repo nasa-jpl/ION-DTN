@@ -6,4 +6,5 @@
 echo "Cleaning up old ION..."
 export ION_NODE_LIST_DIR=$PWD
 killm f
-rm -f 3.ipn.ltp/ion.log
+rm -f ion_nodes
+rm -f 3.ipn.udp/ion.log
