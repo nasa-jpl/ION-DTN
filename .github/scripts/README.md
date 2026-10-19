@@ -270,27 +270,31 @@ and determine overall test status.
 **Usage:**
 
 ```bash
-generate-test-summary.sh --platform <arc|solaris> [--artifact-pattern <pattern>]
+generate-test-summary.sh --platform <arc|asan|solaris|rtems> [--artifact-pattern <pattern>]
 ```
 
 **Parameters:**
 
 - `--platform <value>` (optional, default: "solaris"): Platform type
   - `arc` - Generate summary for Arc workflow (per-runner status with batches)
+  - `asan` - Generate summary for ASAN workflow (per-runner status with batches;
+    rows are labeled `asan-<os>` and the status context is `ci/asan-arc-runner-set-<os>`,
+    so ASAN results never share an identifier with ARC results)
   - `solaris` - Generate summary for Solaris workflow (per-job status)
+  - `rtems` - Generate summary for RTEMS workflow (matrix combination status)
 - `--artifact-pattern <pattern>` (optional, default: "all-artifacts/test-results-*"):
   Glob pattern for artifact directories
 
 **Output (to $GITHUB_OUTPUT):**
 
 - `status` - Overall test status ("success" or "failure")
-- `status_payload` - (Arc only) JSON array of per-runner status objects
+- `status_payload` - (Arc and ASAN only) JSON array of per-runner status objects
   for set-pr-status action
 
 **Output (to $GITHUB_STEP_SUMMARY):**
 
 - Markdown table showing test results per job (Solaris)
-  or per runner/batch (Arc)
+  or per runner/batch (Arc, ASAN)
 - Columns: Result,
   Failed Tests,
   Skipped Tests
@@ -306,6 +310,8 @@ generate-test-summary.sh --platform <arc|solaris> [--artifact-pattern <pattern>]
 
 - [`.github/workflows/ci-workflow-arc.yml`](../workflows/ci-workflow-arc.yml)
   (aggregate-results job)
+- [`.github/workflows/ci-asan-tests.yml`](../workflows/ci-asan-tests.yml)
+  (aggregate-results job, `--platform asan`)
 - [`.github/workflows/ci-workflow-solaris.yml`](../workflows/ci-workflow-solaris.yml)
   (aggregate-results job)
 
@@ -316,11 +322,19 @@ generate-test-summary.sh --platform <arc|solaris> [--artifact-pattern <pattern>]
 generate-test-summary.sh --platform arc \
   --artifact-pattern "all-artifacts/test-results-*"
 
+# Generate ASAN workflow summary
+generate-test-summary.sh --platform asan \
+  --artifact-pattern "all-artifacts/asan-test-results-*-batch-*"
+
 # Generate Solaris workflow summary (default)
 generate-test-summary.sh --platform solaris
 ```
 
-**Status Payload Format (Arc only):**
+**Status Payload Format (Arc and ASAN):**
+
+The ASAN platform uses the same format, but each object's `runner` is `asan-<os>`
+and its `context` uses the `ci/asan-arc-runner-set-` prefix (e.g. `asan-u24` /
+`ci/asan-arc-runner-set-u24`). The step-summary heading is `## 📊 ASAN Test Overview`.
 
 ```json
 [
@@ -345,7 +359,7 @@ generate-test-summary.sh --platform solaris
 
 - Parses progress files from test artifact directories
 - Sets overall status to "failure" if any test fails or no results found
-- Arc platform generates per-runner status for fine-grained PR status checks
+- Arc and ASAN platforms generate per-runner status for fine-grained PR status checks
 - Solaris platform generates single overall status
 - Falls back gracefully when run outside GitHub Actions (for local testing)
 

@@ -54,6 +54,7 @@ RUN microdnf install -y oracle-epel-release-el9 \
     libffi-devel \
     xz-devel \
     wget \
+    iputils \
     gh \
     git-lfs \
     clang \

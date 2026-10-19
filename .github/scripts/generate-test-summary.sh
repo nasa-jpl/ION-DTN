@@ -34,7 +34,7 @@ while [[ $# -gt 0 ]]; do
         ;;
     *)
         echo "ERROR: Unknown argument $1" >&2
-        echo "Usage: $0 --platform (arc|solaris|rtems) \\" >&2
+        echo "Usage: $0 --platform (arc|asan|solaris|rtems) \\" >&2
         echo "       [--artifact-pattern <pattern>] \\" >&2
         echo "       [--active-runners <count>] \\" >&2
         echo "       [--is-cancelled] \\" >&2
@@ -45,8 +45,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Validate platform
-if [[ "$PLATFORM" != "arc" && "$PLATFORM" != "solaris" && "$PLATFORM" != "rtems" ]]; then
-    echo "ERROR: Invalid platform '$PLATFORM'. Must be 'arc', 'solaris', or 'rtems'." >&2
+if [[ "$PLATFORM" != "arc" && "$PLATFORM" != "asan" && "$PLATFORM" != "solaris" && "$PLATFORM" != "rtems" ]]; then
+    echo "ERROR: Invalid platform '$PLATFORM'. Must be 'arc', 'asan', 'solaris', or 'rtems'." >&2
     exit 1
 fi
 
@@ -72,6 +72,23 @@ fi
 # Build URL back to workflow run
 WORKFLOW_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
+# Per-platform parameters for the Arc/ASAN family (they share table shape and parsing)
+ARTIFACT_REGEX=""
+DISPLAY_PREFIX=""
+CONTEXT_PREFIX=""
+HEADING=""
+if [[ "$PLATFORM" == "arc" ]]; then
+    ARTIFACT_REGEX='^test-results-arc-runner-set-(.+)-[0-9]{8}-[0-9]{6}-batch-[0-9]+$'
+    DISPLAY_PREFIX=""
+    CONTEXT_PREFIX="ci/arc-runner-set-"
+    HEADING="## 📊 Arc Test Overview"
+elif [[ "$PLATFORM" == "asan" ]]; then
+    ARTIFACT_REGEX='^asan-test-results-arc-runner-set-(.+)-[0-9]{8}-[0-9]{6}-batch-[0-9]+$'
+    DISPLAY_PREFIX="asan-"
+    CONTEXT_PREFIX="ci/asan-arc-runner-set-"
+    HEADING="## 📊 ASAN Test Overview"
+fi
+
 # Initialize based on platform
 if [[ "$PLATFORM" == "solaris" ]]; then
     {
@@ -87,7 +104,7 @@ elif [[ "$PLATFORM" == "rtems" ]]; then
     } >>"$GITHUB_STEP_SUMMARY"
 else
     {
-        echo "## 📊 Arc Test Overview"
+        echo "$HEADING"
         echo "| Runner | Batch | Result | Failed Tests | Skipped Tests |"
         echo "|--------|-------|--------|--------------|---------------|"
     } >>"$GITHUB_STEP_SUMMARY"
@@ -156,24 +173,35 @@ for dir in "${ARTIFACT_DIRS[@]}"; do
             # Append row to table
             echo "| Batch $BATCH | $RESULT | $FAILED | $SKIPPED |" >>"$GITHUB_STEP_SUMMARY"
 
-        elif [[ "$PLATFORM" == "arc" ]]; then
-            # Arc: extract runner and batch from artifact name
-            # Expected pattern: test-results-arc-runner-set-{os_name}-{timestamp}-batch-{N}
+        elif [[ "$PLATFORM" == "arc" || "$PLATFORM" == "asan" ]]; then
+            # Arc/ASAN: extract runner and batch from artifact name
+            # Arc:  test-results-arc-runner-set-{os_name}-{timestamp}-batch-{N}
+            # ASAN: asan-test-results-arc-runner-set-{os_name}-{timestamp}-batch-{N}
             # where {timestamp} is YYYYMMDD-HHMMSS and {os_name} is u22, u24, ol8, etc.
             BASENAME=$(basename "$dir")
 
-            # Extract runner OS name (strip "arc-runner-set-" prefix to get just the OS name)
-            RUNNER=$(echo "$BASENAME" | sed -E 's/test-results-arc-runner-set-(.+)-[0-9]{8}-[0-9]{6}-batch-.*/\1/')
+            # Extract runner OS name with an anchored regex so ASAN artifacts
+            # cannot cross-match the arc pattern (or vice versa)
+            RUNNER=$(echo "$BASENAME" | sed -E -n "s/$ARTIFACT_REGEX/\1/p")
+            BATCH=$(echo "$BASENAME" | sed -E -n 's/^.*-batch-([0-9]+)$/\1/p')
 
-            # Extract batch number (after "batch-")
-            BATCH=$(echo "$BASENAME" | sed -E 's/.*-batch-([0-9]+)/\1/')
+            # Sanity-check the extracted tokens; treat non-matching dirs as unusable
+            if [[ ! "$RUNNER" =~ ^[a-z0-9]+$ ]] || [[ ! "$BATCH" =~ ^[0-9]+$ ]]; then
+                echo "::warning::Skipping artifact dir with unrecognized name: $BASENAME" >&2
+                OVERALL_STATUS="failure"
+                continue
+            fi
+
+            # Display/key prefix so ASAN results never share an identifier with ARC
+            DISPLAY_RUNNER="${DISPLAY_PREFIX}${RUNNER}"
+            KEY_RUNNER="${DISPLAY_PREFIX}${RUNNER}"
 
             # Find progress file (may have different naming patterns)
             # Arc uses "progress" (no extension), Solaris uses "progress-batch-N.txt"
             PROGRESS_FILE=$(find "$dir" -name "progress*" -type f | head -n 1)
 
             # Track that this runner completed this specific batch
-            processed_arc_batches["${RUNNER}-${BATCH}"]="true"
+            processed_arc_batches["${KEY_RUNNER}-${BATCH}"]="true"
 
             if [ -n "$PROGRESS_FILE" ] && [ -f "$PROGRESS_FILE" ]; then
                 # Extract Failed Tests list
@@ -192,35 +220,35 @@ for dir in "${ARTIFACT_DIRS[@]}"; do
                 # Determine row result
                 if [ "$IS_JOB_CANCELLED" = "true" ]; then
                     RESULT="⚠️ cancelled"
-                    runner_status[$RUNNER]="error"
-                    if [ -n "${runner_failed[$RUNNER]:-}" ]; then
-                        runner_failed[$RUNNER]="${runner_failed[$RUNNER]}, Workflow cancelled"
+                    runner_status[$KEY_RUNNER]="error"
+                    if [ -n "${runner_failed[$KEY_RUNNER]:-}" ]; then
+                        runner_failed[$KEY_RUNNER]="${runner_failed[$KEY_RUNNER]}, Workflow cancelled"
                     else
-                        runner_failed[$RUNNER]="Workflow cancelled"
+                        runner_failed[$KEY_RUNNER]="Workflow cancelled"
                     fi
                     [ "$OVERALL_STATUS" != "failure" ] && OVERALL_STATUS="pending"
                     [ -z "$FAILED" ] && FAILED="-"
                 elif [ -n "$FAILED" ]; then
                     RESULT="❌ failed"
-                    runner_status[$RUNNER]="failure"
+                    runner_status[$KEY_RUNNER]="failure"
                     # Accumulate failed tests for this runner
-                    if [ -n "${runner_failed[$RUNNER]:-}" ]; then
-                        runner_failed[$RUNNER]="${runner_failed[$RUNNER]}, ${FAILED}"
+                    if [ -n "${runner_failed[$KEY_RUNNER]:-}" ]; then
+                        runner_failed[$KEY_RUNNER]="${runner_failed[$KEY_RUNNER]}, ${FAILED}"
                     else
-                        runner_failed[$RUNNER]="$FAILED"
+                        runner_failed[$KEY_RUNNER]="$FAILED"
                     fi
                     OVERALL_STATUS="failure"
                 else
                     RESULT="✅ success"
                     # Only set to success if not already failed
-                    [ -z "${runner_status[$RUNNER]:-}" ] && runner_status[$RUNNER]="success"
+                    [ -z "${runner_status[$KEY_RUNNER]:-}" ] && runner_status[$KEY_RUNNER]="success"
                     FAILED="-"
                 fi
 
                 [ -z "$SKIPPED" ] && SKIPPED="-"
             else
                 # Missing progress file
-                runner_status[$RUNNER]="failure"
+                runner_status[$KEY_RUNNER]="failure"
                 FAILED="-"
                 SKIPPED="-"
                 RESULT="❌ no results"
@@ -228,7 +256,7 @@ for dir in "${ARTIFACT_DIRS[@]}"; do
             fi
 
             # Append row to table
-            echo "| $RUNNER | Batch $BATCH | $RESULT | $FAILED | $SKIPPED |" >>"$GITHUB_STEP_SUMMARY"
+            echo "| $DISPLAY_RUNNER | Batch $BATCH | $RESULT | $FAILED | $SKIPPED |" >>"$GITHUB_STEP_SUMMARY"
 
         else
             # RTEMS: extract version and architecture from artifact name or test-summary.txt
@@ -313,33 +341,43 @@ if [[ "$PLATFORM" == "solaris" ]] && [ -n "$TOTAL_BATCHES" ]; then
     done
 fi
 
-if [[ "$PLATFORM" == "arc" ]] && [ -n "$ACTIVE_RUNNERS" ] && [ "$ACTIVE_RUNNERS" != "null" ]; then
+if [[ ( "$PLATFORM" == "arc" || "$PLATFORM" == "asan" ) ]] && [ -n "$ACTIVE_RUNNERS" ] && [ "$ACTIVE_RUNNERS" != "null" ]; then
     # Parse the JSON array of active runners into a bash list
     RUNNER_LIST=$(echo "$ACTIVE_RUNNERS" | jq -r '.[]')
 
-    for full_runner in $RUNNER_LIST; do
+    while IFS= read -r full_runner; do
+        [ -z "$full_runner" ] && continue
         # Extract just the OS name to match our internal array keys (e.g., "arc-runner-set-u22" -> "u22")
-        short_runner=$(echo "$full_runner" | sed -E 's/arc-runner-set-//')
+        short_runner=$(echo "$full_runner" | sed -E 's/^arc-runner-set-//')
+        # Apply the platform prefix so ASAN keys never collide with ARC keys
+        key_runner="${DISPLAY_PREFIX}${short_runner}"
+
+        # Skip tokens that do not look like runner OS names; they would
+        # otherwise be echoed into the step summary and status payload
+        if [[ ! "$key_runner" =~ ^(asan-)?[a-z0-9]+$ ]]; then
+            echo "::warning::Skipping unrecognized active runner: $full_runner" >&2
+            continue
+        fi
 
         # Check for missing batches if TOTAL_BATCHES is provided
         if [ -n "$TOTAL_BATCHES" ]; then
             for ((i = 1; i <= TOTAL_BATCHES; i++)); do
-                if [ -z "${processed_arc_batches["${short_runner}-${i}"]:-}" ]; then
+                if [ -z "${processed_arc_batches["${key_runner}-${i}"]:-}" ]; then
                     if [ "$IS_CANCELLED" == "true" ]; then
                         [ "$OVERALL_STATUS" != "failure" ] && OVERALL_STATUS="pending"
-                        runner_status[$short_runner]="pending"
-                        runner_failed[$short_runner]="Workflow cancelled"
-                        echo "| $short_runner | Batch $i | ⚠️ cancelled | - | - |" >>"$GITHUB_STEP_SUMMARY"
+                        runner_status[$key_runner]="pending"
+                        runner_failed[$key_runner]="Workflow cancelled"
+                        echo "| $key_runner | Batch $i | ⚠️ cancelled | - | - |" >>"$GITHUB_STEP_SUMMARY"
                     else
                         OVERALL_STATUS="failure"
-                        runner_status[$short_runner]="failure"
-                        runner_failed[$short_runner]="Runner crashed or failed to report"
-                        echo "| $short_runner | Batch $i | ❌ missing | - | - |" >>"$GITHUB_STEP_SUMMARY"
+                        runner_status[$key_runner]="failure"
+                        runner_failed[$key_runner]="Runner crashed or failed to report"
+                        echo "| $key_runner | Batch $i | ❌ missing | - | - |" >>"$GITHUB_STEP_SUMMARY"
                     fi
                 fi
             done
         fi
-    done
+    done <<< "$RUNNER_LIST"
 fi
 
 # Handle edge case where no test results were downloaded
@@ -391,7 +429,7 @@ elif [[ "$PLATFORM" == "solaris" ]]; then
     fi
 
 else
-    # Arc: per-runner status payload
+    # Arc/ASAN: per-runner status payload
     # Build JSON array of status objects for set-pr-status action
     STATUS_PAYLOAD="["
     FIRST=true
@@ -412,8 +450,9 @@ else
             description="All tests passed"
         fi
 
-        # Build status context (e.g., "ci/arc-runner-set-u22")
-        context="ci/arc-runner-set-${runner}"
+        # Build status context using the platform-specific prefix
+        # (e.g., "ci/arc-runner-set-u22" or "ci/asan-arc-runner-set-u24")
+        context="${CONTEXT_PREFIX}${runner#"$DISPLAY_PREFIX"}"
 
         # Add to JSON array
         if [ "$FIRST" = true ]; then

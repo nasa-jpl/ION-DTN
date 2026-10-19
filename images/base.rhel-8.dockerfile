@@ -53,6 +53,7 @@ RUN dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-8.n
     libffi-devel \
     xz-devel \
     wget \
+    iputils \
     gh \
     git-lfs \
     clang \

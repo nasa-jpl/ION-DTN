@@ -48,6 +48,7 @@ RUN apt-get update -y --no-install-recommends \
     libffi-dev \
     liblzma-dev \
     wget \
+    iputils-ping \
     gh \
     git-lfs \
     libyaml-dev \

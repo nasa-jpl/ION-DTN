@@ -1,0 +1,23 @@
+name: Select Random ARC Runner
+description: Randomly selects one of the 6 available ARC Runner sets for ASAN CI.
+
+outputs:
+  runner:
+    description: "The selected runner name (e.g., arc-runner-set-u24)"
+    value: ${{ steps.select.outputs.runner }}
+  active_runners:
+    description: "JSON array containing the selected runner"
+    value: ${{ steps.select.outputs.active_runners }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Select Runner
+      id: select
+      shell: bash
+      run: |
+        set -euo pipefail
+        SHORT_NAME=$(./.github/scripts/build-runner-matrix.sh --ubuntu_22=true --ubuntu_24=true --oracle_linux_8=true --oracle_linux_9=true --rhel_8=true --rhel_9=true | jq -r '.[]' | shuf -n 1)
+        RUNNER="arc-runner-set-$SHORT_NAME"
+        echo "runner=$RUNNER" >> $GITHUB_OUTPUT
+        echo "active_runners=[\"$RUNNER\"]" >> $GITHUB_OUTPUT

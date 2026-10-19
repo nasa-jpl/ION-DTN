@@ -160,6 +160,44 @@ See action file for documentation.
 
 ---
 
+### select-random-arc-runner
+
+**Purpose:** Randomly selects a single ARC runner from all 6 available
+ARC Linux runners (Ubuntu 22/24, Oracle Linux 8/9, RHEL 8/9).
+
+**Location:** [`.github/actions/select-random-arc-runner/action.yml`](select-random-arc-runner/action.yml)
+
+**Inputs:** None.
+
+**Outputs:**
+
+- `runner`: The selected runner name (e.g., `arc-runner-set-u24`).
+
+**Behavior:**
+
+- Uses `build-runner-matrix.sh` with all 6 distribution flags enabled.
+- Pipes the JSON output through `jq -r '.[]' | shuf -n 1` for random selection.
+- Prefixes the short-name with `arc-runner-set-`.
+- Writes the result to `$GITHUB_OUTPUT`.
+
+**Example:**
+
+```yaml
+- name: Select random ARC runner
+  id: build-runners
+  uses: ./.github/actions/select-random-arc-runner
+
+- name: Show selected runner
+  run: echo "${{ steps.build-runners.outputs.runner }}"
+```
+
+**Used by:**
+
+- [`.github/workflows/ci-asan-tests.yml`](../workflows/ci-asan-tests.yml)
+  (setup job, used by build, install-and-test, and aggregate-results jobs)
+
+---
+
 ## Using Actions
 
 All actions in this directory are composite actions

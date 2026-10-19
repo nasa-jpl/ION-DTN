@@ -1,0 +1,275 @@
+name: ASAN CI Workflow for ION
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: ["integration"]
+    paths:
+      - "bpv7/**"
+      - "ici/**"
+      - "ltp/**"
+      - "tests/asan-*/**"
+      - "tests/bpsec-extblock-count/**"
+      - "tests/ipnd-beacon-deserialize/**"
+      - "configure.ac"
+      - "Makefile.am"
+      - ".github/workflows/ci-asan-tests.yml"
+
+  workflow_call:
+    inputs:
+      tests_to_run:
+        description: 'Space-separated list of ASAN tests to run. Leave blank to run all.'
+        required: false
+        type: string
+        default: ""
+      num_runners:
+        description: 'Number of concurrent runners for test distribution'
+        required: false
+        type: number
+        default: 7
+      timeout_minutes:
+        description: 'Timeout for build and tests in minutes'
+        required: false
+        type: number
+        default: 90
+
+  workflow_dispatch:
+    inputs:
+      tests_to_run:
+        description: 'Space-separated list of ASAN tests to run. Leave blank to run all.'
+        required: false
+        type: string
+        default: ""
+      num_runners:
+        description: 'Number of concurrent runners for test distribution'
+        required: false
+        type: number
+        default: 7
+      timeout_minutes:
+        description: 'Timeout for build and tests in minutes'
+        required: false
+        type: number
+        default: 90
+
+jobs:
+  setup:
+    runs-on: arc-runner-set-u24
+    outputs:
+      testmatrix: ${{ steps.map-matrix.outputs.matrix }}
+      count: ${{ steps.map-matrix.outputs.count }}
+      active_runners: ${{ steps.build-runners.outputs.active_runners }}
+      selected_runner: ${{ steps.build-runners.outputs.runner }}
+      timestamp: ${{ steps.generate-timestamp.outputs.timestamp }}
+      src_hash: ${{ steps.calculate-hash.outputs.hash }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Calculate Source Hash
+        id: calculate-hash
+        run: echo "hash=${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am') }}" >> $GITHUB_OUTPUT
+
+      - name: Select Random ARC Runner
+        id: build-runners
+        uses: ./.github/actions/select-random-arc-runner
+
+      - name: Get test batches
+        id: map-matrix
+        uses: ./.github/actions/generate-test-matrix
+        with:
+          tests_to_run: ${{ inputs.tests_to_run || 'asan-dgr-oob asan-sdnv-decode asan-ltp-extension-counts asan-bpsec-scvalue-print bpsec-extblock-count ipnd-beacon-deserialize' }}
+          num_runners: ${{ inputs.num_runners || 7 }}
+          is_solaris: "false"
+
+      - name: Generate timestamp for artifacts
+        id: generate-timestamp
+        run: |
+          TIMESTAMP=$(date +'%Y%m%d-%H%M%S')
+          echo "timestamp=$TIMESTAMP" >> $GITHUB_OUTPUT
+
+  build:
+    needs: setup
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.setup.outputs.active_runners) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Restore Build Workspace Cache
+        id: cache-build-restore
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            .
+            !.git
+            !autom4te.cache/
+            !.github/
+            !compile-and-buildcheck.log
+            !**/*.md
+          key: ion-asan-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ion-asan-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-
+
+      - name: Build ION and Run Buildcheck
+        if: ${{ steps.cache-build-restore.outputs.cache-matched-key == '' }}
+        timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '90') }}
+        env:
+          EXTRA_CONFIGURE_FLAGS: "--enable-asan"
+        run: |
+          ./.github/scripts/compile-and-buildcheck.sh > compile-and-buildcheck.log 2>&1 || {
+            BUILD_STATUS=$?
+            echo "Build or buildcheck failed with status $BUILD_STATUS" >&2
+            exit $BUILD_STATUS
+          }
+
+      - name: Upload build and buildcheck logs
+        if: ${{ always() && steps.cache-build-restore.outputs.cache-matched-key == '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: asan-compile-log-${{ matrix.runner }}-${{ needs.setup.outputs.timestamp }}
+          path: compile-and-buildcheck.log
+          if-no-files-found: warn
+
+      - name: Save Build Workspace Cache
+        if: ${{ success() && steps.cache-build-restore.outputs.cache-matched-key == '' }}
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            .
+            !.git
+            !autom4te.cache/
+            !.github/
+            !compile-and-buildcheck.log
+            !**/*.md
+          key: ion-asan-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  install-and-test:
+    needs: [setup, build]
+    name: "ASAN Test: ${{ matrix.runner }} (Batch ${{ matrix.test_batch.batch }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        test_batch: ${{ fromJSON(needs.setup.outputs.testmatrix) }}
+        runner: ${{ fromJSON(needs.setup.outputs.active_runners) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Restore Cached Build
+        uses: actions/cache/restore@v5
+        id: cache-restore
+        with:
+          path: |
+            .
+            !.git
+            !autom4te.cache/
+            !.github/
+            !compile-and-buildcheck.log
+            !**/*.md
+          key: ion-asan-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ion-asan-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-
+
+      - name: Overlay fresh tests and scripts
+        if: ${{ steps.cache-restore.outputs.cache-matched-key != '' }}
+        uses: actions/checkout@v7
+        with:
+          clean: false
+
+      - name: Install ION and run ASAN tests
+        if: ${{ steps.cache-restore.outputs.cache-matched-key != '' }}
+        timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '90') }}
+        env:
+          ASAN_OPTIONS: "log_path=${{ github.workspace }}/asan-logs/asan:detect_leaks=0:abort_on_error=1"
+        run: |
+          {
+            echo "Starting ASAN test execution at $(date)"
+            export ION_RUN_EXPERT="yes"
+            mkdir -p asan-logs
+            sudo make install
+            sudo ldconfig
+            cd tests
+            ./runtests ${{ matrix.test_batch.tests }}
+          } > build-and-test.log 2> >(tee -a build-and-test.log >&2)
+
+          TEST_STATUS=$?
+          wait
+          if [ $TEST_STATUS -ne 0 ]; then
+            echo "Tests failed with status $TEST_STATUS" >&2
+            exit $TEST_STATUS
+          fi
+
+      - name: Collect ion.log files
+        if: ${{ always() }}
+        run: |
+          mkdir -p ion-logs-collection
+          find . -path ./.git -prune -o -path ./external -prune \
+                  -o -path ./ion-logs-collection -prune \
+                  -o -name "ion.log" -type f -print | while IFS= read -r logfile; do
+            relpath="${logfile#./}"
+            unique_name=$(echo "${relpath%/ion.log}" | tr '/' '-')
+            cp "$logfile" "ion-logs-collection/${unique_name}-ion.log"
+          done
+
+      - name: Bundle test artifacts
+        if: ${{ always() }}
+        run: |
+          ARTIFACT_NAME="asan-test-results-${{ matrix.runner }}-${{ needs.setup.outputs.timestamp }}-batch-${{ matrix.test_batch.batch }}"
+          mkdir -p "test-bundle/$ARTIFACT_NAME"
+          cp build-and-test.log "test-bundle/$ARTIFACT_NAME/" 2>/dev/null || echo "No log"
+          cp ./tests/progress "test-bundle/$ARTIFACT_NAME/" 2>/dev/null || echo "No progress"
+          if [ -d "ion-logs-collection" ]; then
+            cp -r ion-logs-collection "test-bundle/$ARTIFACT_NAME/"
+          fi
+          if [ -d "asan-logs" ]; then
+            cp -r asan-logs "test-bundle/$ARTIFACT_NAME/"
+          fi
+
+      - name: Upload bundled test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: asan-test-results-${{ matrix.runner }}-${{ needs.setup.outputs.timestamp }}-batch-${{ matrix.test_batch.batch }}
+          path: test-bundle/
+
+  aggregate-results:
+    name: "Finalize ASAN Reports"
+    needs: [setup, install-and-test]
+    runs-on: ${{ needs.setup.outputs.selected_runner }}
+    if: ${{ always() }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Download ASAN artifacts
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: "*asan-test-results-*-${{ needs.setup.outputs.timestamp }}*"
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Generate test summary
+        id: test-summary
+        env:
+          ACTIVE_RUNNERS: ${{ needs.setup.outputs.active_runners }}
+          TOTAL_BATCHES: ${{ needs.setup.outputs.count }}
+        run: |
+          ./.github/scripts/generate-test-summary.sh \
+            --platform asan \
+            --artifact-pattern "all-artifacts/asan-test-results-*-batch-*" \
+            --active-runners "$ACTIVE_RUNNERS" \
+            --total-batches "$TOTAL_BATCHES"
+
+      - name: Upload Unified Bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: final-asan-bundle-${{ needs.setup.outputs.timestamp }}
+          path: all-artifacts/
+          overwrite: true

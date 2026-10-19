@@ -58,6 +58,7 @@ RUN microdnf install -y oracle-epel-release-el8 \
     libffi-devel \
     xz-devel \
     wget \
+    iputils \
     gh \
     git-lfs \
     && microdnf install -y --enablerepo=ol8_codeready_builder ninja-build libyaml-devel \
