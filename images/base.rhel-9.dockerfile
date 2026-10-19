@@ -24,6 +24,7 @@ RUN dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.n
     gcc-c++ \
     autoconf \
     libtool \
+    libasan \
     openssl-devel \
     nmap-ncat \
     diffutils \

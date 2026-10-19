@@ -29,6 +29,7 @@ RUN microdnf install -y oracle-epel-release-el9 \
     make \
     autoconf \
     libtool \
+    libasan \
     psmisc \
     openssl-devel \
     netcat \

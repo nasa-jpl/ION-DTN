@@ -31,6 +31,7 @@ RUN microdnf install -y oracle-epel-release-el8 \
     make \
     autoconf \
     libtool \
+    libasan \
     psmisc \
     openssl3-devel \
     netcat \
