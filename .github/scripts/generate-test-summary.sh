@@ -9,6 +9,8 @@ ARTIFACT_PATTERN="all-artifacts/test-results-*"
 ACTIVE_RUNNERS=""
 IS_CANCELLED="false"
 TOTAL_BATCHES=""
+STATUS_CONTEXT_SUFFIX=""
+TIMESTAMP_FILTER=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -32,13 +34,23 @@ while [[ $# -gt 0 ]]; do
         TOTAL_BATCHES="$2"
         shift 2
         ;;
+    --status-context-suffix)
+        STATUS_CONTEXT_SUFFIX="$2"
+        shift 2
+        ;;
+    --timestamp)
+        TIMESTAMP_FILTER="$2"
+        shift 2
+        ;;
     *)
         echo "ERROR: Unknown argument $1" >&2
         echo "Usage: $0 --platform (arc|asan|solaris|rtems) \\" >&2
         echo "       [--artifact-pattern <pattern>] \\" >&2
         echo "       [--active-runners <count>] \\" >&2
         echo "       [--is-cancelled] \\" >&2
-        echo "       [--total-batches <batch_count>]" >&2
+        echo "       [--total-batches <batch_count>] \\" >&2
+        echo "       [--status-context-suffix <suffix>] \\" >&2
+        echo "       [--timestamp <timestamp>]" >&2
         exit 1
         ;;
     esac
@@ -78,12 +90,12 @@ DISPLAY_PREFIX=""
 CONTEXT_PREFIX=""
 HEADING=""
 if [[ "$PLATFORM" == "arc" ]]; then
-    ARTIFACT_REGEX='^test-results-arc-runner-set-(.+)-[0-9]{8}-[0-9]{6}-batch-[0-9]+$'
+    ARTIFACT_REGEX='^test-results-arc-runner-set-(.+)-[0-9]{8}-[0-9]{6}(-high-speed)?-batch-[0-9]+$'
     DISPLAY_PREFIX=""
     CONTEXT_PREFIX="ci/arc-runner-set-"
     HEADING="## 📊 Arc Test Overview"
 elif [[ "$PLATFORM" == "asan" ]]; then
-    ARTIFACT_REGEX='^asan-test-results-arc-runner-set-(.+)-[0-9]{8}-[0-9]{6}-batch-[0-9]+$'
+    ARTIFACT_REGEX='^asan-test-results-arc-runner-set-(.+)-[0-9]{8}-[0-9]{6}(-high-speed)?-batch-[0-9]+$'
     DISPLAY_PREFIX="asan-"
     CONTEXT_PREFIX="ci/asan-arc-runner-set-"
     HEADING="## 📊 ASAN Test Overview"
@@ -126,6 +138,20 @@ for dir in ${ARTIFACT_PATTERN}; do
         ARTIFACT_DIRS+=("$dir")
     fi
 done
+
+# Filter by exact timestamp to prevent cross-contamination between
+# baseline and high-speed runs that share the same workflow run ID.
+if [ -n "${TIMESTAMP_FILTER:-}" ]; then
+    FILTERED_DIRS=()
+    for dir in "${ARTIFACT_DIRS[@]}"; do
+        BASENAME=$(basename "$dir")
+        if [[ "$BASENAME" == *"${TIMESTAMP_FILTER}-batch-"* || "$BASENAME" == *"${TIMESTAMP_FILTER}-high-speed-batch-"* ]]; then
+            FILTERED_DIRS+=("$dir")
+        fi
+    done
+    ARTIFACT_DIRS=("${FILTERED_DIRS[@]}")
+    echo "Filtered to ${#ARTIFACT_DIRS[@]} directories matching timestamp '${TIMESTAMP_FILTER}'"
+fi
 
 # Handle flat structure (single artifact extracted directly to path)
 # This happens when download-artifact@v8 downloads only ONE artifact
@@ -175,9 +201,10 @@ for dir in "${ARTIFACT_DIRS[@]}"; do
 
         elif [[ "$PLATFORM" == "arc" || "$PLATFORM" == "asan" ]]; then
             # Arc/ASAN: extract runner and batch from artifact name
-            # Arc:  test-results-arc-runner-set-{os_name}-{timestamp}-batch-{N}
-            # ASAN: asan-test-results-arc-runner-set-{os_name}-{timestamp}-batch-{N}
-            # where {timestamp} is YYYYMMDD-HHMMSS and {os_name} is u22, u24, ol8, etc.
+            # Arc:  test-results-arc-runner-set-{os_name}-{timestamp}[-high-speed]-batch-{N}
+            # ASAN: asan-test-results-arc-runner-set-{os_name}-{timestamp}[-high-speed]-batch-{N}
+            # where {timestamp} is YYYYMMDD-HHMMSS, {os_name} is u22, u24, ol8, etc.,
+            # and the optional -high-speed tag marks high-speed runs.
             BASENAME=$(basename "$dir")
 
             # Extract runner OS name with an anchored regex so ASAN artifacts
@@ -450,9 +477,18 @@ else
             description="All tests passed"
         fi
 
-        # Build status context using the platform-specific prefix
-        # (e.g., "ci/arc-runner-set-u22" or "ci/asan-arc-runner-set-u24")
-        context="${CONTEXT_PREFIX}${runner#"$DISPLAY_PREFIX"}"
+        # Build status context (e.g., "ci/arc-runner-set-u22" or "ci/asan-arc-runner-set-u22")
+        # Use suffix directly if provided (e.g., "high-speed" -> "ci/high-speed");
+        # otherwise keep the platform-specific prefix so ASAN and ARC contexts stay distinct
+        SUFFIX="${STATUS_CONTEXT_SUFFIX:-}"
+        if [ -n "$SUFFIX" ]; then
+            context="ci/${SUFFIX}"
+        else
+            # $runner carries the display prefix (e.g. "asan-u24"); strip it so the
+            # context is not doubled up (e.g. "ci/asan-arc-runner-set-u24")
+            BARE_RUNNER="${runner#"${DISPLAY_PREFIX}"}"
+            context="${CONTEXT_PREFIX}${BARE_RUNNER}"
+        fi
 
         # Add to JSON array
         if [ "$FIRST" = true ]; then

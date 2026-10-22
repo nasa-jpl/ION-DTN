@@ -52,8 +52,9 @@ jobs:
       pr-sha: ${{ github.event.pull_request.head.sha }}
       enable_retest_value: ${{ steps.determine-tests.outputs.enable_retest_value }}
       with-bsl-effective: ${{ steps.determine-tests.outputs.with_bsl_effective }}
+      high_speed_runner: ${{ steps.speed-runner.outputs.runner }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Auto-assign PR labels
         uses: actions/labeler@v7
@@ -135,6 +136,10 @@ jobs:
         run: |
           python3 .github/scripts/determine_test_subset.py >> $GITHUB_OUTPUT
 
+      - name: Select Random ARC Runner
+        id: speed-runner
+        uses: ./.github/actions/select-random-arc-runner
+
   run-solaris-tests:
     needs: detect-changes
     if: ${{ needs.detect-changes.outputs.needs-tests == 'true' }}
@@ -164,13 +169,31 @@ jobs:
       runner_rhel8: true
       runner_rhel9: true
 
+  run-high-speed-tests:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.needs-tests == 'true' }}
+    uses: ./.github/workflows/ci-workflow-arc.yml
+    with:
+      tests_to_run: ${{ needs.detect-changes.outputs.tests-subset }}
+      env_vars: ${{ needs.detect-changes.outputs.enable_retest_value }} ${{ inputs.env_vars }}
+      pr_number: ${{ needs.detect-changes.outputs.pr-number }}
+      update_pr_status: false
+      enable_high_speed: true
+      status_context_suffix: high-speed
+      runner_u22: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-u22' }}
+      runner_u24: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-u24' }}
+      runner_ol8: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-ol8' }}
+      runner_ol9: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-ol9' }}
+      runner_rhel8: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-rhel8' }}
+      runner_rhel9: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-rhel9' }}
+
   set-final-pr-status:
-    needs: [detect-changes, run-solaris-tests, run-arc-tests]
+    needs: [detect-changes, run-solaris-tests, run-arc-tests, run-high-speed-tests]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # Post failure statuses when detect-changes was cancelled or never produced
       # a needs-tests output (e.g., workflow cancelled before detect-changes
@@ -191,7 +214,8 @@ jobs:
               'ci/arc-runner-set-ol8',
               'ci/arc-runner-set-ol9',
               'ci/arc-runner-set-rhel8',
-              'ci/arc-runner-set-rhel9'
+              'ci/arc-runner-set-rhel9',
+              'ci/high-speed'
             ];
 
             const sha = process.env.PR_SHA;
@@ -228,6 +252,13 @@ jobs:
           sha: ${{ needs.detect-changes.outputs.pr-sha }}
           status_payload: ${{ needs.run-arc-tests.outputs.status_payload }}
 
+      - name: Set High-Speed PR Status
+        if: ${{ needs.run-high-speed-tests.outputs.status_payload != '' }}
+        uses: ./.github/actions/set-pr-status
+        with:
+          sha: ${{ needs.detect-changes.outputs.pr-sha }}
+          status_payload: ${{ needs.run-high-speed-tests.outputs.status_payload }}
+
   skip-tests:
     needs: detect-changes
     if: ${{ needs.detect-changes.outputs.needs-tests == 'false' && needs.detect-changes.outputs.is-duplicate != 'true' }}
@@ -246,7 +277,8 @@ jobs:
               'ci/arc-runner-set-ol8',
               'ci/arc-runner-set-ol9',
               'ci/arc-runner-set-rhel8',
-              'ci/arc-runner-set-rhel9'
+              'ci/arc-runner-set-rhel9',
+              'ci/high-speed'
             ];
 
             const sha = process.env.PR_SHA;

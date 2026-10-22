@@ -276,14 +276,21 @@ generate-test-summary.sh --platform <arc|asan|solaris|rtems> [--artifact-pattern
 **Parameters:**
 
 - `--platform <value>` (optional, default: "solaris"): Platform type
-  - `arc` - Generate summary for Arc workflow (per-runner status with batches)
+  - `arc` - Generate summary for Arc workflow (per-runner status with batches).
+    Artifact names may carry an optional `-high-speed` tag before `-batch-<N>`.
+    Without `--status-context-suffix`, the status context is `ci/arc-runner-set-<os>`.
   - `asan` - Generate summary for ASAN workflow (per-runner status with batches;
-    rows are labeled `asan-<os>` and the status context is `ci/asan-arc-runner-set-<os>`,
-    so ASAN results never share an identifier with ARC results)
+    rows are labeled `asan-<os>`, so ASAN results never share an identifier with ARC results).
+    Without `--status-context-suffix`, the status context is `ci/asan-arc-runner-set-<os>`.
+    Artifact names accept the same optional `-high-speed` tag.
   - `solaris` - Generate summary for Solaris workflow (per-job status)
   - `rtems` - Generate summary for RTEMS workflow (matrix combination status)
 - `--artifact-pattern <pattern>` (optional, default: "all-artifacts/test-results-*"):
   Glob pattern for artifact directories
+
+**Tests:** `tests/ci-tests/test_generate_test_summary.py` covers the Arc and ASAN
+parsing paths with fixture artifact directories. Run it with `tests/ci-tests/dotest`
+or `python3 -m unittest test_generate_test_summary` from `tests/ci-tests/`.
 
 **Output (to $GITHUB_OUTPUT):**
 
