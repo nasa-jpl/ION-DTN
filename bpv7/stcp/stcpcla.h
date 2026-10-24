@@ -16,9 +16,11 @@
 #define STCPCLA_H
 
 #include "bpP.h"
+
+#include <limits.h>
 #include <pthread.h>
-#include "ipnfw.h"
 #include "dtn2fw.h"
+#include "ipnfw.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +31,20 @@ extern "C" {
 #else
 #define STCPCLA_BUFSZ		(512 * 1024)
 #endif
+
+/* Limit the serialized bundle (headers included) on STCP and BRS.
+ * The signed acquisition counters impose a separate upper bound. */
+#ifndef STCPCLA_MAX_BUNDLE_LEN
+#define STCPCLA_MAX_BUNDLE_LEN (50U * 1024 * 1024)
+#endif
+
+static inline int stcpLengthAllowed(unsigned int length)
+{
+	const unsigned long long configured = STCPCLA_MAX_BUNDLE_LEN;
+
+	return length <= INT_MAX && length <= configured;
+}
+
 #define BpStcpDefaultPortNbr	4456
 
 #ifndef STCP_KEEPALIVE_PERIOD
@@ -43,6 +59,9 @@ extern "C" {
 
 extern int	openStcpOutductSocket(char *protocolName, char *ductName,
 			int *bundleSocket);
+/* BRS borrows an authenticated socket and never reconnects it. */
+extern int	sendBundleByBrs(int sock, unsigned int bundleLength,
+		     SdrObject bundleZco, char *buffer);
 extern int	sendBundleByStcp(char *protocolName, char *ductName,
 			int *bundleSocket, unsigned int bundleLength,
 			SdrObject bundleZco, char *buffer);

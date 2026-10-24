@@ -196,31 +196,24 @@ static int handleStcpFailure(SdrObject bundleZco)
 	return 0;
 }
 
-int	sendBundleByStcp(char *protocolName, char *ductName,
-		int *sock, unsigned int bundleLength,
-		SdrObject bundleZco, char *buffer)
+/* BRS shares a socket with a receiver.  Wake it on a lost write,
+ * but leave close to the connection owner after both threads exit. */
+static void lostConnection(int *sock, int shared)
 {
-	unsigned int	preamble;
-
-	/*	Connect to CLI as necessary.				*/
-
-	if (*sock < 0)
+	if (shared)
 	{
-		switch (connectToCLI(protocolName, ductName, sock))
-		{
-		case -1:
-			putErrmsg("STCP connection failure.", ductName);
-			return -1;
-
-		case 0:
-			/*	Treat I/O error as a transient anomaly.	*/
-
-			return handleStcpFailure(bundleZco);
-
-		default:
-			break;	/*	Successful connection.		*/
-		}
+		shutdown(*sock, SHUT_RDWR);
 	}
+	else
+	{
+		closeStcpOutductSocket(sock);
+	}
+}
+
+static int sendFrame(int *sock, unsigned int bundleLength, SdrObject bundleZco,
+		char *buffer, int shared)
+{
+	unsigned int preamble;
 
 	/*	Send preamble (length), telling CLI how much to read.	*/
 
@@ -233,7 +226,7 @@ int	sendBundleByStcp(char *protocolName, char *ductName,
 
 	case 0:
 		writeMemo("[?] Lost connection to CLI.");
-		closeStcpOutductSocket(sock);
+		lostConnection(sock, shared);
 		return handleStcpFailure(bundleZco);
 
 	default:
@@ -255,7 +248,7 @@ int	sendBundleByStcp(char *protocolName, char *ductName,
 
 	case 0:
 		writeMemo("[?] Lost connection to CLI.");
-		closeStcpOutductSocket(sock);
+		lostConnection(sock, shared);
 		return handleStcpFailure(bundleZco);
 
 	default:
@@ -269,6 +262,38 @@ int	sendBundleByStcp(char *protocolName, char *ductName,
 	}
 
 	return 0;
+}
+
+int sendBundleByBrs(int sock, unsigned int bundleLength, SdrObject bundleZco,
+		char *buffer)
+{
+	return sendFrame(&sock, bundleLength, bundleZco, buffer, 1);
+}
+
+int sendBundleByStcp(char *protocolName, char *ductName, int *sock,
+		unsigned int bundleLength, SdrObject bundleZco, char *buffer)
+{
+	/*	Connect to CLI as necessary.				*/
+
+	if (*sock < 0)
+	{
+		switch (connectToCLI(protocolName, ductName, sock))
+		{
+		case -1:
+			putErrmsg("STCP connection failure.", ductName);
+			return -1;
+
+		case 0:
+			/*	Treat I/O error as a transient anomaly.	*/
+
+			return handleStcpFailure(bundleZco);
+
+		default:
+			break; /*	Successful connection.		*/
+		}
+	}
+
+	return sendFrame(sock, bundleLength, bundleZco, buffer, 0);
 }
 
 int	receiveBundleByStcp(int *sock, AcqWorkArea *work, char *buffer,
@@ -293,6 +318,15 @@ int	receiveBundleByStcp(int *sock, AcqWorkArea *work, char *buffer,
 		}
 
 		bundleLength = ntohl(preamble);
+	}
+
+	/* Enforce the signed counter range even if a build overrides
+	 * the receive limit.  No body bytes have been acquired yet. */
+	if (!stcpLengthAllowed(bundleLength))
+	{
+		writeMemoNote("[?] STCP/BRS bundle length exceeds maximum",
+				utoa(bundleLength));
+		return 0;
 	}
 
 	/*	Receive the bundle itself, a buffer's worth at a
