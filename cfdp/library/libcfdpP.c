@@ -5490,7 +5490,6 @@ int	cfdpHandleInboundPdu(unsigned char *buf, int length)
 	unsigned short		deliveredCRC;
 	unsigned short		computedCRC;
 	CfdpTransactionId	transactionId;
-	CfdpHandler		handler;
 	SdrObject		fduObj;
 	InFdu			fduBuf;
 	OutFdu			outFduBuf;
@@ -5608,8 +5607,8 @@ printf("...PDU known not to be corrupt...\n");
 #if CFDPDEBUG
 printf("...wrong CFDP transmission mode...\n");
 #endif
-		return handleFault(&transactionId,
-				CfdpInvalidTransmissionMode, &handler);
+		writeMemo("[?] CFDP discarding PDU in unsupported (acknowledged) transmission mode.");
+		return 0;
 	}
 
 	if (cfdpvdb->watching & WATCH_q)
