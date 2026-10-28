@@ -15,7 +15,9 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <sys/time.h>
-#include <rtems/bsd/bsd.h>
+#ifndef NO_NET
+#include <rtems/bsd/bsd.h>	/* libbsd; absent on the network-free RPU BSP */
+#endif
 #include "platform.h"
 #include "ion.h"
 #include "ionsec.h"
@@ -1334,6 +1336,26 @@ rtems_task	Init(rtems_task_argument ignored)
 	snooze(1);
 
 	puts("Stopping ION...");
+
+	/*
+	 * Stop the daemons before deleting the SDR, or rfxclock/ipnfw begin a
+	 * transaction against freed storage (sdrxn assertion).  Mirrors stopDTN
+	 * without the LTP/CFDP stages, which are not in the NO_NET build.
+	 */
+	puts("Stopping BP...");
+	bp_stop();
+	while (bp_agent_is_started())
+	{
+		snooze(1);
+	}
+
+	puts("Stopping RFX...");
+	rfx_stop();
+	while (rfx_system_is_started())
+	{
+		snooze(1);
+	}
+
 	ionTerminate(1);	/* 1 = delete SDR */
 	sm_ipc_stop();
 	puts("ION stopped successfully.");
@@ -1419,12 +1441,11 @@ void	showUtcDelta()
 
 #ifdef NO_NET
 /*
- * The EPP loopback provider (epp_loopback_provider.c) communicates with itself
- * through a named FIFO, so IMFS must have FIFO/pipe control blocks allocated.
- * VERIFY on first build: the correct macro and count for FIFO support in the
- * lock-step RPU BSP's RTEMS 6.1 confdefs.
+ * The EPP loopback provider (epp_loopback_provider.c) talks to itself through a
+ * named FIFO, so IMFS needs mkfifo support. RTEMS 6 replaced the old count-based
+ * CONFIGURE_MAXIMUM_FIFOS with this boolean enable.
  */
-#define CONFIGURE_MAXIMUM_FIFOS					4
+#define CONFIGURE_IMFS_ENABLE_MKFIFO
 #endif
 
 #define	CONFIGURE_STACK_CHECKER_ON

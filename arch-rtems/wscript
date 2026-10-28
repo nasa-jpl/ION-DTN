@@ -22,8 +22,11 @@ def init(ctx):
 
 
 def bsp_configure(conf, arch_bsp):
-    # Add BSP specific configuration checks
-    pass
+    # --no-net is a global option, but build() compiles under the per-BSP
+    # variant env, so NO_NET must be set here (where conf.env is that variant
+    # env) and not only on the top env in configure() -- otherwise -DNO_NET
+    # never reaches the compile.
+    conf.env.NO_NET = bool(conf.options.no_net)
 
 
 def options(opt):
