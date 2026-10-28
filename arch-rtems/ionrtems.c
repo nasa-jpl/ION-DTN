@@ -31,6 +31,7 @@
 #include "bputa.h"
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #ifdef ENABLE_AMS
 #include <pthread.h>
 #include "ams.h"
@@ -40,6 +41,7 @@
 #define LTP_ENGINE_STR	  "19"		   /* must match ION_NODE_NBR */
 #define TEST_ENDPOINT_LTP 1
 #define TEST_ENDPOINT_TCP 2
+#define TEST_ENDPOINT_EPP 1
 #define TEST_LTP_DUCT	  "127.0.0.1:1113" /* udplsi / udplso */
 #define TEST_TCP_DUCT	  "127.0.0.1:4556" /* tcpcli / tcpclo */
 
@@ -594,6 +596,7 @@ static void	printLtpSpanStats()
 		spanStats.outputCompleteCount);
 	puts(buffer);
 }
+#endif	/* !NO_NET */
 
 static void testLoopback(const char *label, const char *payload,
 		unsigned int sinkEp)
@@ -623,6 +626,7 @@ static void testLoopback(const char *label, const char *payload,
 	puts(buf);
 }
 
+#ifndef NO_NET
 #define CFDP_SRC_PATH "/cfdp_src.dat"
 #define CFDP_DST_PATH "/cfdp_dst.dat"
 #define CFDP_PAYLOAD  "Hello, world via CFDP."
@@ -1033,6 +1037,214 @@ static int	stopDTN(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
 }
 #endif	/* !NO_NET */
 
+#ifdef NO_NET
+/*
+ * Network-free ION bring-up over the EPP convergence layer.  Mirrors the
+ * networked startDTN() but drops LTP/UDP: bundles addressed to this node
+ * egress through the statically-linked EPP outduct (eppclo), loop through the
+ * in-image loopback provider, and return via the EPP induct (eppcli).  This is
+ * the single-image analog of tests/loopback-epp (duct name "loopback", egress
+ * plan for the local node).
+ *
+ * VERIFY on first build/run (no toolchain here): the loopback provider talks to
+ * itself through /tmp/epp_loopback_fifo, so it needs IMFS FIFO support
+ * (CONFIGURE_MAXIMUM_FIFOS, below) and a writable /tmp.  In the LWT image
+ * eppcli and eppclo are threads in one process (not two processes as in the
+ * POSIX test), so they share the provider's file descriptors and the process
+ * SIGTERM disposition; that matters only at shutdown, not for a single bundle.
+ */
+static int	startDtnEpp(void)
+{
+	uvast		nodenbr = ION_NODE_NBR;
+	int		count;
+	time_t		now;
+	IonParms	parms;
+
+	puts("Initializing ION (NO_NET, EPP CLA)...");
+	sm_ipc_init();
+
+	/*	The loopback provider's FIFO lives under /tmp, which a fresh
+	 *	IMFS root does not provide.				*/
+	if (mkdir("/tmp", 0777) != 0 && errno != EEXIST)
+	{
+		printf("Can't create /tmp: %s\n", strerror(errno));
+	}
+
+	memset(&parms, 0, sizeof(IonParms));
+	parms.wmKey = 0;
+	parms.wmSize = 4000000;
+	parms.wmAddress = NULL;
+	istrcpy(parms.sdrName, "ion", sizeof(parms.sdrName));
+	parms.sdrWmSize = 1000000;
+	parms.configFlags = SDR_IN_DRAM | SDR_BOUNDED;
+	parms.heapWords = 1000000;
+	parms.heapKey = SM_NO_KEY;
+	parms.logSize = 0;
+	parms.logKey = SM_NO_KEY;
+	istrcpy(parms.pathName, "/ion", sizeof(parms.pathName));
+
+	if (ionInitialize(&parms, nodenbr) < 0)
+	{
+		writeMemo("[?] ION initialization failed.");
+		return -1;
+	}
+
+	if (ionAttach() < 0)
+	{
+		writeMemo("[?] ION attach failed.");
+		return -1;
+	}
+
+	if (ion_register_node(1) < 0)
+	{
+		writeMemo("[?] Node registration failed.");
+		return -1;
+	}
+
+	if (secInitialize() < 0)
+	{
+		writeMemo("[?] Security initialization failed.");
+		return -1;
+	}
+
+	if (secAttach() < 0)
+	{
+		writeMemo("[?] Security attach failed.");
+		return -1;
+	}
+
+	puts("Starting RFX clock...");
+	if (rfx_start() < 0)
+	{
+		writeMemo("[?] RFX start failed.");
+		return -1;
+	}
+
+	count = 5;
+	while (rfx_system_is_started() == 0)
+	{
+		snooze(1);
+		count--;
+		if (count == 0)
+		{
+			writeMemo("[?] RFX start hung up, abandoned.");
+			return -1;
+		}
+	}
+
+	now = time(NULL);
+	if (ion_add_contact(now + 1, now + 7200, nodenbr, nodenbr, 100000, 1.0) < 0)
+	{
+		writeMemo("[?] Failed to add contact.");
+		return -1;
+	}
+
+	if (ion_add_range(now + 1, now + 7200, nodenbr, nodenbr, 1) < 0)
+	{
+		writeMemo("[?] Failed to add range.");
+		return -1;
+	}
+
+	puts("Initializing BP...");
+	if (bp_init() < 0)
+	{
+		writeMemo("[?] BP initialization failed.");
+		return -1;
+	}
+
+	if (bp_attach() < 0)
+	{
+		writeMemo("[?] BP attach failed.");
+		return -1;
+	}
+
+	if (add_scheme("ipn", "ipnfw", "ipnadminep") < 0)
+	{
+		writeMemo("[?] Failed to add IPN scheme.");
+		return -1;
+	}
+
+	if (add_endpoint("ipn:19.0", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add endpoint ipn:19.0.");
+		return -1;
+	}
+
+	if (add_endpoint("ipn:19.1", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add endpoint ipn:19.1.");
+		return -1;
+	}
+
+	if (add_endpoint("ipn:19.2", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add endpoint ipn:19.2.");
+		return -1;
+	}
+
+	/*	EPP protocol + statically-linked loopback CLA.  The static
+	 *	eppcli needs only the duct name; eppclo still parses three
+	 *	arguments (spec, library path, SDLP channel) and ignores the
+	 *	library path under ION_STATIC_LINKAGE_NO_DLOPEN.		*/
+	if (add_protocol("epp", 0) < 0)
+	{
+		writeMemo("[?] Failed to add EPP protocol.");
+		return -1;
+	}
+
+	if (add_induct("epp", "loopback", "eppcli loopback") < 0)
+	{
+		writeMemo("[?] Failed to add EPP induct.");
+		return -1;
+	}
+
+	if (add_outduct("epp", "loopback", "eppclo loopback none 0", 0) < 0)
+	{
+		writeMemo("[?] Failed to add EPP outduct.");
+		return -1;
+	}
+
+	/*	Egress plan: bundles to this node go out the EPP loopback duct
+	 *	and return through the induct.				*/
+	if (add_plan("ipn:19.0", 0) < 0)
+	{
+		writeMemo("[?] Failed to add plan.");
+		return -1;
+	}
+
+	if (add_planduct("ipn:19.0", "epp", "loopback") < 0)
+	{
+		writeMemo("[?] Failed to add planduct.");
+		return -1;
+	}
+
+	puts("Starting BP...");
+	if (bp_start() < 0)
+	{
+		writeMemo("[?] BP start failed.");
+		return -1;
+	}
+
+	count = 5;
+	while (bp_agent_is_started() == 0)
+	{
+		snooze(1);
+		count--;
+		if (count == 0)
+		{
+			writeMemo("[?] BP start hung up, abandoned.");
+			return -1;
+		}
+	}
+
+	pseudoshell("lgagent ipn:19.2");
+	snooze(1);
+
+	puts("ION startup complete (NO_NET, EPP loopback).");
+	return 0;
+}
+#endif	/* NO_NET */
+
 rtems_task	Init(rtems_task_argument ignored)
 {
 	printBuildInfo();
@@ -1102,12 +1314,29 @@ rtems_task	Init(rtems_task_argument ignored)
 #else	/* NO_NET */
 	/*
 	 * Network-free build (Cortex-R5 RPU, or any LWT target without
-	 * rtems-libbsd). ION's IP convergence layers are compiled out; bundle
-	 * exchange runs over the statically-linked EPP CLA, brought up in the
-	 * two-node demo (Phase 3). For now, confirm the core links and boots.
+	 * rtems-libbsd).  ION's IP convergence layers are compiled out; bundles
+	 * move over the statically-linked EPP CLA through the in-image loopback
+	 * provider -- the single-image analog of tests/loopback-epp.
 	 */
-	puts("NO_NET build: rtems-libbsd and the IP convergence layers are excluded.");
-	puts("BP-over-EPP bring-up is pending (Phase 3); core libraries linked OK.");
+	puts("NO_NET build: IP convergence layers excluded; bundles move over EPP.");
+
+	if (startDtnEpp() < 0)
+	{
+		writeMemo("[?] Can't start ION over EPP.");
+		exit(1);
+	}
+
+	testLoopback("EPP", "Hello, world via EPP.", TEST_ENDPOINT_EPP);
+	snooze(3);
+
+	puts("Final statistics check:");
+	pseudoshell("bpstats");
+	snooze(1);
+
+	puts("Stopping ION...");
+	ionTerminate(1);	/* 1 = delete SDR */
+	sm_ipc_stop();
+	puts("ION stopped successfully.");
 	exit(0);
 #endif	/* NO_NET */
 }
@@ -1187,6 +1416,16 @@ void	showUtcDelta()
 /*	POSIX mutexes and condition variables config removed in RTEMS 6	*/
 #define CONFIGURE_MAXIMUM_POSIX_SEMAPHORES			100
 #define CONFIGURE_MAXIMUM_POSIX_MESSAGE_QUEUES			10
+
+#ifdef NO_NET
+/*
+ * The EPP loopback provider (epp_loopback_provider.c) communicates with itself
+ * through a named FIFO, so IMFS must have FIFO/pipe control blocks allocated.
+ * VERIFY on first build: the correct macro and count for FIFO support in the
+ * lock-step RPU BSP's RTEMS 6.1 confdefs.
+ */
+#define CONFIGURE_MAXIMUM_FIFOS					4
+#endif
 
 #define	CONFIGURE_STACK_CHECKER_ON
 #define	CONFIGURE_ZERO_WORKSPACE_AUTOMATICALLY			TRUE
