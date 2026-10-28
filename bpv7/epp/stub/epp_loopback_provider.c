@@ -29,6 +29,9 @@
 #include <pthread.h>
 #include <poll.h>
 #include <signal.h>
+#if defined(__rtems__)
+#include <time.h>	/* nanosleep on the RTEMS no-poll path */
+#endif
 
 #define LOOPBACK_FIFO_PATH "/tmp/epp_loopback_fifo"
 #define MAX_PACKET_SIZE (1048576)  /* 1MB */
@@ -209,6 +212,50 @@ static void init_receiver(void)
  */
 static ssize_t read_with_timeout(int fd, void *buf, size_t count)
 {
+#if defined(__rtems__)
+	/*
+	 * RTEMS without libbsd has no poll(). The FIFO is opened O_RDWR, so a
+	 * blocking read never returns when idle; use a non-blocking read with a
+	 * short sleep so shutdown stays responsive.
+	 */
+	int flags;
+	ssize_t n;
+	struct timespec ts;
+
+	ts.tv_sec = 0;
+	ts.tv_nsec = 20 * 1000 * 1000;  /* 20 ms */
+
+	flags = fcntl(fd, F_GETFL, 0);
+	if (flags >= 0 && (flags & O_NONBLOCK) == 0)
+	{
+		fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+	}
+
+	while (!shutdown_requested)
+	{
+		n = read(fd, buf, count);
+		if (n > 0)
+		{
+			return n;
+		}
+		if (n == 0)
+		{
+			return 0;  /* EOF */
+		}
+		if (errno == EAGAIN || errno == EWOULDBLOCK)
+		{
+			nanosleep(&ts, NULL);  /* 20 ms, then re-check shutdown */
+			continue;
+		}
+		if (errno == EINTR)
+		{
+			continue;
+		}
+		return -1;  /* Error */
+	}
+
+	return 0;  /* Shutdown requested */
+#else
 	struct pollfd pfd;
 	int poll_result;
 
@@ -241,6 +288,7 @@ static ssize_t read_with_timeout(int fd, void *buf, size_t count)
 	}
 
 	return 0;  /* Shutdown requested */
+#endif
 }
 
 /*
