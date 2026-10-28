@@ -28,10 +28,18 @@ def bsp_configure(conf, arch_bsp):
 
 def options(opt):
     rtems.options(opt)
+    opt.add_option('--no-net', action='store_true', default=False,
+                   dest='no_net',
+                   help='build without IP networking (no rtems-libbsd); bundles '
+                        'move over the statically-linked EPP CLA. Required for '
+                        'the Cortex-R5 RPU BSP; forces DGR, TCPCL and AMS off.')
 
 
 def configure(conf):
     rtems.configure(conf, bsp_configure=bsp_configure)
+    conf.env.NO_NET = bool(conf.options.no_net)
+    conf.msg('ION IP networking',
+             'disabled (NO_NET / EPP CLA)' if conf.env.NO_NET else 'enabled')
     conf.define('CSI_SUITE_NAME', 'NULL Suites')
     conf.write_config_header('config.h', top=True)
 
@@ -65,8 +73,11 @@ def build(bld):
     # the Cortex-R5 RPU BSP, which has no network stack; bundles move over the
     # statically-linked EPP CLA (ION_STATIC_LINKAGE_NO_DLOPEN) instead. DGR,
     # TCPCL, the UDP/LTP link service and AMS all need IP, so a no-network build
-    # forces them off. Default 0 keeps the networked A9/aarch64 build unchanged.
-    NO_NET = 0
+    # forces them off. Selected at configure time with `./waf configure
+    # --no-net`; the default keeps the networked A9/aarch64 build unchanged.
+    # (bld.env.NO_NET is an empty list -- falsy -- for configs predating the
+    # option, so it safely defaults to 0.)
+    NO_NET = 1 if bld.env.NO_NET else 0
 
     if NO_NET == 1:
         ENABLE_DGR = 0
