@@ -13,7 +13,9 @@
 #include "sppcla.h"
 #include "ipnfw.h"
 #include "dtn2fw.h"
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 #include <dlfcn.h>
+#endif
 
 // static void	*handleSpacePackets(void *parm)
 // {
@@ -136,6 +138,7 @@ static int openSharedLibrary(char *sharedLibPath, void *handle)
 }
 */
 
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 static int openSPPFunctions(ReceiverThreadParms *rtp,void *handle)
 {
 
@@ -153,6 +156,7 @@ static int openSPPFunctions(ReceiverThreadParms *rtp,void *handle)
 
 	return 0;
 }
+#endif	/* !ION_STATIC_LINKAGE_NO_DLOPEN */
 
 #if defined (ION_LWT)
 int	sppcli(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
@@ -175,8 +179,14 @@ int	main(int argc, char *argv[])
 	pthread_t		receiverThread;
 	void                    *funcHandle = NULL;
 
-	// Argument Check and Usage Message
-	if (argc < 3)
+	// Argument Check and Usage Message.  Test the decoded arguments
+	// rather than argc, which does not exist in the ION_LWT branch.  A
+	// statically-linked provider needs no shared-library path.
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	if (ductName == NULL)
+#else
+	if (ductName == NULL || sharedLibPath == NULL)
+#endif
 	{
 		PUTS("Usage: sppcli <duct_name> <shared_library_path>");
 		return 0;
@@ -195,6 +205,21 @@ int	main(int argc, char *argv[])
 		return -1;
 	}
 
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	/*	Statically-linked provider (no dlfcn): bind packet_indication by
+	 *	direct reference; spp_provider_init is optional (weak).	*/
+	{
+		extern size_t	packet_indication(char *, int *);
+		extern void	spp_provider_init(void) __attribute__((weak));
+
+		rtp.packet_indication = (packet_recv_ptr) packet_indication;
+		if (spp_provider_init != NULL)
+		{
+			spp_provider_init();
+		}
+	}
+	(void) funcHandle;
+#else
 	funcHandle = dlopen(sharedLibPath, RTLD_NOW);
 	if (!funcHandle)
 	{
@@ -220,6 +245,7 @@ int	main(int argc, char *argv[])
 	{
 		init_func();
 	}
+#endif	/* ION_STATIC_LINKAGE_NO_DLOPEN */
 
 	if (vduct->cliPid != ERROR && vduct->cliPid != sm_TaskIdSelf())
 	{
@@ -271,6 +297,15 @@ int	main(int argc, char *argv[])
 	pthread_join(receiverThread, NULL);
 
 	/* Call provider cleanup function if present. */
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	{
+		extern void	spp_provider_cleanup(void) __attribute__((weak));
+		if (spp_provider_cleanup != NULL)
+		{
+			spp_provider_cleanup();
+		}
+	}
+#else
 	typedef void (*cleanup_func_t)(void);
 	cleanup_func_t cleanup_func;
 	void	      *cleanup_sym = dlsym(funcHandle, "spp_provider_cleanup");
@@ -281,6 +316,7 @@ int	main(int argc, char *argv[])
 	}
 
 	dlclose(funcHandle);
+#endif
 
 	writeErrmsgMemos();
 	writeMemo("[i] sppcli duct has ended.");

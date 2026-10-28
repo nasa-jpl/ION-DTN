@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+
 /*
  *  ION runtime image initialization and driver.
  *  RTEMS 6.1 ARM64 port - uses ION Admin Public API
@@ -206,6 +209,7 @@ static void printRuntimeMemory(const char *checkpoint)
 	}
 }
 
+#ifndef NO_NET
 static void	initNetwork()
 {
 	rtems_status_code sc;
@@ -234,6 +238,7 @@ static void	initNetwork()
 
 	puts("Network initialization complete (loopback interface ready).");
 }
+#endif	/* !NO_NET */
 
 static void	initClock()
 {
@@ -263,6 +268,7 @@ static void	initClock()
 	puts("System clock initialized to November 7, 2025.");
 }
 
+#ifndef NO_NET
 static int	startDTN()
 {
 	uvast		nodenbr = ION_NODE_NBR;
@@ -1025,6 +1031,7 @@ static int	stopDTN(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
 
 	return 0;
 }
+#endif	/* !NO_NET */
 
 rtems_task	Init(rtems_task_argument ignored)
 {
@@ -1036,6 +1043,7 @@ rtems_task	Init(rtems_task_argument ignored)
 	/* Initialize system clock to prevent timestamp corruption */
 	initClock();
 
+#ifndef NO_NET
 	/* Initialize BSD networking stack for UDP support */
 	initNetwork();
 
@@ -1091,6 +1099,17 @@ rtems_task	Init(rtems_task_argument ignored)
 	oK(stopDTN(0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 	puts("ION stopped successfully.");
 	exit(0);
+#else	/* NO_NET */
+	/*
+	 * Network-free build (Cortex-R5 RPU, or any LWT target without
+	 * rtems-libbsd). ION's IP convergence layers are compiled out; bundle
+	 * exchange runs over the statically-linked EPP CLA, brought up in the
+	 * two-node demo (Phase 3). For now, confirm the core links and boots.
+	 */
+	puts("NO_NET build: rtems-libbsd and the IP convergence layers are excluded.");
+	puts("BP-over-EPP bring-up is pending (Phase 3); core libraries linked OK.");
+	exit(0);
+#endif	/* NO_NET */
 }
 
 /*

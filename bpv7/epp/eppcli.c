@@ -13,7 +13,9 @@
 #include "eppcla.h"
 #include "ipnfw.h"
 #include "dtn2fw.h"
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 #include <dlfcn.h>
+#endif
 
 /*	*	*	Main thread functions	*	*	*	*/
 
@@ -132,6 +134,7 @@ static void	*handleEncapsulationPackets(void *parm)
 	return NULL;
 }
 
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 static int openEPPFunctions(ReceiverThreadParms *rtp, void *handle)
 {
 
@@ -156,6 +159,7 @@ static int openEPPFunctions(ReceiverThreadParms *rtp, void *handle)
 
 	return 0;
 }
+#endif	/* !ION_STATIC_LINKAGE_NO_DLOPEN */
 
 #if defined (ION_LWT)
 int	eppcli(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
@@ -178,8 +182,13 @@ int	main(int argc, char *argv[])
 	pthread_t		receiverThread;
 	void                    *funcHandle = NULL;
 
-	/* Argument Check and Usage Message */
+	/* Argument Check and Usage Message.  A statically-linked provider
+	 * needs no shared-library path. */
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	if (ductName == NULL)
+#else
 	if (ductName == NULL || sharedLibPath == NULL)
+#endif
 	{
 		PUTS("Usage: eppcli <duct_name> <shared_library_path>");
 		return 0;
@@ -198,6 +207,23 @@ int	main(int argc, char *argv[])
 		return -1;
 	}
 
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	/*	Statically-linked provider (no dlfcn): bind
+	 *	encapsulation_indication by direct reference; epp_provider_init
+	 *	is optional (weak).					*/
+	{
+		extern size_t	encapsulation_indication(char *, int *, int *);
+		extern void	epp_provider_init(void) __attribute__((weak));
+
+		rtp.encapsulation_indication =
+				(encapsulation_indication_ptr) encapsulation_indication;
+		if (epp_provider_init != NULL)
+		{
+			epp_provider_init();
+		}
+	}
+	(void) funcHandle;
+#else
 	funcHandle = dlopen(sharedLibPath, RTLD_NOW);
 	if (!funcHandle)
 	{
@@ -222,12 +248,15 @@ int	main(int argc, char *argv[])
 	{
 		init_func();
 	}
+#endif	/* ION_STATIC_LINKAGE_NO_DLOPEN */
 
 	if (vduct->cliPid != ERROR && vduct->cliPid != sm_TaskIdSelf())
 	{
 		putErrmsg("CLI task is already started for this duct.",
 				itoa(vduct->cliPid));
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 		dlclose(funcHandle);
+#endif
 		return -1;
 	}
 
@@ -255,7 +284,9 @@ int	main(int argc, char *argv[])
 			&rtp))
 	{
 		putSysErrmsg("eppcli can't create receiver thread", NULL);
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 		dlclose(funcHandle);
+#endif
 		return -1;
 	}
 
@@ -276,6 +307,15 @@ int	main(int argc, char *argv[])
 	pthread_join(receiverThread, NULL);
 
 	/* Call provider cleanup function if present. */
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	{
+		extern void	epp_provider_cleanup(void) __attribute__((weak));
+		if (epp_provider_cleanup != NULL)
+		{
+			epp_provider_cleanup();
+		}
+	}
+#else
 	typedef void (*cleanup_func_t)(void);
 	cleanup_func_t cleanup_func;
 	void	      *cleanup_sym = dlsym(funcHandle, "epp_provider_cleanup");
@@ -286,6 +326,7 @@ int	main(int argc, char *argv[])
 	}
 
 	dlclose(funcHandle);
+#endif
 
 	writeErrmsgMemos();
 	writeMemo("[i] eppcli duct has ended.");

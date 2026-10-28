@@ -10,7 +10,9 @@
 
 									*/
 #include "sppcla.h"
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 #include <dlfcn.h>
+#endif
 
 static sm_SemId		sppcloSemaphore(sm_SemId *semid)
 {
@@ -33,6 +35,7 @@ static void	shutDownClo(int signum)
 }
 
 
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 static int openSPPFunctions(struct SppConfig *sppconfig, void *handle)
 {
 
@@ -69,6 +72,7 @@ static int openSPPFunctions(struct SppConfig *sppconfig, void *handle)
 
 	return 0;
 }
+#endif	/* !ION_STATIC_LINKAGE_NO_DLOPEN */
 
 /*	*	*	Main thread functions	*	*	*	*/
 
@@ -85,7 +89,8 @@ int	sppclo(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
 		saddr a6, saddr a7, saddr a8, saddr a9, saddr a10)
 {
 	char                    *endpointSpec = (char *)a1;
-	char                    *sppCLAConfigStr = (char *)a1;
+	char                    *sharedLibPath = (char *)a2;
+	char                    *spacePacketConfigStr = (char *)a3;
 #else
 int	main(int argc, char *argv[])
 {
@@ -118,6 +123,28 @@ int	main(int argc, char *argv[])
 	if (sharedLibPath != NULL && spacePacketConfigStr != NULL)
 		printf("using shared library %s %s\n",sharedLibPath,spacePacketConfigStr);
 
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	/*	Statically-linked provider (no dlfcn): bind the standard SPP
+	 *	provider symbols by direct reference.  The sender/finalize/request
+	 *	functions are required; spp_provider_init is optional, so it is
+	 *	referenced weakly.					*/
+	{
+		extern void	init_space_packet_sender(void);
+		extern void	finalize_space_packet_sender(void);
+		extern int	packet_request(unsigned char *, int, int, int,
+					int, size_t);
+		extern void	spp_provider_init(void) __attribute__((weak));
+
+		sppcfg->init_sender = init_space_packet_sender;
+		sppcfg->finalize_sender = finalize_space_packet_sender;
+		sppcfg->packet_request = packet_request;
+		if (spp_provider_init != NULL)
+		{
+			spp_provider_init();
+		}
+	}
+	(void) funcHandle;
+#else
 	// Open SPP library
 	funcHandle = dlopen(sharedLibPath, RTLD_NOW);
 	if (funcHandle == NULL)
@@ -141,19 +168,26 @@ int	main(int argc, char *argv[])
 	{
 		init_func();
 	}
+#endif	/* ION_STATIC_LINKAGE_NO_DLOPEN */
 
-	parsed_count = sscanf(spacePacketConfigStr,"%d%*[,]%d%*[,]%d%*[,]%d",&apid,&seq_count,&packet_type,&sec_header_flag);
-
-	if (parsed_count != 4 || parsed_count == 0)
+	/*	Space-packet configuration is optional; when omitted (as in the
+	 *	static-provider configuration) the {apid=123,0,0,0} defaults
+	 *	stand.							*/
+	if (spacePacketConfigStr != NULL)
 	{
-		putErrmsg("Space Packet Configuration must be four values in the format %d,%d,%d,%d or omitted.",sharedLibPath);
-		return -1;
-	}
+		parsed_count = sscanf(spacePacketConfigStr,"%d%*[,]%d%*[,]%d%*[,]%d",&apid,&seq_count,&packet_type,&sec_header_flag);
 
-	sppcfg->apid = apid;
-	sppcfg->seq_count = seq_count;
-	sppcfg->sec_header_flag = sec_header_flag;
-	sppcfg->packet_type = packet_type;
+		if (parsed_count != 4)
+		{
+			putErrmsg("Space Packet Configuration must be four values in the format %d,%d,%d,%d or omitted.",spacePacketConfigStr);
+			return -1;
+		}
+
+		sppcfg->apid = apid;
+		sppcfg->seq_count = seq_count;
+		sppcfg->sec_header_flag = sec_header_flag;
+		sppcfg->packet_type = packet_type;
+	}
 
 	if (bpAttach() < 0)
 	{
@@ -280,6 +314,15 @@ int	main(int argc, char *argv[])
 	sppcfg->finalize_sender();
 
 	/* Call provider cleanup function if present. */
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	{
+		extern void	spp_provider_cleanup(void) __attribute__((weak));
+		if (spp_provider_cleanup != NULL)
+		{
+			spp_provider_cleanup();
+		}
+	}
+#else
 	typedef void (*cleanup_func_t)(void);
 	cleanup_func_t cleanup_func;
 	void	      *cleanup_sym = dlsym(funcHandle, "spp_provider_cleanup");
@@ -288,6 +331,7 @@ int	main(int argc, char *argv[])
 	{
 		cleanup_func();
 	}
+#endif
 
 	dlclose(funcHandle);
 

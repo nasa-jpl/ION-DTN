@@ -10,7 +10,9 @@
 
 									*/
 #include "eppcla.h"
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 #include <dlfcn.h>
+#endif
 
 static sm_SemId		eppcloSemaphore(sm_SemId *semid)
 {
@@ -33,6 +35,7 @@ static void	shutDownClo(int signum)
 }
 
 
+#ifndef ION_STATIC_LINKAGE_NO_DLOPEN
 static int openEPPFunctions(struct EppConfig *eppcfg, void *handle)
 {
 
@@ -73,6 +76,7 @@ static int openEPPFunctions(struct EppConfig *eppcfg, void *handle)
 
 	return 0;
 }
+#endif	/* !ION_STATIC_LINKAGE_NO_DLOPEN */
 
 /*	*	*	Main thread functions	*	*	*	*/
 
@@ -126,6 +130,27 @@ int	main(int argc, char *argv[])
 
 	eppcfg->sdlp_channel = sdlp_channel;
 
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	/*	Statically-linked provider (no dlfcn): bind the standard EPP
+	 *	provider symbols by direct reference; epp_provider_init is
+	 *	optional (weak).					*/
+	{
+		extern void	init_epp_sender(void);
+		extern void	finalize_epp_sender(void);
+		extern int	encapsulation_request(unsigned char *, size_t,
+					int, int);
+		extern void	epp_provider_init(void) __attribute__((weak));
+
+		eppcfg->init_sender = init_epp_sender;
+		eppcfg->finalize_sender = finalize_epp_sender;
+		eppcfg->encapsulation_request = encapsulation_request;
+		if (epp_provider_init != NULL)
+		{
+			epp_provider_init();
+		}
+	}
+	(void) funcHandle;
+#else
 	/* Open EPP provider library */
 	funcHandle = dlopen(sharedLibPath, RTLD_NOW);
 	if (funcHandle == NULL)
@@ -151,6 +176,7 @@ int	main(int argc, char *argv[])
 	{
 		init_func();
 	}
+#endif	/* ION_STATIC_LINKAGE_NO_DLOPEN */
 
 	if (bpAttach() < 0)
 	{
@@ -261,6 +287,15 @@ int	main(int argc, char *argv[])
 	eppcfg->finalize_sender();
 
 	/* Call provider cleanup function if present. */
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	{
+		extern void	epp_provider_cleanup(void) __attribute__((weak));
+		if (epp_provider_cleanup != NULL)
+		{
+			epp_provider_cleanup();
+		}
+	}
+#else
 	typedef void (*cleanup_func_t)(void);
 	cleanup_func_t cleanup_func;
 	void	      *cleanup_sym = dlsym(funcHandle, "epp_provider_cleanup");
@@ -271,6 +306,7 @@ int	main(int argc, char *argv[])
 	}
 
 	dlclose(funcHandle);
+#endif
 
 	writeErrmsgMemos();
 	writeMemo("[i] eppclo duct has ended.");

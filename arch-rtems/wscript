@@ -61,6 +61,18 @@ def build(bld):
     # in 4.2.2).  Set to 1 to build the legacy Bundle-in-Bundle CL.
     ENABLE_BIBE = 0
 
+    # NO_NET: build with no IP networking stack (no rtems-libbsd). Required by
+    # the Cortex-R5 RPU BSP, which has no network stack; bundles move over the
+    # statically-linked EPP CLA (ION_STATIC_LINKAGE_NO_DLOPEN) instead. DGR,
+    # TCPCL, the UDP/LTP link service and AMS all need IP, so a no-network build
+    # forces them off. Default 0 keeps the networked A9/aarch64 build unchanged.
+    NO_NET = 0
+
+    if NO_NET == 1:
+        ENABLE_DGR = 0
+        ENABLE_TCPCL = 0
+        ENABLE_AMS = 0
+
     # AMS requires DGR: the test MIB uses DGR as primary transport service.
     if ENABLE_AMS == 1 and ENABLE_DGR == 0:
         bld.fatal('ENABLE_AMS requires ENABLE_DGR (test MIB primary pts=dgr)')
@@ -84,13 +96,19 @@ def build(bld):
         'SPACE_ORDER=%d' % space_order,
         'LONG_LONG_OKAY=%d' % long_long_okay,
         'PRIVATE_SYMTAB',
-        'USING_RTEMS_LIBBSD',
         # AMS over DGR
         # AMS with the DGR adds a lot of threads to the build
         # without AMS this is not necessary and MAX_SPAWNS can be 32
         'MAX_SPAWNS=64',
         'MAX_POSIX_TASKS=100',
     ]
+
+    # Networking defines: libbsd for the IP build; for the no-network build,
+    # NO_NET plus the EPP static-linkage macro (no dlopen in the LWT image).
+    if NO_NET == 1:
+        iondefines += ['NO_NET', 'ION_STATIC_LINKAGE_NO_DLOPEN']
+    else:
+        iondefines += ['USING_RTEMS_LIBBSD']
 
     # Add conditional defines for DGR
     if ENABLE_DGR == 1:
@@ -188,11 +206,13 @@ def build(bld):
         'ltpclock.c',
         'ltpdeliv.c',
         'ltpmeter.c',
-        'udplsi.c',
-        'udplso.c',
         'ltpadmin.c',
         'ltpsecadmin.c',
     ]
+
+    # UDP/IP LTP link-service daemons; excluded from the no-network build.
+    if NO_NET == 0:
+        ltpsource += ['udplsi.c', 'udplso.c']
 
     ltpinclude = ['../ltp/include', '../ltp/library', '../ltp/library/ext']
 
@@ -203,8 +223,11 @@ def build(bld):
         'ltpei.c',
         'ltpsec.c',
         'libsda.c',
-        'libudplsa.c',
     ]
+
+    # UDP/IP LTP link-service adapter; excluded from the no-network build.
+    if NO_NET == 0:
+        ltplibsources += ['libudplsa.c']
 
     # not included in port
     ltpudplsasources = []
@@ -406,6 +429,15 @@ def build(bld):
     if ENABLE_AMS == 1:
         csrcs += ['amsd.c']
 
+    # EPP convergence layer: the no-network bundle transport.  Links the
+    # statically-bound provider (ION_STATIC_LINKAGE_NO_DLOPEN; the LWT image
+    # has no dlopen): the eppcli/eppclo daemons, the libeppcla send helper,
+    # and the loopback provider that resolves the provider symbols at link
+    # time (one provider only; a real SDLP provider replaces it in Phase 3).
+    if NO_NET == 1:
+        csrcs += ['eppcli.c', 'eppclo.c', 'libeppcla.c',
+                  'epp_loopback_provider.c']
+
     # Minimal BP/LTP port - excluding BSS
     # DGR conditionally included based on the ENABLE_DGR flag
     includes = ['./'] + iciinclude + ltpinclude + bpinclude + cfdpinclude
@@ -416,6 +448,10 @@ def build(bld):
 
     if ENABLE_AMS == 1:
         includes += amsinclude
+
+    # EPP CLA headers (eppcla.h) for the no-network build.
+    if NO_NET == 1:
+        includes += ['../bpv7/epp']
 
     rtems.build(bld)
     bld.stlib(
@@ -500,6 +536,12 @@ def build(bld):
 
     # Note: RTEMS pthread functions are in rtemscpu library
 
+    # RTEMS core libs; libbsd only when networking is compiled in (order matters).
+    rtemslibs = ['rtemscpu', 'rtemsbsp']
+    if NO_NET == 0:
+        rtemslibs += ['bsd']
+    rtemslibs += ['m']
+
     bld(
         features='c cprogram',
         target='ion.exe',
@@ -508,10 +550,5 @@ def build(bld):
         includes=includes,
         defines=iondefines,
         use=libuse,
-        lib=[
-            'rtemscpu',
-            'rtemsbsp',
-            'bsd',
-            'm',
-        ],  # RTEMS core, BSD networking, and Math libraries (order matters)
+        lib=rtemslibs,
     )
