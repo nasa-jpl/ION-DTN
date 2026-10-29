@@ -1,14 +1,19 @@
 /*
  * Application linker script for the ZynqMP RPU lock-step BSP.
  *
- * Identical to the BSP's own linkcmds except that the DDR region is bounded
- * to 64 MB (0x40000000..0x44000000) instead of the BSP default of 1 GB.  The
- * RTEMS work area (workspace + C heap) fills the remainder of REGION_WORK, so
- * the BSP default hands the entire gigabyte of DDR to the heap; ION needs only
- * a few MB (4 MB PSM + 1 MB SDR working memory + 4 MB SDR heap + task stacks
- * and RTEMS objects).  Bounding DDR keeps the footprint deliberate and leaves
- * the DDR above 0x44000000 free for a non-cacheable shared-memory window in
- * Phase 3 (address to be agreed with the A53 device tree).
+ * Identical to the BSP's own linkcmds except that the DDR region is set to the
+ * maximum the Cortex-R5 can directly address: ~2 GB (0x00100000..0x80000000).
+ * The R5 is 32-bit with an MPU and no MMU, so its directly addressable DDR is
+ * capped at 2 GB (0x0..0x7FFFFFFF); the low 256 KB is the TCM alias, so DDR
+ * starts above it.  This hands the RTEMS work area (workspace + C heap) the
+ * largest working set the core can reach, as headroom for in-flight bundles
+ * and the SDR/PSM pools.
+ *
+ * NOTE: this ~2 GB window spans the low DDR that the A53/Linux uses on real
+ * hardware.  It is correct for the QEMU phase, where the R5 owns all of DDR;
+ * on the KV260 the DDR must be split with the A53 (carve a non-overlapping R5
+ * region and reserve it in the A53 device tree), with a non-cacheable
+ * shared-memory window set aside for the Phase 3 cross-core link.
  *
  * The build wires this in with -Wl,-T only for the zynqmp_rpu_lock_step BSP.
  * INCLUDE linkcmds.armv4 (which pulls in linkcmds.base) resolves through the
@@ -18,7 +23,7 @@
 MEMORY {
   ATCM : ORIGIN = 0x00000000, LENGTH = 0x00040000
   BTCM : ORIGIN = 0x00020000, LENGTH = 0x00000000
-  DDR : ORIGIN = 0x40000000, LENGTH = 0x04000000
+  DDR : ORIGIN = 0x00100000, LENGTH = 0x7ff00000
   NOCACHE : ORIGIN = 0x00000000, LENGTH = 0x00000000
   DEVPL : ORIGIN = 0x80000000, LENGTH = 0x40000000
   DEVPS : ORIGIN = 0xc0000000, LENGTH = 0x40000000
