@@ -556,6 +556,17 @@ def build(bld):
         rtemslibs += ['bsd']
     rtemslibs += ['m']
 
+    # On the ZynqMP RPU BSP, bound the DDR work area (RTEMS workspace + C heap)
+    # to 64 MB with an application linker script. The BSP default hands the whole
+    # 1 GB DDR region to the heap; ION needs only a few MB. Bounding it keeps the
+    # footprint deliberate and leaves DDR above 0x44000000 free for the Phase 3
+    # non-cacheable shared-memory window. -qnolinkcmds suppresses the BSP's
+    # default "-T linkcmds" (added by its gcc spec) so ours is used instead.
+    ion_linkflags = []
+    if 'zynqmp_rpu' in (bld.env.RTEMS_BSP or ''):
+        ldscript = bld.path.find_resource('linkcmds-zynqmp-rpu.ld')
+        ion_linkflags = ['-qnolinkcmds', '-Wl,-T,' + ldscript.abspath()]
+
     bld(
         features='c cprogram',
         target='ion.exe',
@@ -565,4 +576,5 @@ def build(bld):
         defines=iondefines,
         use=libuse,
         lib=rtemslibs,
+        linkflags=ion_linkflags,
     )
