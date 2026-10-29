@@ -2073,13 +2073,35 @@ typedef struct
 	int		inUse;		/*	Boolean.		*/
 	pthread_t	threadId;
 	void		*value;		/*	Task variable value.	*/
+#if defined(RTEMS) || defined(STRSOE)
+	int		stopRequested;	/*	Boolean; cooperative stop.*/
+	int		ended;		/*	Boolean; main fn returned.*/
+#endif
 } PosixTask;
+
+/*	On RTEMS/STRSOE a task slot is retained after its task ends (ended = 1)
+ *	so the taskId is never reused, which keeps IDs stable for late lookups.
+ *	Slots are freed only by sm_TaskForget()/sm_TaskDelete(); a caller that
+ *	repeatedly spawns tasks and lets them exit without forgetting them will
+ *	eventually exhaust the MAX_POSIX_TASKS slots.  No in-tree caller does.	*/
+static PosixTask	tasks[MAX_POSIX_TASKS];
+static int		tasksInitialized = 0;	/*	Boolean.	*/
+static pthread_once_t	tasksInitOnce = PTHREAD_ONCE_INIT;
+static ResourceLock	tasksLock;
+
+static void	initPosixTasksTable(void)
+{
+	memset((char *) tasks, 0, sizeof tasks);
+	if (initResourceLock(&tasksLock) < 0)
+	{
+		return;		/*	tasksInitialized stays 0.	*/
+	}
+
+	tasksInitialized = 1;
+}
 
 static void	*_posixTasks(int *taskId, pthread_t *threadId, void **arg)
 {
-	static PosixTask	tasks[MAX_POSIX_TASKS];
-	static int		initialized = 0;/*	Boolean.	*/
-	static ResourceLock	tasksLock;
 	pthread_t		ownThreadId;
 	int			i;
 	int			vacancy;
@@ -2091,16 +2113,11 @@ static void	*_posixTasks(int *taskId, pthread_t *threadId, void **arg)
 	 *	That is, taskIds range from 1 through MAX_POSIX_TASKS
 	 *	and -1 is an invalid task ID signifying "none".		*/
 
-	if (!initialized)
+	oK(pthread_once(&tasksInitOnce, initPosixTasksTable));
+	if (!tasksInitialized)
 	{
-		memset((char *) tasks, 0, sizeof tasks);
-		if (initResourceLock(&tasksLock) < 0)
-		{
-			putErrmsg("Can't initialize POSIX tasks table.", NULL);
-			return NULL;
-		}
-
-		initialized = 1;
+		putErrmsg("Can't initialize POSIX tasks table.", NULL);
+		return NULL;
 	}
 
 #if defined(bionic)
@@ -2235,6 +2252,10 @@ SIGTERM.");
 		task->inUse = 1;
 		task->threadId = *threadId;
 		task->value = NULL;
+#if defined(RTEMS) || defined(STRSOE)
+		task->stopRequested = 0;
+		task->ended = 0;
+#endif
 		*taskId = vacancy + 1;
 		unlockResource(&tasksLock);
 		return NULL;
@@ -2310,6 +2331,25 @@ int	sm_TaskExists(int taskId)
 {
 	pthread_t	threadId;
 
+#if defined(RTEMS) || defined(STRSOE)
+	/*	A task whose main function has returned no longer exists,
+	 *	even though its (joinable) thread may still answer
+	 *	pthread_kill on RTEMS.					*/
+
+	if (tasksInitialized && taskId > 0 && taskId <= MAX_POSIX_TASKS)
+	{
+		int	gone;
+
+		lockResource(&tasksLock);
+		gone = (tasks[taskId - 1].inUse == 0)
+				|| tasks[taskId - 1].ended;
+		unlockResource(&tasksLock);
+		if (gone)
+		{
+			return 0;
+		}
+	}
+#endif
 	oK(_posixTasks(&taskId, &threadId, NULL));
 	if (taskId < 0)
 	{
@@ -2405,6 +2445,25 @@ static void	*posixDriverThread(void *parm)
 #if defined(bionic)
 	int task_id = sm_TaskIdSelf();
 	sm_TaskForget(task_id);
+#elif defined(RTEMS) || defined(STRSOE)
+	/*	Mark the task slot ended so sm_TaskExists reports the task
+	 *	as gone as soon as its main function returns.  A daemon
+	 *	that exits early (e.g. cpsd when multicast is not
+	 *	configured) would otherwise leave a slot that pthread_kill
+	 *	still finds, making bpStop wait out its full timeout and
+	 *	SIGKILL an already-dead task.  The slot is kept in use
+	 *	(not forgotten) so its task ID is never reassigned.	*/
+	{
+		int	task_id = sm_TaskIdSelf();
+
+		if (tasksInitialized && task_id > 0
+				&& task_id <= MAX_POSIX_TASKS)
+		{
+			lockResource(&tasksLock);
+			tasks[task_id - 1].ended = 1;
+			unlockResource(&tasksLock);
+		}
+	}
 #endif
 	return NULL;
 }
@@ -2499,6 +2558,30 @@ void	sm_TaskKill(int taskId, int sigNbr)
 {
 	pthread_t	threadId;
 
+#if defined(RTEMS) || defined(STRSOE)
+	/*	A POSIX signal sent with pthread_kill does not reliably
+	 *	interrupt a thread sitting in snooze()/nanosleep on RTEMS,
+	 *	so a daemon's SIGTERM handler may never run and its
+	 *	snooze()-loop never notices that it should stop.  On a
+	 *	stop signal, record a cooperative stop request on the
+	 *	target task -- snooze() polls it (see platform.c) -- and
+	 *	clear the task variable that daemons use as their running
+	 *	flag, so the daemon leaves its loop at the next check
+	 *	instead of being SIGKILLed after a timeout.		*/
+
+	if (tasksInitialized && (sigNbr == SIGTERM || sigNbr == SIGKILL)
+			&& taskId > 0 && taskId <= MAX_POSIX_TASKS)
+	{
+		lockResource(&tasksLock);
+		if (tasks[taskId - 1].inUse)
+		{
+			tasks[taskId - 1].stopRequested = 1;
+			tasks[taskId - 1].value = NULL;
+		}
+
+		unlockResource(&tasksLock);
+	}
+#endif
 	oK(_posixTasks(&taskId, &threadId, NULL));
 	if (taskId < 0)
 	{
@@ -2507,6 +2590,35 @@ void	sm_TaskKill(int taskId, int sigNbr)
 
 	oK(pthread_kill(threadId, sigNbr));
 }
+
+#if defined(RTEMS) || defined(STRSOE)
+int	sm_TaskStopRequested(void)
+{
+	pthread_t	ownThreadId;
+	int		i;
+	int		result = 0;
+
+	if (!tasksInitialized)
+	{
+		return 0;
+	}
+
+	ownThreadId = pthread_self();
+	lockResource(&tasksLock);
+	for (i = 0; i < MAX_POSIX_TASKS; i++)
+	{
+		if (tasks[i].inUse
+		&& pthread_equal(tasks[i].threadId, ownThreadId))
+		{
+			result = tasks[i].stopRequested;
+			break;
+		}
+	}
+
+	unlockResource(&tasksLock);
+	return result;
+}
+#endif
 
 void	sm_TaskDelete(int taskId)
 {

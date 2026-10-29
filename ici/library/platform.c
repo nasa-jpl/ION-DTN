@@ -683,10 +683,31 @@ void	closeOnExec(int fd)
 void	snooze(unsigned int seconds)
 {
 	struct timespec	ts;
+#if defined(RTEMS) || defined(STRSOE)
+	/*	SIGTERM does not reliably interrupt nanosleep on RTEMS, so
+	 *	sleep in one-second slices and return early when a
+	 *	cooperative stop has been requested on this task (see
+	 *	sm_TaskKill).  This lets snooze()-loop daemons and a main
+	 *	thread paused in ionPauseMainThread() shut down promptly
+	 *	without depending on signal delivery.			*/
+	unsigned int	i;
 
+	for (i = 0; i < seconds; i++)
+	{
+		if (sm_TaskStopRequested())
+		{
+			return;
+		}
+
+		ts.tv_sec = 1;
+		ts.tv_nsec = 0;
+		oK(nanosleep(&ts, NULL));
+	}
+#else
 	ts.tv_sec = seconds;
 	ts.tv_nsec = 0;
 	oK(nanosleep(&ts, NULL));
+#endif
 }
 
 void	microsnooze(unsigned int usec)
