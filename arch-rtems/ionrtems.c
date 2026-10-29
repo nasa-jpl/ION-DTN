@@ -1074,12 +1074,15 @@ static int	startDtnEpp(void)
 
 	memset(&parms, 0, sizeof(IonParms));
 	parms.wmKey = 0;
-	parms.wmSize = 4000000;
+	/*	Heap holds bundles, ZCO and payload, so it scales with
+	 *	resident data; ionwm holds only topology/CGR state, so it
+	 *	is sized ~1/100 of the heap.				*/
+	parms.wmSize = 16000000;		/*	16 MB ionwm	*/
 	parms.wmAddress = NULL;
 	istrcpy(parms.sdrName, "ion", sizeof(parms.sdrName));
-	parms.sdrWmSize = 1000000;
+	parms.sdrWmSize = 2000000;		/*	SDR control structs	*/
 	parms.configFlags = SDR_IN_DRAM | SDR_BOUNDED;
-	parms.heapWords = 1000000;
+	parms.heapWords = 400000000;		/*	x4 = 1.6 GB heap	*/
 	parms.heapKey = SM_NO_KEY;
 	parms.logSize = 0;
 	parms.logKey = SM_NO_KEY;
@@ -1327,6 +1330,8 @@ rtems_task	Init(rtems_task_argument ignored)
 		writeMemo("[?] Can't start ION over EPP.");
 		exit(1);
 	}
+
+	printRuntimeMemory("after ION init");
 
 	testLoopback("EPP", "Hello, world via EPP.", TEST_ENDPOINT_EPP);
 	snooze(3);
