@@ -162,9 +162,6 @@ int encapsulation_request(unsigned char *data, size_t length,
 
 	pthread_mutex_unlock(&write_mutex);
 
-	fprintf(stderr, "[i] epp_loopback: Sent %zu bytes on channel %d "
-			"with EPI %d\n", length, sdlp_channel, epi);
-
 	return (int)length;
 }
 
@@ -223,7 +220,7 @@ static ssize_t read_with_timeout(int fd, void *buf, size_t count)
 	struct timespec ts;
 
 	ts.tv_sec = 0;
-	ts.tv_nsec = 20 * 1000 * 1000;  /* 20 ms */
+	ts.tv_nsec = 500 * 1000;  /* 0.5 ms: low poll latency for throughput */
 
 	flags = fcntl(fd, F_GETFL, 0);
 	if (flags >= 0 && (flags & O_NONBLOCK) == 0)
@@ -372,9 +369,6 @@ size_t encapsulation_indication(char *buffer, int *sdlp_channel, int *epi)
 	{
 		return 1; /* Signal normal stop */
 	}
-
-	fprintf(stderr, "[i] epp_loopback: Received %zu bytes on channel %d "
-			"with EPI %d\n", length, *sdlp_channel, *epi);
 
 	return length;
 }
