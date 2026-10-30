@@ -1423,6 +1423,7 @@ void	showUtcDelta()
 #define	CONFIGURE_UNLIMITED_OBJECTS
 #define	CONFIGURE_UNLIMITED_ALLOCATION_SIZE			32
 #define	CONFIGURE_UNIFIED_WORK_AREAS
+#define	CONFIGURE_STACK_CHECKER_ENABLED
 #define	CONFIGURE_MAXIMUM_USER_EXTENSIONS			5
 
 #ifndef CONFIGURE_MICROSECONDS_PER_TICK
@@ -1440,6 +1441,8 @@ void	showUtcDelta()
  * wscript. Without AMS/DGR the values of 40/100 are sufficient for the test
  */
 #define CONFIGURE_MAXIMUM_POSIX_THREADS				128
+/*	Minimum stack for pthreads created with NULL attributes.	*/
+#define CONFIGURE_MINIMUM_POSIX_THREAD_STACK_SIZE		(128 * 1024)
 /*	POSIX mutexes and condition variables config removed in RTEMS 6	*/
 #define CONFIGURE_MAXIMUM_POSIX_SEMAPHORES			100
 #define CONFIGURE_MAXIMUM_POSIX_MESSAGE_QUEUES			10
