@@ -175,11 +175,14 @@ int	main(int argc, char *argv[])
 	 *	stand.							*/
 	if (spacePacketConfigStr != NULL)
 	{
-		parsed_count = sscanf(spacePacketConfigStr,"%d%*[,]%d%*[,]%d%*[,]%d",&apid,&seq_count,&packet_type,&sec_header_flag);
+		parsed_count = sscanf(spacePacketConfigStr,
+				"%d%*[,]%d%*[,]%d%*[,]%d",
+				&apid, &seq_count, &packet_type,
+				&sec_header_flag);
 
 		if (parsed_count != 4)
 		{
-			putErrmsg("Space Packet Configuration must be four values in the format %d,%d,%d,%d or omitted.",spacePacketConfigStr);
+			putErrmsg("Space Packet Configuration must be four comma-separated integers (apid,seq_count,packet_type,sec_header_flag) or omitted.", spacePacketConfigStr);
 			return -1;
 		}
 
@@ -331,9 +334,9 @@ int	main(int argc, char *argv[])
 	{
 		cleanup_func();
 	}
-#endif
 
 	dlclose(funcHandle);
+#endif
 
 	writeErrmsgMemos();
 	writeMemo("[i] sppclo duct has ended.");
