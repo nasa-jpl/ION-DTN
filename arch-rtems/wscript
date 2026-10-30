@@ -27,6 +27,7 @@ def bsp_configure(conf, arch_bsp):
     # env) and not only on the top env in configure() -- otherwise -DNO_NET
     # never reaches the compile.
     conf.env.NO_NET = bool(conf.options.no_net)
+    conf.env.RTEMS_QEMU = bool(conf.options.rtems_qemu)
 
 
 def options(opt):
@@ -36,13 +37,21 @@ def options(opt):
                    help='build without IP networking (no rtems-libbsd); bundles '
                         'move over the statically-linked EPP CLA. Required for '
                         'the Cortex-R5 RPU BSP; forces DGR, TCPCL and AMS off.')
+    opt.add_option('--rtems-qemu', action='store_true', default=False,
+                   dest='rtems_qemu',
+                   help='target emulation (Xilinx QEMU): apply the emulation-only '
+                        'full-DDR linker map on the zynqmp_rpu_lock_step BSP. Omit '
+                        'for hardware, which must supply its own DDR map.')
 
 
 def configure(conf):
     rtems.configure(conf, bsp_configure=bsp_configure)
     conf.env.NO_NET = bool(conf.options.no_net)
+    conf.env.RTEMS_QEMU = bool(conf.options.rtems_qemu)
     conf.msg('ION IP networking',
              'disabled (NO_NET / EPP CLA)' if conf.env.NO_NET else 'enabled')
+    conf.msg('RTEMS target',
+             'emulation (QEMU DDR map)' if conf.env.RTEMS_QEMU else 'hardware')
     conf.define('CSI_SUITE_NAME', 'NULL Suites')
     conf.write_config_header('config.h', top=True)
 
@@ -451,6 +460,10 @@ def build(bld):
     if NO_NET == 1:
         csrcs += ['eppcli.c', 'eppclo.c', 'libeppcla.c',
                   'epp_loopback_provider.c']
+        # SPP convergence layer: egress-only (sppclo output daemon + send
+        # helper + loopback provider; no induct), used to exercise the
+        # provider's bit-bucket mode for one-way egress throughput.
+        csrcs += ['sppclo.c', 'libsppcla.c', 'spp_loopback_provider.c']
 
     # Minimal BP/LTP port - excluding BSS
     # DGR conditionally included based on the ENABLE_DGR flag
@@ -463,9 +476,9 @@ def build(bld):
     if ENABLE_AMS == 1:
         includes += amsinclude
 
-    # EPP CLA headers (eppcla.h) for the no-network build.
+    # EPP/SPP CLA headers (eppcla.h, sppcla.h) for the no-network build.
     if NO_NET == 1:
-        includes += ['../bpv7/epp']
+        includes += ['../bpv7/epp', '../bpv7/spp']
 
     rtems.build(bld)
     bld.stlib(
@@ -556,14 +569,25 @@ def build(bld):
         rtemslibs += ['bsd']
     rtemslibs += ['m']
 
-    # On the ZynqMP RPU BSP, bound the DDR work area (RTEMS workspace + C heap)
-    # to 64 MB with an application linker script. The BSP default hands the whole
-    # 1 GB DDR region to the heap; ION needs only a few MB. Bounding it keeps the
-    # footprint deliberate and leaves DDR above 0x44000000 free for the Phase 3
-    # non-cacheable shared-memory window. -qnolinkcmds suppresses the BSP's
-    # default "-T linkcmds" (added by its gcc spec) so ours is used instead.
+    # On the ZynqMP RPU lock-step BSP under QEMU, replace the BSP's DDR region
+    # with an application linker script that claims the full ~2 GB the R5 can
+    # address (see linkcmds-zynqmp-rpu.ld). This is valid only while the R5 owns
+    # all of DDR, i.e. the emulation phase; the hardware port splits DDR with the
+    # A53 and must supply its own map. -qnolinkcmds suppresses the BSP's default
+    # "-T linkcmds" (added by its gcc spec) so ours is used instead.
+    #
+    # Match the BSP name exactly: a substring test would also fire for a future
+    # hardware RPU BSP and hand it this emulation-only window.  Even on an exact
+    # match the map is applied only for an explicit emulation build (--rtems-qemu);
+    # a hardware build that selects this same BSP without that option fails here
+    # rather than silently linking the emulation-only map.
     ion_linkflags = []
-    if 'zynqmp_rpu' in (bld.env.RTEMS_BSP or ''):
+    if (bld.env.RTEMS_BSP or '').split('/')[-1] == 'zynqmp_rpu_lock_step':
+        if not bld.env.RTEMS_QEMU:
+            bld.fatal('The zynqmp_rpu_lock_step BSP selects the emulation-only '
+                      'full-DDR map. Pass --rtems-qemu for an emulated (QEMU) '
+                      'build, or supply a hardware DDR map that splits DDR with '
+                      'the A53.')
         ldscript = bld.path.find_resource('linkcmds-zynqmp-rpu.ld')
         ion_linkflags = ['-qnolinkcmds', '-Wl,-T,' + ldscript.abspath()]
 

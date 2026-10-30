@@ -6,6 +6,7 @@
  *  RTEMS 6.1 ARM64 port - uses ION Admin Public API
  */
 
+// clang-format off
 #include <bsp.h>
 #include <rtems.h>
 #include <rtems/version.h>
@@ -27,6 +28,7 @@
 #include "ion_admin.h"
 #include "ltp_admin.h"
 #include "bp_admin.h"
+#include "ipnfw.h"		/* ipnInit, ipn_setOvrd (routing override) */
 #include "ltpnm.h"
 #include "cfdp.h"
 #include "cfdpP.h"
@@ -41,6 +43,7 @@
 #ifdef NO_NET
 #include <pthread.h>		/* throughput receiver runs in its own task */
 #endif
+// clang-format on
 
 #define ION_NODE_NBR	  ((uvast) 19)
 #define LTP_ENGINE_STR	  "19"		   /* must match ION_NODE_NBR */
@@ -245,7 +248,7 @@ static void	initNetwork()
 
 	puts("Network initialization complete (loopback interface ready).");
 }
-#endif	/* !NO_NET */
+#endif /* !NO_NET */
 
 static void	initClock()
 {
@@ -601,7 +604,7 @@ static void	printLtpSpanStats()
 		spanStats.outputCompleteCount);
 	puts(buffer);
 }
-#endif	/* !NO_NET */
+#endif /* !NO_NET */
 
 static void testLoopback(const char *label, const char *payload,
 		unsigned int sinkEp)
@@ -1040,7 +1043,7 @@ static int	stopDTN(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
 
 	return 0;
 }
-#endif	/* !NO_NET */
+#endif /* !NO_NET */
 
 #ifdef NO_NET
 /*
@@ -1058,12 +1061,25 @@ static int	stopDTN(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
  * POSIX test), so they share the provider's file descriptors and the process
  * SIGTERM disposition; that matters only at shutdown, not for a single bundle.
  */
-static int	startDtnEpp(void)
+/*	Throughput test endpoints.  The egress test (testThroughput) turns on
+ *	the provider's bit-bucket mode, so each bundle forwarded out the EPP or
+ *	SPP duct is discarded at the transport instead of looping back to a
+ *	local receiver -- modeling a one-way link where the data leaves the node
+ *	and never returns to contend for the one R5 CPU.  EPP bundles self-
+ *	address (node 19, forwarded via the self-override); SPP bundles target a
+ *	separate remote node so they ride their own duct.		*/
+#define TPUT_SRC_EID	     "ipn:19.3"
+#define TPUT_EPP_DST_EID     "ipn:19.4"
+#define TPUT_SPP_REMOTE_NODE (21)
+#define TPUT_SPP_DST_EID     "ipn:21.1"
+#define TPUT_TTL	     (300)
+
+static int startDtnEpp(void)
 {
-	uvast		nodenbr = ION_NODE_NBR;
-	int		count;
-	time_t		now;
-	IonParms	parms;
+	uvast	 nodenbr = ION_NODE_NBR;
+	int	 count;
+	time_t	 now;
+	IonParms parms;
 
 	puts("Initializing ION (NO_NET, EPP CLA)...");
 	sm_ipc_init();
@@ -1080,12 +1096,12 @@ static int	startDtnEpp(void)
 	/*	Heap holds bundles, ZCO and payload, so it scales with
 	 *	resident data; ionwm holds only topology/CGR state, so it
 	 *	is sized ~1/100 of the heap.				*/
-	parms.wmSize = 16000000;		/*	16 MB ionwm	*/
+	parms.wmSize = 16000000;     /*	16 MB ionwm	*/
 	parms.wmAddress = NULL;
 	istrcpy(parms.sdrName, "ion", sizeof(parms.sdrName));
-	parms.sdrWmSize = 2000000;		/*	SDR control structs	*/
+	parms.sdrWmSize = 2000000;   /*	SDR control structs	*/
 	parms.configFlags = SDR_IN_DRAM | SDR_BOUNDED;
-	parms.heapWords = 400000000;		/*	x4 = 1.6 GB heap	*/
+	parms.heapWords = 400000000; /*	x4 = 1.6 GB heap	*/
 	parms.heapKey = SM_NO_KEY;
 	parms.logSize = 0;
 	parms.logKey = SM_NO_KEY;
@@ -1143,8 +1159,8 @@ static int	startDtnEpp(void)
 	/*	Effectively unlimited contact rate so ION rate control does
 	 *	not cap the throughput test.				*/
 	now = time(NULL);
-	if (ion_add_contact(now + 1, now + 7200, nodenbr, nodenbr,
-			2000000000, 1.0) < 0)
+	if (ion_add_contact(now + 1, now + 7200, nodenbr, nodenbr, 2000000000,
+			    1.0) < 0)
 	{
 		writeMemo("[?] Failed to add contact.");
 		return -1;
@@ -1195,8 +1211,8 @@ static int	startDtnEpp(void)
 
 	/*	Dedicated source/sink endpoints for the throughput test; the
 	 *	others are held by lgagent and the sanity bpsink.	*/
-	if (add_endpoint("ipn:19.3", EnqueueBundle, NULL) < 0
-	|| add_endpoint("ipn:19.4", EnqueueBundle, NULL) < 0)
+	if (add_endpoint("ipn:19.3", EnqueueBundle, NULL) < 0 ||
+			add_endpoint("ipn:19.4", EnqueueBundle, NULL) < 0)
 	{
 		writeMemo("[?] Failed to add throughput endpoints.");
 		return -1;
@@ -1224,8 +1240,10 @@ static int	startDtnEpp(void)
 		return -1;
 	}
 
-	/*	Egress plan: bundles to this node go out the EPP loopback duct
-	 *	and return through the induct.				*/
+	/*	Egress plan: bundles go out the EPP loopback duct.  In the
+	 *	functional test they return through the induct and are delivered;
+	 *	in the egress throughput test the provider's bit-bucket mode
+	 *	discards them at the transport.				*/
 	if (add_plan("ipn:19.0", 0) < 0)
 	{
 		writeMemo("[?] Failed to add plan.");
@@ -1235,6 +1253,65 @@ static int	startDtnEpp(void)
 	if (add_planduct("ipn:19.0", "epp", "loopback") < 0)
 	{
 		writeMemo("[?] Failed to add planduct.");
+		return -1;
+	}
+
+	/*	Routing override: pin node 19 to itself as the next-hop neighbor
+	 *	so ipnfw forwards straight to the EPP egress plan and bypasses
+	 *	CGR, which has no sensible route for a node addressing itself and
+	 *	otherwise stalls the forwarder.  Wildcard data label (-1) and
+	 *	source (-1) so every bundle matches.			*/
+	{
+		/*	ipnfw initializes the ipn database at startup, but that
+		 *	is after bp_start below; initialize it here so the
+		 *	override can be stored now (idempotent).		*/
+		if (ipnInit() < 0)
+		{
+			writeMemo("[?] Failed to initialize ipn database.");
+			return -1;
+		}
+
+		if (ipn_setOvrd((unsigned int) -1, nodenbr, (uvast) -1, nodenbr,
+				    NULL, (unsigned char) -1, 0, 0) < 0)
+		{
+			writeMemo("[?] Failed to set routing override.");
+			return -1;
+		}
+	}
+
+	/*	SPP egress path (output only; no induct).  A separate remote node
+	 *	and plan keep SPP bundles on their own duct, distinct from the EPP
+	 *	self-loop above, so the egress test can exercise the SPP provider's
+	 *	bit-bucket mode independently.				*/
+	if (ion_add_contact(now + 1, now + 7200, nodenbr, TPUT_SPP_REMOTE_NODE,
+			    2000000000, 1.0) < 0 ||
+			ion_add_range(now + 1, now + 7200, nodenbr,
+					TPUT_SPP_REMOTE_NODE, 1) < 0)
+	{
+		writeMemo("[?] Failed to add SPP contact/range.");
+		return -1;
+	}
+
+	if (add_protocol("spp", 0) < 0)
+	{
+		writeMemo("[?] Failed to add SPP protocol.");
+		return -1;
+	}
+
+	/*	startOutduct appends the duct name to the CLO command, so the SPP
+	 *	config must be an explicit 3rd argument (apid,seq,type,sechdr);
+	 *	the appended name lands in a 4th slot sppclo ignores.		*/
+	if (add_outduct("spp", "loopback", "sppclo loopback none 123,0,0,0", 0) <
+			0)
+	{
+		writeMemo("[?] Failed to add SPP outduct.");
+		return -1;
+	}
+
+	if (add_plan("ipn:21.0", 0) < 0 ||
+			add_planduct("ipn:21.0", "spp", "loopback") < 0)
+	{
+		writeMemo("[?] Failed to add SPP plan.");
 		return -1;
 	}
 
@@ -1264,134 +1341,71 @@ static int	startDtnEpp(void)
 	return 0;
 }
 
-static unsigned long	getUsecTimestamp(void)
+static unsigned long getUsecTimestamp(void)
 {
-	struct timeval	tv;
+	struct timeval tv;
 
 	getCurrentTime(&tv);
 	return ((tv.tv_sec * 1000000) + tv.tv_usec);
 }
 
 /*
- * Bundle-protocol throughput test.  Streams bundles over the EPP loopback,
- * exercising the full data path (bp_send -> ipnfw -> EPP outduct -> loopback
- * provider -> EPP induct -> delivery -> bp_receive), and times the receiver.
- * Each bundle carries a fresh heap-resident ZCO (ZcoSdrSource, which ION frees
- * when the bundle's ZCO is destroyed), so the run exercises the SDR heap; the
- * ZCO attendant provides backpressure.  Injection is optionally paced to a
- * target bit rate for a smooth (non-bursting) profile.
+ * Bundle-protocol egress throughput test.  Streams bundles whose destination
+ * is forwarded out a convergence-layer duct whose provider is in bit-bucket
+ * mode, so each bundle is discarded at the transport -- modeling data that
+ * leaves the node one way.  This measures the egress path (bp_send -> ipnfw ->
+ * outduct -> provider) without a local receiver competing for the single R5
+ * CPU, which otherwise dominates a self-addressed loopback.  Each bundle
+ * carries a fresh heap-resident ZCO (freed when the bundle's ZCO is destroyed);
+ * the ZCO attendant provides backpressure.  Injection is optionally paced to a
+ * target bit rate.  Runs once per convergence layer (EPP, then SPP).
  */
 
-#define TPUT_SRC_EID	"ipn:19.3"
-#define TPUT_DST_EID	"ipn:19.4"
-#define TPUT_TTL	(300)
+extern void	     epp_provider_sink_enable(void);
+extern void	     epp_provider_sink_reset(void);
+extern unsigned long epp_provider_sink_packets(void);
+extern unsigned long epp_provider_sink_elapsed_us(void);
+extern void	     spp_provider_sink_enable(void);
+extern void	     spp_provider_sink_reset(void);
+extern unsigned long spp_provider_sink_packets(void);
+extern unsigned long spp_provider_sink_elapsed_us(void);
 
 typedef struct
 {
-	char		*eid;
-	int		expected;	/* pilot + payload bundles	*/
-	volatile int	ready;		/* 1 = endpoint open, -1 = error	*/
-	volatile int	done;
-	int		received;
-} TputRx;
+	const char *label;   /* "EPP" / "SPP"			*/
+	const char *destEid; /* forwarded out this CLA's duct		*/
+	void (*sinkReset)(void);
+	unsigned long (*sinkPackets)(void);
+	unsigned long (*sinkElapsedUs)(void);
+} TputProto;
 
-/*	One receiver thread per run: a fresh SAP means no bundles are queued
- *	when timing starts, so the measured interval reflects this run only.	*/
-static void	*throughputReceiver(void *arg)
+static void runThroughput(BpSAP sap, Sdr sdr, ReqAttendant *attendant,
+		const TputProto *proto, int aduLength, int count, int rateBps)
 {
-	TputRx		*rx = (TputRx *) arg;
-	BpSAP		sap;
-	BpDelivery	dlv;
+	SdrObject      srcObj;
+	SdrObject      zco;
+	int	       i;
+	int	       guard;
+	double	       sentBytes = 0.0;
+	double	       txSeconds;
+	double	       egressSeconds;
+	double	       bundleUsec;
+	struct timeval t0;
+	struct timeval t1;
+	unsigned long  startUsec;
+	unsigned long  egressUsec;
+	unsigned long expected = (unsigned long) count + 1; /* pilot + payload */
+	char line[192];
 
-	if (bp_attach() < 0 || bp_open(rx->eid, &sap) < 0)
-	{
-		writeMemo("[?] tput receiver can't open endpoint.");
-		rx->ready = -1;
-		return NULL;
-	}
+	proto->sinkReset();
 
-	rx->ready = 1;
-	while (rx->received < rx->expected)
-	{
-		if (bp_receive(sap, &dlv, 60) < 0)	/* 60 s stall guard	*/
-		{
-			break;
-		}
-
-		if (dlv.result == BpPayloadPresent)
-		{
-			rx->received++;
-			bp_release_delivery(&dlv, 1);
-			continue;
-		}
-
-		bp_release_delivery(&dlv, 1);
-		if (dlv.result == BpReceptionTimedOut
-		|| dlv.result == BpEndpointStopped)
-		{
-			break;
-		}
-	}
-
-	bp_close(sap);
-	bp_detach();
-	rx->done = 1;
-	return NULL;
-}
-
-static void	runThroughput(BpSAP sap, Sdr sdr, ReqAttendant *attendant,
-			int aduLength, int count, int rateBps)
-{
-	pthread_t	rxThread;
-	pthread_attr_t	attr;
-	TputRx		rx;
-	SdrObject	srcObj;
-	SdrObject	zco;
-	SdrObject	newBundle;
-	int		i;
-	int		guard;
-	double		sentBytes = 0.0;
-	double		txSeconds;
-	struct timeval	t0;
-	struct timeval	t1;
-	struct timeval	t2;
-	double		bundleUsec;
-	double		e2eSeconds;
-	unsigned long	startUsec;
-	char		line[192];
-
-	memset(&rx, 0, sizeof rx);
-	rx.eid = TPUT_DST_EID;
-	rx.expected = count + 1;		/* pilot + payload	*/
-
-	pthread_attr_init(&attr);
-	pthread_attr_setstacksize(&attr, 128 * 1024);
-	if (pthread_create(&rxThread, &attr, throughputReceiver, &rx) != 0)
-	{
-		pthread_attr_destroy(&attr);
-		writeMemo("[?] Can't spawn tput receiver.");
-		return;
-	}
-
-	pthread_attr_destroy(&attr);
-	for (guard = 50; rx.ready == 0 && guard > 0; guard--)
-	{
-		microsnooze(100000);		/* wait for endpoint open	*/
-	}
-
-	if (rx.ready != 1)
-	{
-		writeMemo("[?] tput receiver not ready.");
-		pthread_join(rxThread, NULL);
-		return;
-	}
-
-	bundleUsec = (rateBps > 0)
-		? ((double) aduLength * 8.0 * 1000000.0 / (double) rateBps) : 0.0;
+	bundleUsec = (rateBps > 0) ?
+			((double) aduLength * 8.0 * 1000000.0 / (double) rateBps) :
+			0.0;
 	getCurrentTime(&t0);
 	startUsec = getUsecTimestamp();
 
-	for (i = 0; i <= count; i++)		/* i == 0 is the pilot	*/
+	for (i = 0; i <= count; i++) /* i == 0 is the pilot	*/
 	{
 		if (sdr_begin_xn(sdr) == 0)
 		{
@@ -1419,9 +1433,9 @@ static void	runThroughput(BpSAP sap, Sdr sdr, ReqAttendant *attendant,
 			break;
 		}
 
-		if (bp_send(sap, TPUT_DST_EID, NULL, TPUT_TTL, BP_STD_PRIORITY,
-				NoCustodyRequested, 0, 0, NULL, zco, &newBundle)
-				< 1)
+		if (bp_send(sap, (char *) proto->destEid, NULL, TPUT_TTL,
+				    BP_STD_PRIORITY, NoCustodyRequested, 0, 0,
+				    NULL, zco, NULL) < 1)
 		{
 			if (sdr_begin_xn(sdr))
 			{
@@ -1438,69 +1452,89 @@ static void	runThroughput(BpSAP sap, Sdr sdr, ReqAttendant *attendant,
 		 *	pilot) and the egress packet count.			*/
 		sentBytes += aduLength;
 
-		if (bundleUsec > 0.0)		/* smooth pacing		*/
+		if (bundleUsec > 0.0) /* smooth pacing		*/
 		{
-			double	expected = (double) (i + 1) * bundleUsec;
-			double	elapsed = (double) (getUsecTimestamp()
-					- startUsec);
+			double target = (double) (i + 1) * bundleUsec;
+			double elapsed = (double) (getUsecTimestamp() - startUsec);
 
-			if (expected > elapsed)
+			if (target > elapsed)
 			{
-				microsnooze((unsigned int) (expected - elapsed));
+				microsnooze((unsigned int) (target - elapsed));
 			}
 		}
 	}
 
 	getCurrentTime(&t1);
-	txSeconds = (t1.tv_sec - t0.tv_sec)
-			+ (t1.tv_usec - t0.tv_usec) / 1000000.0;
+	txSeconds = (t1.tv_sec - t0.tv_sec) +
+			(t1.tv_usec - t0.tv_usec) / 1000000.0;
 
-	for (guard = 9000; rx.done == 0 && guard > 0; guard--)
+	/*	Wait for the outduct to transmit every bundle out of the node.
+	 *	The provider times the egress interval itself, so this poll only
+	 *	bounds completion; it does not set the reported time.		*/
+	for (guard = 6000; proto->sinkPackets() < expected && guard > 0; guard--)
 	{
-		microsnooze(10000);		/* bounded drain wait, 10 ms	*/
+		microsnooze(10000); /* 10 ms, up to 60 s	*/
 	}
 
-	/*	End-to-end rate: payload bytes over first-send to last-receive.
-	 *	Measuring at the receiver alone is corrupted by the endpoint
-	 *	delivery queue (bundles drain in a burst).			*/
-	getCurrentTime(&t2);
-	e2eSeconds = (t2.tv_sec - t0.tv_sec)
-			+ (t2.tv_usec - t0.tv_usec) / 1000000.0;
-	pthread_join(rxThread, NULL);
+	if (proto->sinkPackets() < expected)
+	{
+		writeMemo("[?] tput egress poll timed out; run incomplete.");
+	}
 
-	isprintf(line, sizeof line, "[tput] adu=%d count=%d rate=%s | "
-			"ingest %.1f Mbps | end-to-end %.2f Mbps (%.1fs) | "
-			"rcvd %d/%d", aduLength, count,
+	egressUsec = proto->sinkElapsedUs();
+	egressSeconds = (double) egressUsec / 1000000.0;
+
+	/*	Egress rate: payload bytes from first send to last transmit.	*/
+	isprintf(line, sizeof line,
+			"[tput] %s adu=%d count=%d rate=%s | "
+			"ingest %.1f Mbps | egress %.1f Mbps (%.2fs) | "
+			"sent %d/%d",
+			proto->label, aduLength, count,
 			(rateBps > 0 ? itoa(rateBps) : "max"),
-			(txSeconds > 0.0 ? sentBytes * 8.0 / txSeconds / 1000000.0
-				: 0.0),
-			(e2eSeconds > 0.0 ? sentBytes * 8.0 / e2eSeconds / 1000000.0
-				: 0.0), e2eSeconds, rx.received - 1, count);
+			(txSeconds > 0.0 ? sentBytes * 8.0 / txSeconds / 1000000.0 :
+					   0.0),
+			(egressUsec > 0 ? sentBytes * 8.0 / (double) egressUsec :
+					  0.0),
+			egressSeconds, (int) proto->sinkPackets(),
+			(int) expected);
 	puts(line);
 }
 
-static void	testThroughput(void)
+static void testThroughput(void)
 {
 	static const struct
 	{
-		int	adu;
-		int	count;
-		int	rate;
-	} runs[] = {
-		{    1024, 500, 0 },
-		{   65536,  40, 0 },
-		{  262144,  10, 0 },
-		{ 1000000,   4, 0 },
-		{   65536,  20, 200000 },	/* paced to 0.2 Mbps	*/
+		int adu;
+		int count;
+		int rate;
+	} eppRuns[] = {
+		{ 1024, 500, 0 }, { 65536, 40, 0 }, { 262144, 10, 0 },
+		{ 1000000, 4, 0 }, { 65536, 20, 200000 }, /* paced to 0.2 Mbps	*/
 	};
-	int		n = (int) (sizeof runs / sizeof runs[0]);
-	int		k;
-	BpSAP		sap;
-	Sdr		sdr;
-	ReqAttendant	attendant;
+	/*	SPP frames are capped at SPPCLA_BUFSZ (64 KB), so its ADUs stay
+	 *	well below that.					*/
+	static const struct
+	{
+		int adu;
+		int count;
+		int rate;
+	} sppRuns[] = {
+		{ 1024, 500, 0 }, { 16384, 100, 0 }, { 60000, 30, 0 },
+		{ 16384, 20, 200000 }, /* paced to 0.2 Mbps	*/
+	};
+	static const TputProto epp = { "EPP", TPUT_EPP_DST_EID,
+		epp_provider_sink_reset, epp_provider_sink_packets,
+		epp_provider_sink_elapsed_us };
+	static const TputProto spp = { "SPP", TPUT_SPP_DST_EID,
+		spp_provider_sink_reset, spp_provider_sink_packets,
+		spp_provider_sink_elapsed_us };
+	int		       k;
+	BpSAP		       sap;
+	Sdr		       sdr;
+	ReqAttendant	       attendant;
 
 	/*	Sender attaches, opens its endpoint and starts the ZCO
-	 *	attendant once; each run spawns its own receiver thread.	*/
+	 *	attendant once; the same sender drives both convergence layers.	*/
 	if (bp_attach() < 0 || bp_open(TPUT_SRC_EID, &sap) < 0)
 	{
 		writeMemo("[?] tput sender setup failed.");
@@ -1515,12 +1549,25 @@ static void	testThroughput(void)
 		return;
 	}
 
-	puts("=== EPP throughput test (bundle protocol over loopback) ===");
-	for (k = 0; k < n; k++)
+	/*	Bit-bucket both egress paths so the test measures ION's transmit
+	 *	rate alone (data leaves the node), with no local receiver.	*/
+	epp_provider_sink_enable();
+	spp_provider_sink_enable();
+
+	puts("=== EPP egress throughput test (bit-bucket provider) ===");
+	for (k = 0; k < (int) (sizeof eppRuns / sizeof eppRuns[0]); k++)
 	{
-		runThroughput(sap, sdr, &attendant, runs[k].adu,
-				runs[k].count, runs[k].rate);
-		snooze(1);			/* let the pipeline quiesce	*/
+		runThroughput(sap, sdr, &attendant, &epp, eppRuns[k].adu,
+				eppRuns[k].count, eppRuns[k].rate);
+		snooze(1); /* let the pipeline quiesce	*/
+	}
+
+	puts("=== SPP egress throughput test (bit-bucket provider) ===");
+	for (k = 0; k < (int) (sizeof sppRuns / sizeof sppRuns[0]); k++)
+	{
+		runThroughput(sap, sdr, &attendant, &spp, sppRuns[k].adu,
+				sppRuns[k].count, sppRuns[k].rate);
+		snooze(1); /* let the pipeline quiesce	*/
 	}
 
 	puts("=== throughput test ended ===");
@@ -1528,7 +1575,7 @@ static void	testThroughput(void)
 	ionStopAttendant(&attendant);
 	bp_close(sap);
 }
-#endif	/* NO_NET */
+#endif /* NO_NET */
 
 rtems_task	Init(rtems_task_argument ignored)
 {
@@ -1596,7 +1643,7 @@ rtems_task	Init(rtems_task_argument ignored)
 	oK(stopDTN(0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 	puts("ION stopped successfully.");
 	exit(0);
-#else	/* NO_NET */
+#else  /* NO_NET */
 	/*
 	 * Network-free build (Cortex-R5 RPU, or any LWT target without
 	 * rtems-libbsd).  ION's IP convergence layers are compiled out; bundles
@@ -1643,11 +1690,11 @@ rtems_task	Init(rtems_task_argument ignored)
 		snooze(1);
 	}
 
-	ionTerminate(1);	/* 1 = delete SDR */
+	ionTerminate(1); /* 1 = delete SDR */
 	sm_ipc_stop();
 	puts("ION stopped successfully.");
 	exit(0);
-#endif	/* NO_NET */
+#endif /* NO_NET */
 }
 
 /*
@@ -1705,7 +1752,7 @@ void	showUtcDelta()
 #define	CONFIGURE_UNLIMITED_OBJECTS
 #define	CONFIGURE_UNLIMITED_ALLOCATION_SIZE			32
 #define	CONFIGURE_UNIFIED_WORK_AREAS
-#define	CONFIGURE_STACK_CHECKER_ENABLED
+#define CONFIGURE_STACK_CHECKER_ENABLED
 #define	CONFIGURE_MAXIMUM_USER_EXTENSIONS			5
 
 #ifndef CONFIGURE_MICROSECONDS_PER_TICK

@@ -40,6 +40,7 @@ extern int	ltpclo(int, int, int, int, int, int, int, int, int, int);
 #ifdef NO_NET
 extern int	eppcli(int, int, int, int, int, int, int, int, int, int);
 extern int	eppclo(int, int, int, int, int, int, int, int, int, int);
+extern int	sppclo(int, int, int, int, int, int, int, int, int, int);
 #endif
 #ifdef ENABLE_BIBE
 extern int	bibeclo(int, int, int, int, int, int, int, int, int, int);
@@ -115,6 +116,7 @@ FUNCPTR	sm_FindFunction(char *name, int *priority, int *stackSize)
 #ifdef NO_NET
 		{ "eppcli",	(FUNCPTR) eppcli,	ICI_PRIORITY,	32768 },
 		{ "eppclo",	(FUNCPTR) eppclo,	ICI_PRIORITY,	32768 },
+		{ "sppclo",	(FUNCPTR) sppclo,	ICI_PRIORITY,	32768 },
 #endif
 #ifdef ENABLE_BIBE
 		{ "bibeclo",	(FUNCPTR) bibeclo,	ICI_PRIORITY,	32768 },
