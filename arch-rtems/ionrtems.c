@@ -38,6 +38,9 @@
 #include <pthread.h>
 #include "ams.h"
 #endif
+#ifdef NO_NET
+#include <pthread.h>		/* throughput receiver runs in its own task */
+#endif
 
 #define ION_NODE_NBR	  ((uvast) 19)
 #define LTP_ENGINE_STR	  "19"		   /* must match ION_NODE_NBR */
@@ -1137,8 +1140,11 @@ static int	startDtnEpp(void)
 		}
 	}
 
+	/*	Effectively unlimited contact rate so ION rate control does
+	 *	not cap the throughput test.				*/
 	now = time(NULL);
-	if (ion_add_contact(now + 1, now + 7200, nodenbr, nodenbr, 100000, 1.0) < 0)
+	if (ion_add_contact(now + 1, now + 7200, nodenbr, nodenbr,
+			2000000000, 1.0) < 0)
 	{
 		writeMemo("[?] Failed to add contact.");
 		return -1;
@@ -1184,6 +1190,15 @@ static int	startDtnEpp(void)
 	if (add_endpoint("ipn:19.2", EnqueueBundle, NULL) < 0)
 	{
 		writeMemo("[?] Failed to add endpoint ipn:19.2.");
+		return -1;
+	}
+
+	/*	Dedicated source/sink endpoints for the throughput test; the
+	 *	others are held by lgagent and the sanity bpsink.	*/
+	if (add_endpoint("ipn:19.3", EnqueueBundle, NULL) < 0
+	|| add_endpoint("ipn:19.4", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add throughput endpoints.");
 		return -1;
 	}
 
@@ -1247,6 +1262,271 @@ static int	startDtnEpp(void)
 
 	puts("ION startup complete (NO_NET, EPP loopback).");
 	return 0;
+}
+
+static unsigned long	getUsecTimestamp(void)
+{
+	struct timeval	tv;
+
+	getCurrentTime(&tv);
+	return ((tv.tv_sec * 1000000) + tv.tv_usec);
+}
+
+/*
+ * Bundle-protocol throughput test.  Streams bundles over the EPP loopback,
+ * exercising the full data path (bp_send -> ipnfw -> EPP outduct -> loopback
+ * provider -> EPP induct -> delivery -> bp_receive), and times the receiver.
+ * Each bundle carries a fresh heap-resident ZCO (ZcoSdrSource, which ION frees
+ * when the bundle's ZCO is destroyed), so the run exercises the SDR heap; the
+ * ZCO attendant provides backpressure.  Injection is optionally paced to a
+ * target bit rate for a smooth (non-bursting) profile.
+ */
+
+#define TPUT_SRC_EID	"ipn:19.3"
+#define TPUT_DST_EID	"ipn:19.4"
+#define TPUT_TTL	(300)
+
+typedef struct
+{
+	char		*eid;
+	int		expected;	/* pilot + payload bundles	*/
+	volatile int	ready;		/* 1 = endpoint open, -1 = error	*/
+	volatile int	done;
+	int		received;
+} TputRx;
+
+/*	One receiver thread per run: a fresh SAP means no bundles are queued
+ *	when timing starts, so the measured interval reflects this run only.	*/
+static void	*throughputReceiver(void *arg)
+{
+	TputRx		*rx = (TputRx *) arg;
+	BpSAP		sap;
+	BpDelivery	dlv;
+
+	if (bp_attach() < 0 || bp_open(rx->eid, &sap) < 0)
+	{
+		writeMemo("[?] tput receiver can't open endpoint.");
+		rx->ready = -1;
+		return NULL;
+	}
+
+	rx->ready = 1;
+	while (rx->received < rx->expected)
+	{
+		if (bp_receive(sap, &dlv, 60) < 0)	/* 60 s stall guard	*/
+		{
+			break;
+		}
+
+		if (dlv.result == BpPayloadPresent)
+		{
+			rx->received++;
+			bp_release_delivery(&dlv, 1);
+			continue;
+		}
+
+		bp_release_delivery(&dlv, 1);
+		if (dlv.result == BpReceptionTimedOut
+		|| dlv.result == BpEndpointStopped)
+		{
+			break;
+		}
+	}
+
+	bp_close(sap);
+	bp_detach();
+	rx->done = 1;
+	return NULL;
+}
+
+static void	runThroughput(BpSAP sap, Sdr sdr, ReqAttendant *attendant,
+			int aduLength, int count, int rateBps)
+{
+	pthread_t	rxThread;
+	pthread_attr_t	attr;
+	TputRx		rx;
+	SdrObject	srcObj;
+	SdrObject	zco;
+	SdrObject	newBundle;
+	int		i;
+	int		guard;
+	double		sentBytes = 0.0;
+	double		txSeconds;
+	struct timeval	t0;
+	struct timeval	t1;
+	struct timeval	t2;
+	double		bundleUsec;
+	double		e2eSeconds;
+	unsigned long	startUsec;
+	char		line[192];
+
+	memset(&rx, 0, sizeof rx);
+	rx.eid = TPUT_DST_EID;
+	rx.expected = count + 1;		/* pilot + payload	*/
+
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, 128 * 1024);
+	if (pthread_create(&rxThread, &attr, throughputReceiver, &rx) != 0)
+	{
+		pthread_attr_destroy(&attr);
+		writeMemo("[?] Can't spawn tput receiver.");
+		return;
+	}
+
+	pthread_attr_destroy(&attr);
+	for (guard = 50; rx.ready == 0 && guard > 0; guard--)
+	{
+		microsnooze(100000);		/* wait for endpoint open	*/
+	}
+
+	if (rx.ready != 1)
+	{
+		writeMemo("[?] tput receiver not ready.");
+		pthread_join(rxThread, NULL);
+		return;
+	}
+
+	bundleUsec = (rateBps > 0)
+		? ((double) aduLength * 8.0 * 1000000.0 / (double) rateBps) : 0.0;
+	getCurrentTime(&t0);
+	startUsec = getUsecTimestamp();
+
+	for (i = 0; i <= count; i++)		/* i == 0 is the pilot	*/
+	{
+		if (sdr_begin_xn(sdr) == 0)
+		{
+			break;
+		}
+
+		srcObj = sdr_malloc(sdr, aduLength);
+		if (sdr_end_xn(sdr) < 0 || srcObj == 0)
+		{
+			writeMemo("[?] tput can't allocate source.");
+			break;
+		}
+
+		zco = ionCreateZco(ZcoSdrSource, srcObj, 0, aduLength,
+				BP_STD_PRIORITY, 0, ZcoOutbound, attendant);
+		if (zco == 0 || zco == (SdrObject) ERROR)
+		{
+			if (sdr_begin_xn(sdr))
+			{
+				sdr_free(sdr, srcObj);
+				oK(sdr_end_xn(sdr));
+			}
+
+			writeMemo("[?] tput can't create ZCO.");
+			break;
+		}
+
+		if (bp_send(sap, TPUT_DST_EID, NULL, TPUT_TTL, BP_STD_PRIORITY,
+				NoCustodyRequested, 0, 0, NULL, zco, &newBundle)
+				< 1)
+		{
+			if (sdr_begin_xn(sdr))
+			{
+				zco_destroy(sdr, zco);
+				oK(sdr_end_xn(sdr));
+			}
+
+			writeMemo("[?] tput bp_send failed.");
+			break;
+		}
+
+		/*	Count every bundle, pilot included, so the byte total
+		 *	matches the timed interval (which starts before the
+		 *	pilot) and the egress packet count.			*/
+		sentBytes += aduLength;
+
+		if (bundleUsec > 0.0)		/* smooth pacing		*/
+		{
+			double	expected = (double) (i + 1) * bundleUsec;
+			double	elapsed = (double) (getUsecTimestamp()
+					- startUsec);
+
+			if (expected > elapsed)
+			{
+				microsnooze((unsigned int) (expected - elapsed));
+			}
+		}
+	}
+
+	getCurrentTime(&t1);
+	txSeconds = (t1.tv_sec - t0.tv_sec)
+			+ (t1.tv_usec - t0.tv_usec) / 1000000.0;
+
+	for (guard = 9000; rx.done == 0 && guard > 0; guard--)
+	{
+		microsnooze(10000);		/* bounded drain wait, 10 ms	*/
+	}
+
+	/*	End-to-end rate: payload bytes over first-send to last-receive.
+	 *	Measuring at the receiver alone is corrupted by the endpoint
+	 *	delivery queue (bundles drain in a burst).			*/
+	getCurrentTime(&t2);
+	e2eSeconds = (t2.tv_sec - t0.tv_sec)
+			+ (t2.tv_usec - t0.tv_usec) / 1000000.0;
+	pthread_join(rxThread, NULL);
+
+	isprintf(line, sizeof line, "[tput] adu=%d count=%d rate=%s | "
+			"ingest %.1f Mbps | end-to-end %.2f Mbps (%.1fs) | "
+			"rcvd %d/%d", aduLength, count,
+			(rateBps > 0 ? itoa(rateBps) : "max"),
+			(txSeconds > 0.0 ? sentBytes * 8.0 / txSeconds / 1000000.0
+				: 0.0),
+			(e2eSeconds > 0.0 ? sentBytes * 8.0 / e2eSeconds / 1000000.0
+				: 0.0), e2eSeconds, rx.received - 1, count);
+	puts(line);
+}
+
+static void	testThroughput(void)
+{
+	static const struct
+	{
+		int	adu;
+		int	count;
+		int	rate;
+	} runs[] = {
+		{    1024, 500, 0 },
+		{   65536,  40, 0 },
+		{  262144,  10, 0 },
+		{ 1000000,   4, 0 },
+		{   65536,  20, 200000 },	/* paced to 0.2 Mbps	*/
+	};
+	int		n = (int) (sizeof runs / sizeof runs[0]);
+	int		k;
+	BpSAP		sap;
+	Sdr		sdr;
+	ReqAttendant	attendant;
+
+	/*	Sender attaches, opens its endpoint and starts the ZCO
+	 *	attendant once; each run spawns its own receiver thread.	*/
+	if (bp_attach() < 0 || bp_open(TPUT_SRC_EID, &sap) < 0)
+	{
+		writeMemo("[?] tput sender setup failed.");
+		return;
+	}
+
+	sdr = bp_get_sdr();
+	if (ionStartAttendant(&attendant) < 0)
+	{
+		writeMemo("[?] tput can't start attendant.");
+		bp_close(sap);
+		return;
+	}
+
+	puts("=== EPP throughput test (bundle protocol over loopback) ===");
+	for (k = 0; k < n; k++)
+	{
+		runThroughput(sap, sdr, &attendant, runs[k].adu,
+				runs[k].count, runs[k].rate);
+		snooze(1);			/* let the pipeline quiesce	*/
+	}
+
+	puts("=== throughput test ended ===");
+
+	ionStopAttendant(&attendant);
+	bp_close(sap);
 }
 #endif	/* NO_NET */
 
@@ -1334,6 +1614,8 @@ rtems_task	Init(rtems_task_argument ignored)
 	printRuntimeMemory("after ION init");
 
 	testLoopback("EPP", "Hello, world via EPP.", TEST_ENDPOINT_EPP);
+
+	testThroughput();
 	snooze(3);
 
 	puts("Final statistics check:");
