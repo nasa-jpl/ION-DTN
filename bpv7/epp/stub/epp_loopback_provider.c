@@ -1,6 +1,5 @@
 /*
 	epp_loopback_provider.c:	Loopback EPP provider library for testing.
-				Uses a named pipe (FIFO) for loopback communication.
 
 	Author: Gregory Miles
 
@@ -9,9 +8,25 @@
 	acknowledged.
 
 	This provider library implements loopback functionality for testing
-	the EPP CLA without real SDLP hardware. Data sent via
-	encapsulation_request is written to a FIFO and can be read back via
-	encapsulation_indication.
+	the EPP CLA without real SDLP hardware.  A bundle handed to
+	encapsulation_request is returned by encapsulation_indication.
+
+	Two transports are provided.  On a multi-process host (Linux) the
+	output and input daemons are separate processes, so the loopback goes
+	through a named pipe (FIFO).  On RTEMS the daemons are threads in one
+	address space and there is no networking stack, so the loopback is an
+	in-process ring buffer: one lock and one copy per bundle, with no
+	kernel pipe (whose RTEMS buffer is a fixed 512 bytes, forcing a
+	round trip per 512 bytes and throttling throughput).
+
+	The provider also offers a bit-bucket (sink) mode, enabled at run time
+	with epp_provider_sink_enable.  In sink mode encapsulation_request
+	counts the bundle and discards it instead of looping it back, modeling
+	a one-way transmit link where the data leaves the node.  This lets a
+	throughput test measure ION's egress rate alone, with no local receiver
+	competing for the CPU (which otherwise dominates a self-addressed
+	loopback on a single core).  The sink is transport-independent: it short-
+	circuits before the ring or the FIFO, so it works on any platform.
 
 									*/
 /* Enable POSIX.1-2001 for sigaction() */
@@ -27,18 +42,287 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <pthread.h>
-#include <poll.h>
 #include <signal.h>
-#if defined(__rtems__)
-#include <time.h>	/* nanosleep on the RTEMS no-poll path */
+#include <time.h>
+#include <stdatomic.h>
+#if !defined(__rtems__)
+#include <poll.h>
 #endif
 
-#define LOOPBACK_FIFO_PATH "/tmp/epp_loopback_fifo"
-#define MAX_PACKET_SIZE (1048576)  /* 1MB */
-#define POLL_TIMEOUT_MS (1000)  /* 1 second timeout for poll */
+#define MAX_PACKET_SIZE (1048576)  /* 1 MB */
 
 /* Flag to signal shutdown */
 static volatile sig_atomic_t shutdown_requested = 0;
+
+/*	12-byte EPP frame header: sdlp_channel (4), epi (4), length (4),
+ *	all big-endian.							*/
+static void	build_header(unsigned char *h, size_t length,
+			int sdlp_channel, int epi)
+{
+	h[0] = (sdlp_channel >> 24) & 0xFF;
+	h[1] = (sdlp_channel >> 16) & 0xFF;
+	h[2] = (sdlp_channel >> 8) & 0xFF;
+	h[3] = sdlp_channel & 0xFF;
+	h[4] = (epi >> 24) & 0xFF;
+	h[5] = (epi >> 16) & 0xFF;
+	h[6] = (epi >> 8) & 0xFF;
+	h[7] = epi & 0xFF;
+	h[8] = (length >> 24) & 0xFF;
+	h[9] = (length >> 16) & 0xFF;
+	h[10] = (length >> 8) & 0xFF;
+	h[11] = length & 0xFF;
+}
+
+static void	parse_header(const unsigned char *h, size_t *length,
+			int *sdlp_channel, int *epi)
+{
+	*sdlp_channel = (h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
+	*epi = (h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7];
+	*length = ((size_t) h[8] << 24) | ((size_t) h[9] << 16)
+			| ((size_t) h[10] << 8) | (size_t) h[11];
+}
+
+/*	*	*	Bit-bucket (sink) mode		*	*	*	*/
+
+/*	Shared by both transports.  encapsulation_request discards the bundle
+ *	and tallies it; the elapsed interval from the last reset is measured
+ *	here so a reader is free of poll-granularity error.  One writer (the
+ *	CLO thread) and one reader (the test), so the tallies are atomics and
+ *	sink_start is set only at reset, before any send.		*/
+static _Atomic int		sink_mode;
+static _Atomic unsigned long	sink_packets;
+static _Atomic unsigned long	sink_bytes;
+static _Atomic unsigned long	sink_elapsed_us;
+static struct timespec		sink_start;
+
+static unsigned long	sink_delta_us(const struct timespec *now)
+{
+	return (unsigned long) ((now->tv_sec - sink_start.tv_sec) * 1000000L
+			+ (now->tv_nsec - sink_start.tv_nsec) / 1000L);
+}
+
+void	epp_provider_sink_enable(void)
+{
+	sink_mode = 1;
+}
+
+void	epp_provider_sink_reset(void)
+{
+	atomic_store(&sink_packets, 0);
+	atomic_store(&sink_bytes, 0);
+	atomic_store(&sink_elapsed_us, 0);
+	clock_gettime(CLOCK_MONOTONIC, &sink_start);
+}
+
+unsigned long	epp_provider_sink_packets(void)
+{
+	return atomic_load(&sink_packets);
+}
+
+unsigned long	epp_provider_sink_bytes(void)
+{
+	return atomic_load(&sink_bytes);
+}
+
+unsigned long	epp_provider_sink_elapsed_us(void)
+{
+	return atomic_load(&sink_elapsed_us);
+}
+
+/*	Tally one discarded bundle; return its length as "sent".	*/
+static int	sink_consume(size_t length)
+{
+	struct timespec	now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	atomic_fetch_add(&sink_packets, 1);
+	atomic_fetch_add(&sink_bytes, (unsigned long) length);
+	atomic_store(&sink_elapsed_us, sink_delta_us(&now));
+	return (int) length;
+}
+
+#if defined(__rtems__)
+
+/*	*	*	In-process ring-buffer transport	*	*	*/
+
+#define RING_SIZE	(2 * 1024 * 1024)	/* > one max frame + slack */
+
+static unsigned char	ring[RING_SIZE];
+static size_t		ring_head;		/* next write offset	*/
+static size_t		ring_tail;		/* next read offset	*/
+static size_t		ring_len;		/* bytes buffered	*/
+static pthread_mutex_t	ring_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t	ring_readable = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t	ring_writable = PTHREAD_COND_INITIALIZER;
+
+static void	ring_put(const unsigned char *src, size_t n)
+{
+	size_t	first = RING_SIZE - ring_head;
+
+	if (first > n)
+	{
+		first = n;
+	}
+
+	memcpy(ring + ring_head, src, first);
+	if (n > first)
+	{
+		memcpy(ring, src + first, n - first);
+	}
+
+	ring_head = (ring_head + n) % RING_SIZE;
+	ring_len += n;
+}
+
+static void	ring_get(unsigned char *dst, size_t n)
+{
+	size_t	first = RING_SIZE - ring_tail;
+
+	if (first > n)
+	{
+		first = n;
+	}
+
+	memcpy(dst, ring + ring_tail, first);
+	if (n > first)
+	{
+		memcpy(dst + first, ring, n - first);
+	}
+
+	ring_tail = (ring_tail + n) % RING_SIZE;
+	ring_len -= n;
+}
+
+void	init_epp_sender(void)
+{
+	fprintf(stderr, "[i] epp_loopback: Sender initialized (ring).\n");
+}
+
+void	finalize_epp_sender(void)
+{
+	fprintf(stderr, "[i] epp_loopback: Sender finalized.\n");
+}
+
+/*
+ * encapsulation_request - ENCAPSULATION.request: enqueue one bundle.
+ *
+ * The whole frame (header + data) is committed under the ring lock, so the
+ * reader never observes a partial frame.  Returns bytes sent, or -1.
+ */
+int	encapsulation_request(unsigned char *data, size_t length,
+		int sdlp_channel, int epi)
+{
+	unsigned char	header[12];
+	size_t		total = 12 + length;
+
+	if (length > MAX_PACKET_SIZE)
+	{
+		fprintf(stderr, "epp_loopback: Packet too large: %zu\n", length);
+		return -1;
+	}
+
+	if (length == 0)
+	{
+		fprintf(stderr, "epp_loopback: refusing zero-length frame.\n");
+		return -1;
+	}
+
+	if (sink_mode)
+	{
+		return sink_consume(length);
+	}
+
+	build_header(header, length, sdlp_channel, epi);
+
+	pthread_mutex_lock(&ring_mutex);
+	while ((RING_SIZE - ring_len) < total && !shutdown_requested)
+	{
+		pthread_cond_wait(&ring_writable, &ring_mutex);
+	}
+
+	if (shutdown_requested)
+	{
+		pthread_mutex_unlock(&ring_mutex);
+		return -1;
+	}
+
+	ring_put(header, 12);
+	ring_put(data, length);
+	pthread_cond_signal(&ring_readable);
+	pthread_mutex_unlock(&ring_mutex);
+
+	return (int) length;
+}
+
+/*
+ * encapsulation_indication - ENCAPSULATION.indication: dequeue one bundle.
+ *
+ * Returns bytes received, 0 on a framing error, 1 for a normal stop.
+ */
+size_t	encapsulation_indication(char *buffer, int *sdlp_channel, int *epi)
+{
+	unsigned char	header[12];
+	size_t		length;
+
+	pthread_mutex_lock(&ring_mutex);
+	while (ring_len < 12 && !shutdown_requested)
+	{
+		pthread_cond_wait(&ring_readable, &ring_mutex);
+	}
+
+	if (shutdown_requested)
+	{
+		pthread_mutex_unlock(&ring_mutex);
+		return 1;			/* Normal stop		*/
+	}
+
+	ring_get(header, 12);
+	parse_header(header, &length, sdlp_channel, epi);
+	if (length > MAX_PACKET_SIZE)
+	{
+		pthread_mutex_unlock(&ring_mutex);
+		fprintf(stderr, "epp_loopback: Invalid packet length: %zu\n",
+				length);
+		return 0;
+	}
+
+	ring_get((unsigned char *) buffer, length);
+	pthread_cond_signal(&ring_writable);
+	pthread_mutex_unlock(&ring_mutex);
+
+	return length;
+}
+
+/*
+ * Interrupt a receiver parked in encapsulation_indication so shutdown can
+ * proceed.  Called before the receiver thread is joined.
+ */
+void	epp_provider_interrupt(void)
+{
+	pthread_mutex_lock(&ring_mutex);
+	shutdown_requested = 1;
+	pthread_cond_broadcast(&ring_readable);
+	pthread_cond_broadcast(&ring_writable);
+	pthread_mutex_unlock(&ring_mutex);
+}
+
+void	epp_provider_cleanup(void)
+{
+	/*	Mirror epp_provider_interrupt: set the flag and wake any
+	 *	waiters under the lock so a parked receiver cannot miss it.	*/
+	pthread_mutex_lock(&ring_mutex);
+	shutdown_requested = 1;
+	pthread_cond_broadcast(&ring_readable);
+	pthread_cond_broadcast(&ring_writable);
+	pthread_mutex_unlock(&ring_mutex);
+}
+
+#else	/* !__rtems__ */
+
+/*	*	*	Named-pipe (FIFO) transport		*	*	*/
+
+#define LOOPBACK_FIFO_PATH "/tmp/epp_loopback_fifo"
+#define POLL_TIMEOUT_MS (1000)  /* 1 second timeout for poll */
 
 /* File descriptors for FIFO */
 static int write_fd = -1;
@@ -47,11 +331,9 @@ static pthread_mutex_t write_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * init_epp_sender - Initialize the EPP sender.
- * Creates the FIFO and opens it for writing.
  *
- * Uses O_RDWR to avoid blocking - a FIFO opened with O_WRONLY blocks
- * until a reader opens the other end, but O_RDWR opens immediately.
- * This allows the sender and receiver processes to start independently.
+ * Opens the FIFO O_RDWR so the open does not block waiting for the other
+ * end; this lets the sender and receiver processes start independently.
  */
 void init_epp_sender(void)
 {
@@ -63,9 +345,6 @@ void init_epp_sender(void)
 		return;
 	}
 
-	/* Open FIFO with O_RDWR to avoid blocking on open.
-	 * O_WRONLY would block until a reader opens the FIFO,
-	 * but O_RDWR opens immediately even with no reader. */
 	write_fd = open(LOOPBACK_FIFO_PATH, O_RDWR);
 	if (write_fd >= 0)
 	{
@@ -94,18 +373,6 @@ void finalize_epp_sender(void)
 /*
  * encapsulation_request - Send a bundle via EPP (ENCAPSULATION.request).
  *
- * Writes the bundle to the FIFO with a simple framing format:
- *   - 4 bytes: SDLP channel (big-endian)
- *   - 4 bytes: EPI (big-endian)
- *   - 4 bytes: data length (big-endian)
- *   - N bytes: bundle data
- *
- * Parameters:
- *   data         - Bundle data to encapsulate and send
- *   length       - Length of bundle data in bytes
- *   sdlp_channel - SDLP channel identifier
- *   epi          - Encapsulation Protocol Identifier
- *
  * Returns: Number of bytes sent, or -1 on error.
  */
 int encapsulation_request(unsigned char *data, size_t length,
@@ -114,33 +381,30 @@ int encapsulation_request(unsigned char *data, size_t length,
 	unsigned char header[12];
 	ssize_t written;
 
-	if (write_fd < 0)
-	{
-		fprintf(stderr, "epp_loopback: FIFO not open for writing.\n");
-		return -1;
-	}
-
 	if (length > MAX_PACKET_SIZE)
 	{
 		fprintf(stderr, "epp_loopback: Packet too large: %zu\n", length);
 		return -1;
 	}
 
-	/* Write header: sdlp_channel (4), epi (4), length (4) - big-endian */
-	header[0] = (sdlp_channel >> 24) & 0xFF;
-	header[1] = (sdlp_channel >> 16) & 0xFF;
-	header[2] = (sdlp_channel >> 8) & 0xFF;
-	header[3] = sdlp_channel & 0xFF;
+	if (length == 0)
+	{
+		fprintf(stderr, "epp_loopback: refusing zero-length frame.\n");
+		return -1;
+	}
 
-	header[4] = (epi >> 24) & 0xFF;
-	header[5] = (epi >> 16) & 0xFF;
-	header[6] = (epi >> 8) & 0xFF;
-	header[7] = epi & 0xFF;
+	if (sink_mode)
+	{
+		return sink_consume(length);
+	}
 
-	header[8] = (length >> 24) & 0xFF;
-	header[9] = (length >> 16) & 0xFF;
-	header[10] = (length >> 8) & 0xFF;
-	header[11] = length & 0xFF;
+	if (write_fd < 0)
+	{
+		fprintf(stderr, "epp_loopback: FIFO not open for writing.\n");
+		return -1;
+	}
+
+	build_header(header, length, sdlp_channel, epi);
 
 	pthread_mutex_lock(&write_mutex);
 
@@ -166,12 +430,8 @@ int encapsulation_request(unsigned char *data, size_t length,
 }
 
 /*
- * init_receiver - Initialize the EPP receiver.
- * Opens the FIFO for reading.
- *
- * Uses O_RDWR to avoid blocking - a FIFO opened with O_RDONLY blocks
- * until a writer opens the other end, but O_RDWR opens immediately.
- * This allows the sender and receiver processes to start independently.
+ * init_receiver - Initialize the EPP receiver.  Opens the FIFO O_RDWR so the
+ * open does not block waiting for a writer.
  */
 static void init_receiver(void)
 {
@@ -188,9 +448,6 @@ static void init_receiver(void)
 		return;
 	}
 
-	/* Open FIFO with O_RDWR to avoid blocking on open.
-	 * O_RDONLY would block until a writer opens the FIFO,
-	 * but O_RDWR opens immediately even with no writer. */
 	read_fd = open(LOOPBACK_FIFO_PATH, O_RDWR);
 	if (read_fd >= 0)
 	{
@@ -209,50 +466,6 @@ static void init_receiver(void)
  */
 static ssize_t read_with_timeout(int fd, void *buf, size_t count)
 {
-#if defined(__rtems__)
-	/*
-	 * RTEMS without libbsd has no poll(). The FIFO is opened O_RDWR, so a
-	 * blocking read never returns when idle; use a non-blocking read with a
-	 * short sleep so shutdown stays responsive.
-	 */
-	int flags;
-	ssize_t n;
-	struct timespec ts;
-
-	ts.tv_sec = 0;
-	ts.tv_nsec = 500 * 1000;  /* 0.5 ms: low poll latency for throughput */
-
-	flags = fcntl(fd, F_GETFL, 0);
-	if (flags >= 0 && (flags & O_NONBLOCK) == 0)
-	{
-		fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-	}
-
-	while (!shutdown_requested)
-	{
-		n = read(fd, buf, count);
-		if (n > 0)
-		{
-			return n;
-		}
-		if (n == 0)
-		{
-			return 0;  /* EOF */
-		}
-		if (errno == EAGAIN || errno == EWOULDBLOCK)
-		{
-			nanosleep(&ts, NULL);  /* 20 ms, then re-check shutdown */
-			continue;
-		}
-		if (errno == EINTR)
-		{
-			continue;
-		}
-		return -1;  /* Error */
-	}
-
-	return 0;  /* Shutdown requested */
-#else
 	struct pollfd pfd;
 	int poll_result;
 
@@ -285,19 +498,10 @@ static ssize_t read_with_timeout(int fd, void *buf, size_t count)
 	}
 
 	return 0;  /* Shutdown requested */
-#endif
 }
 
 /*
  * encapsulation_indication - Receive a bundle via EPP (ENCAPSULATION.indication).
- *
- * Reads the next bundle from the FIFO using non-blocking poll.
- * This allows the function to return when shutdown is requested.
- *
- * Parameters:
- *   buffer       - Buffer to receive bundle data
- *   sdlp_channel - Output: SDLP channel the bundle arrived on
- *   epi          - Output: EPI value from encapsulation header
  *
  * Returns: Number of bytes received, 0 for error, 1 for normal stop.
  */
@@ -334,13 +538,7 @@ size_t encapsulation_indication(char *buffer, int *sdlp_channel, int *epi)
 		return 1; /* Signal normal stop on error */
 	}
 
-	/* Parse header - big-endian */
-	*sdlp_channel = (header[0] << 24) | (header[1] << 16) |
-			(header[2] << 8) | header[3];
-	*epi = (header[4] << 24) | (header[5] << 16) |
-			(header[6] << 8) | header[7];
-	length = ((size_t)header[8] << 24) | ((size_t)header[9] << 16) |
-			((size_t)header[10] << 8) | (size_t)header[11];
+	parse_header(header, &length, sdlp_channel, epi);
 
 	if (length > MAX_PACKET_SIZE)
 	{
@@ -374,6 +572,44 @@ size_t encapsulation_indication(char *buffer, int *sdlp_channel, int *epi)
 }
 
 /*
+ * Interrupt a receiver parked in a blocking encapsulation_indication read:
+ * set the shutdown flag and write a short sentinel so the read returns.
+ */
+void epp_provider_interrupt(void)
+{
+	unsigned char	wake[12];
+
+	shutdown_requested = 1;
+	if (read_fd >= 0)
+	{
+		memset(wake, 0, sizeof wake);
+		(void) write(read_fd, wake, sizeof wake);
+	}
+}
+
+/*
+ * Cleanup function - closes file descriptors and removes the FIFO.
+ */
+void epp_provider_cleanup(void)
+{
+	shutdown_requested = 1;
+	if (write_fd >= 0)
+	{
+		close(write_fd);
+		write_fd = -1;
+	}
+	if (read_fd >= 0)
+	{
+		close(read_fd);
+		read_fd = -1;
+	}
+	/* Remove FIFO */
+	unlink(LOOPBACK_FIFO_PATH);
+}
+
+#endif	/* __rtems__ */
+
+/*
  * Signal handler to request graceful shutdown
  */
 static void handle_shutdown_signal(int signum)
@@ -394,25 +630,4 @@ void epp_provider_init(void)
 	sa.sa_flags = 0;
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
-}
-
-/*
- * Cleanup function - called by eppcli/eppclo before dlclose.
- * Closes file descriptors and removes FIFO.
- */
-void epp_provider_cleanup(void)
-{
-	shutdown_requested = 1;
-	if (write_fd >= 0)
-	{
-		close(write_fd);
-		write_fd = -1;
-	}
-	if (read_fd >= 0)
-	{
-		close(read_fd);
-		read_fd = -1;
-	}
-	/* Remove FIFO */
-	unlink(LOOPBACK_FIFO_PATH);
 }

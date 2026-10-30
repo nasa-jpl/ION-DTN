@@ -304,6 +304,32 @@ int	main(int argc, char *argv[])
 
 	rtp.running = 0;
 
+	/*	Unblock the receiver if the provider parks it in a
+	 *	blocking read.						*/
+#ifdef ION_STATIC_LINKAGE_NO_DLOPEN
+	{
+		extern void	epp_provider_interrupt(void) __attribute__((weak));
+
+		if (epp_provider_interrupt != NULL)
+		{
+			epp_provider_interrupt();
+		}
+	}
+#else
+	{
+		typedef void	(*interrupt_func_t)(void);
+		interrupt_func_t interrupt_func;
+		void		*interrupt_sym = dlsym(funcHandle,
+					"epp_provider_interrupt");
+
+		memcpy(&interrupt_func, &interrupt_sym, sizeof(interrupt_sym));
+		if (interrupt_func)
+		{
+			interrupt_func();
+		}
+	}
+#endif
+
 	pthread_join(receiverThread, NULL);
 
 	/* Call provider cleanup function if present. */
