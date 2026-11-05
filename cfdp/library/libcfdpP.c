@@ -1946,9 +1946,18 @@ static int	abandonInFdu(CfdpTransactionId *transactionId,
 		return -1;
 	}
 
-	if (fduBuf.destFileName)
+	/*	Delete only the transaction's own working file, and only
+	 *	when it is distinct from the destination.  When no file
+	 *	data has been received the working file name is aliased to
+	 *	the destination (a remotely supplied path that may name a
+	 *	pre-existing file the transaction never created), so
+	 *	unlinking the destination here would delete an unrelated
+	 *	file chosen by the sender.				*/
+
+	if (fduBuf.workingFileName
+	&& fduBuf.workingFileName != fduBuf.destFileName)
 	{
-		sdr_string_read(sdr, fileName, fduBuf.destFileName);
+		sdr_string_read(sdr, fileName, fduBuf.workingFileName);
 		unlink(fileName);
 	}
 

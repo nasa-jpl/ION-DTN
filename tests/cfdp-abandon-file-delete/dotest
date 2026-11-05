@@ -1,0 +1,106 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+# Abandoning an inbound CFDP transaction must not remove a destination file
+# that existed before the transaction started.
+#
+# Node 2 sends node 3 a Metadata PDU whose destination is a file that already
+# exists, outside node 3's working directory.  The PDU's fault-handler
+# override selects Abandon for a filestore rejection, so node 3 abandons the
+# transaction as soon as it finds the destination in place.  Only the
+# transaction's own working file may be removed, and only when it is distinct
+# from the destination, so the existing file must survive.
+#
+#   node 2  --tcpcl-->  node 3 (runs bputa on ipn:3.65)
+#
+# The Metadata PDU is delivered as a bundle payload with bpsendfile.
+set -u
+cd "$(dirname "$0")" || exit 1
+
+trap 'killm f' EXIT
+
+. ../test_utils.sh
+
+SYSUP=../../../system_up
+PYTHON_CMD="python3"
+EXISTING="$PWD/existing.txt"
+PDU="$PWD/metadata.pdu"
+
+echo "########################################"
+echo "NAME: cfdp-abandon-file-delete"
+echo "PURPOSE: Verify the CFDP receiver does not delete a pre-existing"
+echo "         destination file on a sender-driven abandon."
+echo "########################################"
+
+if ! command -v "$PYTHON_CMD" >/dev/null 2>&1; then
+    echo "SKIP: python3 not found (needed to craft the Metadata PDU)."
+    exit 2
+fi
+
+killm f >/dev/null 2>&1
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ion_nodes
+
+echo "Creating the destination file outside node 3's working directory ..."
+echo "DO_NOT_DELETE" >"$EXISTING"
+
+echo "Writing the Metadata PDU (dest=$EXISTING) ..."
+"$PYTHON_CMD" make_metadata_pdu.py --out "$PDU" \
+    --src-entity 2 --dst-entity 3 --txn 77 --dest "$EXISTING"
+
+echo "Starting node 3 (bputa receiver) and node 2 (sender) ..."
+(cd 3.ipn.tcp && ./ionstart) >3.ipn.tcp/start.log 2>&1
+(cd 2.ipn.tcp && ./ionstart) >2.ipn.tcp/start.log 2>&1
+
+for n in 3 2; do
+    ( cd "$n.ipn.tcp" && "$SYSUP" -i "p 30" -b "p 30" ) >/dev/null 2>&1
+    if [ $? -ne 2 ]; then
+        echo "FAIL: node $n did not come up"
+        cat "$n.ipn.tcp/start.log"
+        exit 1
+    fi
+done
+sleep 2
+
+echo ""
+echo "Delivering the Metadata PDU to ipn:3.65 ..."
+(cd 2.ipn.tcp && bpsendfile ipn:2.1 ipn:3.65 "$PDU") >2.ipn.tcp/send.log 2>&1
+
+# The receiver must reach the "File already exists." branch for the test to
+# mean anything; wait for it (bounded) and give the abandon cleanup time to run.
+waitForLog "File already exists" 3.ipn.tcp/ion.log 60000 >/dev/null 2>&1
+SEEN=$(grep -c "File already exists" 3.ipn.tcp/ion.log 2>/dev/null)
+sleep 2
+
+if [ -f "$EXISTING" ]; then
+    CONTENT=$(cat "$EXISTING" 2>/dev/null)
+else
+    CONTENT="<missing>"
+fi
+
+ASSERTS=$(grep -c "Assertion failed" 3.ipn.tcp/ion.log 2>/dev/null)
+ALIVE=$(pgrep -x bputa 2>/dev/null | wc -l | tr -d ' ')
+
+echo ""
+echo "=== evidence ==="
+echo "receiver reached filestore-rejection: ${SEEN:-0} (>=1 expected)"
+echo "destination file content:             ${CONTENT} (DO_NOT_DELETE expected)"
+echo "SDR/PSM assertion failures:           ${ASSERTS:-0} (0 expected)"
+echo "bputa still running:                  ${ALIVE:-0} (>=1 expected)"
+
+RETVAL=0
+[ "${SEEN:-0}" -ge 1 ] || { echo "FAIL: receiver never reached the filestore-rejection path; test is inconclusive."; RETVAL=1; }
+[ "$CONTENT" = "DO_NOT_DELETE" ] || { echo "FAIL: the existing destination file was removed or altered."; RETVAL=1; }
+[ "${ASSERTS:-0}" -eq 0 ] || { echo "FAIL: an SDR/PSM assertion fired."; RETVAL=1; }
+[ "${ALIVE:-0}" -ge 1 ] || { echo "FAIL: bputa is no longer running."; RETVAL=1; }
+
+if [ "$RETVAL" -ne 0 ]; then
+    echo "----- node 3 ion.log (tail) -----"
+    tail -30 3.ipn.tcp/ion.log 2>/dev/null
+else
+    echo "PASS: the existing destination file survived the abandon."
+fi
+
+echo ""
+echo "Stopping ION ..."
+exit $RETVAL

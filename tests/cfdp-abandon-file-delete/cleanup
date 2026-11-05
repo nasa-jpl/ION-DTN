@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+export ION_NODE_LIST_DIR="$PWD"
+killm f
+rm -f ion_nodes ion-system.log metadata.pdu existing.txt \
+      2.ipn.tcp/ion.log 2.ipn.tcp/start.log 2.ipn.tcp/send.log \
+      3.ipn.tcp/ion.log 3.ipn.tcp/start.log
