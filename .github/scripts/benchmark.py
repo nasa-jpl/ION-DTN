@@ -257,6 +257,11 @@ def main() -> None:
         action="store_true",
         help="Run all tests (use with --force-update to update all .DURATION files).",
     )
+    parser.add_argument(
+        "--bsl",
+        action="store_true",
+        help="Use BSL exclusion rules (skip tests marked .exclude_bsl) instead of native BPSec rules.",
+    )
 
     args = parser.parse_args()
 
@@ -278,14 +283,16 @@ def main() -> None:
             print(f"Error: Could not find a valid './dotest' script at {target}")
             sys.exit(1)
 
-        if is_excluded(test_dir):
+        mode = "bsl" if args.bsl else "native_bpsec"
+        if is_excluded(test_dir, mode=mode):
             print(f"Skipping {test_dir}: excluded by marker", file=sys.stderr)
             target_scripts = []
         else:
             target_scripts = [test_dir]
 
     else:
-        target_scripts = [Path("tests") / script for script in list_tests()]
+        bpsec_mode = "bsl" if args.bsl else "native_bpsec"
+        target_scripts = [Path("tests") / script for script in list_tests(bpsec=bpsec_mode)]
 
     if not target_scripts:
         print("No 'dotest' scripts found.")

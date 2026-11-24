@@ -17,6 +17,11 @@ on:
         required: false
         type: boolean
         default: false
+      with_bsl:
+        description: "Build with BSL (--with-bsl) and benchmark only BSL-compatible tests"
+        required: false
+        type: boolean
+        default: false
       timeout_minutes:
         description: "Timeout for test benchmark in minutes (default: 60 minutes / 1 hour)"
         required: false
@@ -31,6 +36,11 @@ on:
         default: ""
       force_update:
         description: "Force update .DURATION files (only works when specific tests are provided)"
+        required: false
+        type: boolean
+        default: false
+      with_bsl:
+        description: "Build with BSL (--with-bsl) and benchmark only BSL-compatible tests"
         required: false
         type: boolean
         default: false
@@ -63,13 +73,20 @@ jobs:
         run: echo "TIMESTAMP=$(date +'%Y%m%d-%H%M%S')" >> $GITHUB_OUTPUT
 
       - name: Build ION
+        env:
+          WITH_BSL: ${{ inputs.with_bsl }}
         run: |
           {
             echo "Starting build at $(date)"
             autoreconf -fi
+            BSL_FLAG=""
+            if [ "$WITH_BSL" == "true" ]; then
+              BSL_FLAG="--with-bsl"
+            fi
             ./configure --enable-crypto-mbedtls --enable-bpsec-debugging \
               --disable-silent-rules \
-              --disable-legacy-aliases
+              --disable-legacy-aliases \
+              $BSL_FLAG
             make all buildcheck
           } > benchmark.log 2> >(tee -a benchmark.log >&2)
 
@@ -78,6 +95,7 @@ jobs:
         env:
           TESTS_TO_RUN: ${{ inputs.tests_to_run }}
           FORCE_UPDATE: ${{ inputs.force_update }}
+          WITH_BSL: ${{ inputs.with_bsl }}
         run: |
           {
             echo "Starting test installation and execution at $(date)"
@@ -89,22 +107,28 @@ jobs:
             sudo make install
             sudo ldconfig
 
+            BSL_ARG=""
+            if [ "$WITH_BSL" == "true" ]; then
+              BSL_ARG="--bsl"
+            fi
+
+            TEST_STATUS=0
             if [ -n "$TESTS_TO_RUN" ]; then
-              if [ "$FORCE_UPDATE" == "true" ]; then
-                echo "Force updating benchmarks for: $TESTS_TO_RUN"
-                ./tests/benchmark.py -p $TESTS_TO_RUN -f
-              else
-                ./tests/benchmark.py -p $TESTS_TO_RUN
-              fi
+              for t in $TESTS_TO_RUN; do
+                if [ "$FORCE_UPDATE" == "true" ]; then
+                  echo "Force updating benchmarks for: $t"
+                  .github/scripts/benchmark.py $BSL_ARG -p "$t" -f || TEST_STATUS=$?
+                else
+                  .github/scripts/benchmark.py $BSL_ARG -p "$t" || TEST_STATUS=$?
+                fi
+              done
             else
               if [ "$FORCE_UPDATE" == "true" ]; then
                 echo "⚠️ Warning: Force update ignored - only works when specific tests are provided via tests_to_run"
               fi
-              .github/scripts/benchmark.py
+              .github/scripts/benchmark.py $BSL_ARG || TEST_STATUS=$?
             fi
           } >> benchmark.log 2> >(tee -a benchmark.log >&2)
-
-          TEST_STATUS=$?
 
           if [ $TEST_STATUS -ne 0 ]; then
             echo "Tests failed with status $TEST_STATUS" >&2
