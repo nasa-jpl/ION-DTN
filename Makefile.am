@@ -239,10 +239,12 @@ bin_PROGRAMS = \
 	$(bssbin) \
 	$(dtpcbin) \
 	$(restartbin) \
-	$(nmbin) \
 	$(amsbin) \
 	$(cfdpbin)
 
+if ENABLE_NM
+bin_PROGRAMS += $(nmbin)
+endif
 
 lib_LTLIBRARIES = \
 	$(icilib) \
@@ -254,9 +256,12 @@ lib_LTLIBRARIES = \
 	$(dtpclib) \
 	$(amslib) \
 	$(cfdplib) \
-	$(nmlib) \
 	$(secryptlib) \
 	$(metadatalib)
+
+if ENABLE_NM
+lib_LTLIBRARIES += $(nmlib)
+endif
 
 noinst_LTLIBRARIES =
 
@@ -302,7 +307,6 @@ man_MANS = \
 	$(bssmans) \
 	$(amsmans) \
 	$(cfdpmans) \
-	$(nmmans) \
 	$(restartmans)
 
 if ENABLE_DGR
@@ -315,6 +319,10 @@ endif
 
 if ENABLE_DTPC
 man_MANS += $(dtpcmans)
+endif
+
+if ENABLE_NM
+man_MANS += $(nmmans)
 endif
 
 endif # end ENABLE_MAN_PAGES
@@ -2914,10 +2922,14 @@ TESTS = \
 	tests/bp_sap_thread_ownership/dotest \
 	tests/eid-format-preservation/dotest \
 	tests/issue-188-common-cos-syntax/dotest \
-	tests/ltp-budget-unit/dotest \
+	tests/ltp-budget-unit/dotest
+
+if ENABLE_NM
+TESTS += \
 	tests/nm-unit/utils/radix_pt/dotest \
 	tests/nm-unit/utils/rhht/dotest \
 	tests/nm-unit/utils/vector/dotest
+endif
 
 # TEST AUTHORS: README
 # If a test does not require compilation, it should not be listed here. Just make a
@@ -2936,11 +2948,6 @@ check_PROGRAMS = tests/1000.loopback/dotest \
 	tests/bug-0015-tcpclo-bpcp-sig-handling/test \
 	tests/issue-330-cfdpclock-FDU-removal/cfdplisten \
 	tests/issue-334-cfdp-transaction-id/dotest \
-	tests/nm-unit/dotest \
-	tests/nm-unit/utils/vector/dotest \
-	tests/nm-unit/utils/rhht/dotest \
-	tests/nm-unit/utils/radix_pt/dotest \
-	tests/nm-unit/utils/radix_ut/dotest \
 	tests/sm_subsystem/dotest \
 	tests/admin_public_api/ltp_loopback/dotest \
 	tests/admin_public_api/ltp_span_management/dotest \
@@ -2964,8 +2971,19 @@ if USING_BSL
 check_PROGRAMS += tests/bpsec/bsl-reattach.bsl/dotest
 endif
 
+if ENABLE_NM
+check_PROGRAMS += \
+	tests/nm-unit/dotest \
+	tests/nm-unit/utils/vector/dotest \
+	tests/nm-unit/utils/rhht/dotest \
+	tests/nm-unit/utils/radix_pt/dotest \
+	tests/nm-unit/utils/radix_ut/dotest
+endif
+
 # HACK: The motivation for -DUSE_MALLOC here is unknown, consider removing.
+if ENABLE_NM
 check_LTLIBRARIES += libamp_malloc.la
+endif
 libamp_malloc_la_SOURCES = $(libamp_la_SOURCES)
 libamp_malloc_la_CPPFLAGS = $(AM_CPPFLAGS) $(libamp_la_CPPFLAGS) -DUSE_MALLOC
 libamp_malloc_la_CFLAGS = $(AM_CFLAGS) $(libamp_la_CFLAGS)

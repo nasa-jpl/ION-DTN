@@ -379,6 +379,17 @@ AS_IF([test "x$enable_dtpc" != xno],
    PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DENABLE_DTPC"])
 AM_CONDITIONAL([ENABLE_DTPC], [test "x$enable_dtpc" != xno])
 
+AC_ARG_ENABLE([nm],
+  [AS_HELP_STRING([--disable-nm], [disable network management])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-nm])])],
+  [enable_nm=yes])
+AS_IF([test "x$enable_nm" != xno],
+  [AC_MSG_WARN([Building deprecated in-tree NM (use --disable-nm to disable). \
+Use DTNMA instead: https://github.com/JHUAPL-DTNMA/dtnma-tools])])
+AM_CONDITIONAL([ENABLE_NM], [test "x$enable_nm" != xno])
+
 #
 # allow the user running configure to enable AMS_INDUSTRIAL
 #
