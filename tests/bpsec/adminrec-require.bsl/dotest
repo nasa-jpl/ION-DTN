@@ -17,8 +17,9 @@ trap 'killm f' EXIT
 #      ACCEPTED (recorded) by node 1.
 #   2. A delivery CRS from node 2, unprotected, is REJECTED (ignored) by node 1.
 #
-# Runs under the default NULL_SUITES build: pass/fail hinges on BIB presence per
-# block, not on HMAC strength.  Native BPSec only (.exclude_bsl).
+# BSL test. Nodes 1 and 3 run m bsl with a BIB policy over the primary
+# and payload blocks. Excluded from native BPSec builds
+# (.exclude_native_bpsec).
 #
 
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
