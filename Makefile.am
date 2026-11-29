@@ -1189,6 +1189,10 @@ bpbin += \
 	tcpclv4_agent
 endif # end ENABLE_TCPCLV4_EXTERNAL
 
+if ENABLE_TCPV4CLA
+bpbin += tcpv4cla
+endif # end ENABLE_TCPV4CLA
+
 bplib = \
 	libbp.la \
 	libcgr.la \
@@ -1238,6 +1242,8 @@ endif
 
 bpextra = \
 	bpv7/README.txt \
+	bpv7/tcpv4/README.md \
+	bpv7/doc/pod1/tcpv4cla.pod \
 	bpv7/bibe/bibe.h \
 	bpv7/bpsec/policy/bpsec_policy.h \
 	bpv7/bpsec/policy/bpsec_policy_eventset.h \
@@ -1421,10 +1427,15 @@ if !USING_BSL
 bpmans += bpv7/doc/bpsecadmin.1
 endif
 
+if ENABLE_TCPV4CLA
+bpmans += bpv7/doc/tcpv4cla.1
+endif
+
 bpclean-local:
 	rm -f $(top_builddir)/bpv7/doc/*.1
 	rm -f $(top_builddir)/bpv7/doc/*.3
 	rm -f $(top_builddir)/bpv7/doc/*.5
+	rm -rf $(top_builddir)/tcpv4-fuzz
 
 # -- Libraries --- #
 
@@ -1796,6 +1807,46 @@ tcpclv4_agent_LDADD = libici.la libtcpclv4_session.la libtcpclv4_tls.la \
 	libtcpclv4_msg.la $(OPENSSL_LIBS) $(PTHREAD_LIBS) $(LIBS)
 tcpclv4_agent_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(OPENSSL_CFLAGS)
 endif # ENABLE_TCPCLV4_EXTERNAL
+
+# --- tcpv4cla: TCPCLv4 CLA daemon (RFC 9174, TLS 1.3) --- #
+#
+# The TLS backend is chosen by configure (--with-tcpv4-tls).  The
+# certificate decoding neither library does for us (tcpv4x509.c) is
+# shared rather than written twice.  The session engine is split by layer:
+# message I/O, negotiation, the receive path, the send path, and the
+# engine itself (session list and threads).
+
+tcpv4headers = \
+	bpv7/tcpv4/tcpv4cla.h \
+	bpv7/tcpv4/tcpv4msg.h \
+	bpv7/tcpv4/tcpv4nodeid.h \
+	bpv7/tcpv4/tcpv4session.h \
+	bpv7/tcpv4/tcpv4sessint.h \
+	bpv7/tcpv4/tcpv4tls.h \
+	bpv7/tcpv4/tcpv4x509.h
+
+if TCPV4_TLS_MBEDTLS
+tcpv4tlssources = bpv7/tcpv4/tcpv4tls_mbedtls.c bpv7/tcpv4/tcpv4x509.c
+else
+tcpv4tlssources = bpv7/tcpv4/tcpv4tls_gnutls.c bpv7/tcpv4/tcpv4x509.c
+endif
+
+if ENABLE_TCPV4CLA
+tcpv4cla_SOURCES = \
+	bpv7/tcpv4/tcpv4cla.c \
+	bpv7/tcpv4/tcpv4cfg.c \
+	bpv7/tcpv4/tcpv4session.c \
+	bpv7/tcpv4/tcpv4io.c \
+	bpv7/tcpv4/tcpv4negotiate.c \
+	bpv7/tcpv4/tcpv4rx.c \
+	bpv7/tcpv4/tcpv4tx.c \
+	bpv7/tcpv4/tcpv4msg.c \
+	bpv7/tcpv4/tcpv4nodeid.c \
+	$(tcpv4tlssources) \
+	$(tcpv4headers)
+tcpv4cla_LDADD = libici.la $(bplib) $(TCPV4_LIBS) $(PTHREAD_LIBS) $(LIBS)
+tcpv4cla_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TCPV4_CFLAGS)
+endif # ENABLE_TCPV4CLA
 
 # --- File CLA Executables --- #
 
@@ -3283,6 +3334,94 @@ tcpclv4_test_session_LDADD = \
 	libtcpclv4_msg.la \
 	$(PTHREAD_LIBS)
 endif # ENABLE_TCPCLV4_EXTERNAL
+
+if ENABLE_TCPV4CLA
+# tcpv4cla unit tests.  The codec, node ID and certificate-decoding units
+# depend on neither ION nor a TLS library, so each test links just the
+# unit it exercises.  The tcpv4-fuzz-* tests replay the checked-in fuzz
+# corpora (bpv7/tcpv4/fuzz/corpus), so the inputs the fuzzer once found
+# interesting keep passing with whatever compiler builds the tree;
+# "make fuzz-tcpv4" runs the fuzzers themselves.
+tcpv4unittests = \
+	tests/tcpv4-unit-msg/dotest \
+	tests/tcpv4-unit-nodeid/dotest \
+	tests/tcpv4-unit-x509/dotest \
+	tests/tcpv4-fuzz-msg/dotest \
+	tests/tcpv4-fuzz-nodeid/dotest \
+	tests/tcpv4-fuzz-x509/dotest
+check_PROGRAMS += $(tcpv4unittests)
+TESTS += $(tcpv4unittests)
+
+tcpv4testcppflags = $(AM_CPPFLAGS) -I$(srcdir)/bpv7/tcpv4
+tcpv4corpus = $(abs_srcdir)/bpv7/tcpv4/fuzz/corpus
+
+tests_tcpv4_unit_msg_dotest_SOURCES = \
+	tests/tcpv4-unit-msg/dotest.c bpv7/tcpv4/tcpv4msg.c
+tests_tcpv4_unit_msg_dotest_CPPFLAGS = $(tcpv4testcppflags)
+
+tests_tcpv4_unit_nodeid_dotest_SOURCES = \
+	tests/tcpv4-unit-nodeid/dotest.c bpv7/tcpv4/tcpv4nodeid.c
+tests_tcpv4_unit_nodeid_dotest_CPPFLAGS = $(tcpv4testcppflags)
+
+tests_tcpv4_unit_x509_dotest_SOURCES = \
+	tests/tcpv4-unit-x509/dotest.c bpv7/tcpv4/tcpv4x509.c
+tests_tcpv4_unit_x509_dotest_CPPFLAGS = $(tcpv4testcppflags)
+
+tests_tcpv4_fuzz_msg_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
+	bpv7/tcpv4/fuzz/fuzz_msg.c bpv7/tcpv4/tcpv4msg.c
+tests_tcpv4_fuzz_msg_dotest_CPPFLAGS = $(tcpv4testcppflags) \
+	-DFUZZ_CORPUS=\"$(tcpv4corpus)/msg\"
+
+tests_tcpv4_fuzz_nodeid_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
+	bpv7/tcpv4/fuzz/fuzz_nodeid.c bpv7/tcpv4/tcpv4nodeid.c
+tests_tcpv4_fuzz_nodeid_dotest_CPPFLAGS = $(tcpv4testcppflags) \
+	-DFUZZ_CORPUS=\"$(tcpv4corpus)/nodeid\"
+
+tests_tcpv4_fuzz_x509_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
+	bpv7/tcpv4/fuzz/fuzz_x509.c bpv7/tcpv4/tcpv4x509.c
+tests_tcpv4_fuzz_x509_dotest_CPPFLAGS = $(tcpv4testcppflags) \
+	-DFUZZ_CORPUS=\"$(tcpv4corpus)/x509\"
+endif # ENABLE_TCPV4CLA
+
+# The tcpv4-fuzz-* tests read their corpus from the source tree.
+EXTRA_DIST += bpv7/tcpv4/fuzz/corpus
+
+# "make fuzz-tcpv4" builds the tcpv4cla fuzz targets with clang's
+# libFuzzer and sanitizers and runs each for TCPV4_FUZZ_TIME seconds,
+# starting from the checked-in corpus; anything it finds is left in
+# tcpv4-fuzz/artifacts/.  It needs neither configure option nor ION.
+TCPV4_FUZZ_CC = clang
+TCPV4_FUZZ_TIME = 60
+TCPV4_FUZZ_JOBS = 4
+TCPV4_FUZZ_DIR = $(srcdir)/bpv7/tcpv4/fuzz
+TCPV4_FUZZ_CFLAGS = -g -O1 -fsanitize=fuzzer,address,undefined \
+	-fno-sanitize-recover=undefined -I$(srcdir)/bpv7/tcpv4
+
+.PHONY: fuzz-tcpv4
+fuzz-tcpv4:
+	$(MKDIR_P) tcpv4-fuzz/bin tcpv4-fuzz/corpus tcpv4-fuzz/artifacts
+	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) $(TCPV4_FUZZ_DIR)/fuzz_msg.c \
+		$(srcdir)/bpv7/tcpv4/tcpv4msg.c -o tcpv4-fuzz/bin/fuzz_msg
+	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) $(TCPV4_FUZZ_DIR)/fuzz_nodeid.c \
+		$(srcdir)/bpv7/tcpv4/tcpv4nodeid.c -o tcpv4-fuzz/bin/fuzz_nodeid
+	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) $(TCPV4_FUZZ_DIR)/fuzz_x509.c \
+		$(srcdir)/bpv7/tcpv4/tcpv4x509.c -o tcpv4-fuzz/bin/fuzz_x509
+	@fail=0; for t in msg nodeid x509; do \
+		$(MKDIR_P) tcpv4-fuzz/corpus/$$t; \
+		echo "fuzzing $$t for $(TCPV4_FUZZ_TIME) s..."; \
+		tcpv4-fuzz/bin/fuzz_$$t tcpv4-fuzz/corpus/$$t \
+			$(TCPV4_FUZZ_DIR)/corpus/$$t \
+			-max_total_time=$(TCPV4_FUZZ_TIME) \
+			-fork=$(TCPV4_FUZZ_JOBS) -max_len=4096 \
+			-artifact_prefix=tcpv4-fuzz/artifacts/$$t- \
+			> tcpv4-fuzz/$$t.log 2>&1 || fail=1; \
+		tail -1 tcpv4-fuzz/$$t.log; \
+	done; \
+	if ls tcpv4-fuzz/artifacts/* >/dev/null 2>&1; then \
+		echo "fuzzing found inputs, see tcpv4-fuzz/artifacts/:"; \
+		ls tcpv4-fuzz/artifacts; exit 1; \
+	fi; \
+	exit $$fail
 
 # Helper program tcp_single_node for tcp_2nodes test.
 # Must be noinst_PROGRAMS (not check_PROGRAMS) so it's built by default

@@ -289,6 +289,8 @@ tcpcli
 lt-tcpcli
 tcpclo
 lt-tcpclo
+tcpv4cla
+lt-tcpv4cla
 tcp4cli
 lt-tcp4cli
 tcp4clo

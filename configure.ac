@@ -744,6 +744,99 @@ else
 fi
 
 #
+# Allow user to enable the tcpv4cla TCPCLv4 convergence-layer daemon
+# (bpv7/tcpv4, RFC 9174).  RFC 9174 4.4.3 mandates TLS 1.3; which library
+# provides it is confined to one bpv7/tcpv4/tcpv4tls_<backend>.c behind
+# bpv7/tcpv4/tcpv4tls.h, so GnuTLS and Mbed TLS are both offered.
+#
+AC_ARG_ENABLE([tcpv4cla],
+  [AS_HELP_STRING([--enable-tcpv4cla],
+    [Build the tcpv4cla TCPCLv4 (RFC 9174) convergence-layer daemon;
+     requires GnuTLS >= 3.6.5 or Mbed TLS >= 3.6 for TLS 1.3])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-tcpv4cla])])],
+  [enable_tcpv4cla=no])
+
+AC_ARG_WITH([tcpv4-tls],
+  [AS_HELP_STRING([--with-tcpv4-tls=BACKEND],
+    [TLS backend for tcpv4cla: gnutls, mbedtls, or auto (default: auto,
+     which prefers gnutls)])],
+  [tcpv4_tls=$withval], [tcpv4_tls=auto])
+
+AC_ARG_VAR([MBEDTLS_CFLAGS], [C compiler flags for Mbed TLS (tcpv4cla)])
+AC_ARG_VAR([MBEDTLS_LIBS], [linker flags for Mbed TLS (tcpv4cla)])
+
+tcpv4_tls_found=
+AS_IF([test "x$enable_tcpv4cla" = xyes], [
+  AS_CASE([$tcpv4_tls], [gnutls|mbedtls|auto], [],
+    [AC_MSG_ERROR([--with-tcpv4-tls: unknown backend "$tcpv4_tls"; use gnutls, mbedtls or auto.])])
+
+  # GnuTLS speaks TLS 1.3 from 3.6.5 on.
+  AS_IF([test "x$tcpv4_tls" = xgnutls || test "x$tcpv4_tls" = xauto], [
+    PKG_CHECK_MODULES([GNUTLS], [gnutls >= 3.6.5],
+      [TCPV4_CFLAGS="$GNUTLS_CFLAGS"
+       TCPV4_LIBS="$GNUTLS_LIBS"
+       tcpv4_tls_found=gnutls],
+      [AS_IF([test "x$tcpv4_tls" = xgnutls],
+         [AC_MSG_ERROR([GnuTLS >= 3.6.5 (TLS 1.3) not found. Install libgnutls28-dev, build against Mbed TLS with --with-tcpv4-tls=mbedtls, or pass --disable-tcpv4cla.])])])
+  ])
+
+  # Mbed TLS speaks TLS 1.3 from 3.6 on, and only when the build was
+  # configured for it; its pkg-config data says neither, so the headers are
+  # asked directly.  tcpv4cla shares one TLS configuration between the
+  # handshakes of concurrent sessions, so the threading layer has to be in
+  # the build as well - as it is in the usual distribution packages.
+  AS_IF([test "x$tcpv4_tls_found" = x && \
+         { test "x$tcpv4_tls" = xmbedtls || test "x$tcpv4_tls" = xauto; }], [
+    AS_IF([test "x$MBEDTLS_LIBS" != x || test "x$MBEDTLS_CFLAGS" != x],
+      [tcpv4_mbedtls_cflags="$MBEDTLS_CFLAGS"
+       tcpv4_mbedtls_libs="$MBEDTLS_LIBS"],
+      [AS_IF([test "x$PKG_CONFIG" != x && $PKG_CONFIG --exists mbedtls],
+        [tcpv4_mbedtls_cflags=`$PKG_CONFIG --cflags mbedtls mbedx509 mbedcrypto`
+         tcpv4_mbedtls_libs=`$PKG_CONFIG --libs mbedtls mbedx509 mbedcrypto`],
+        [tcpv4_mbedtls_cflags=
+         tcpv4_mbedtls_libs="-lmbedtls -lmbedx509 -lmbedcrypto"])])
+    AC_MSG_CHECKING([for Mbed TLS >= 3.6 with TLS 1.3 and threading])
+    tcpv4_save_CPPFLAGS="$CPPFLAGS"
+    tcpv4_save_LIBS="$LIBS"
+    CPPFLAGS="$CPPFLAGS $tcpv4_mbedtls_cflags"
+    LIBS="$tcpv4_mbedtls_libs $LIBS"
+    AC_LINK_IFELSE(
+      [AC_LANG_PROGRAM([[#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
+#if MBEDTLS_VERSION_NUMBER < 0x03060000
+#error "Mbed TLS is older than 3.6"
+#endif
+#ifndef MBEDTLS_SSL_PROTO_TLS1_3
+#error "Mbed TLS was built without TLS 1.3"
+#endif
+#ifndef MBEDTLS_THREADING_C
+#error "Mbed TLS was built without the threading layer"
+#endif
+]], [[mbedtls_ssl_context ssl;
+      mbedtls_ssl_init(&ssl);
+      mbedtls_ssl_free(&ssl);]])],
+      [AC_MSG_RESULT([yes])
+       TCPV4_CFLAGS="$tcpv4_mbedtls_cflags"
+       TCPV4_LIBS="$tcpv4_mbedtls_libs"
+       tcpv4_tls_found=mbedtls],
+      [AC_MSG_RESULT([no])])
+    CPPFLAGS="$tcpv4_save_CPPFLAGS"
+    LIBS="$tcpv4_save_LIBS"
+    AS_IF([test "x$tcpv4_tls_found" = x && test "x$tcpv4_tls" = xmbedtls],
+      [AC_MSG_ERROR([Mbed TLS >= 3.6, built with MBEDTLS_SSL_PROTO_TLS1_3 and MBEDTLS_THREADING_C, not found. Point at one with MBEDTLS_CFLAGS/MBEDTLS_LIBS or PKG_CONFIG_PATH, build against GnuTLS with --with-tcpv4-tls=gnutls, or pass --disable-tcpv4cla.])])
+  ])
+
+  AS_IF([test "x$tcpv4_tls_found" = x],
+    [AC_MSG_ERROR([No TLS 1.3 library found for tcpv4cla (RFC 9174 4.4.3 requires one). Install libgnutls28-dev or Mbed TLS >= 3.6, or pass --disable-tcpv4cla.])])
+])
+AC_SUBST([TCPV4_CFLAGS])
+AC_SUBST([TCPV4_LIBS])
+AM_CONDITIONAL([ENABLE_TCPV4CLA], [test "x$enable_tcpv4cla" = xyes])
+AM_CONDITIONAL([TCPV4_TLS_MBEDTLS], [test "x$tcpv4_tls_found" = xmbedtls])
+
+#
 # Control whether AMS debugging info is printed.
 #
 AC_ARG_ENABLE([ams-debug],
@@ -1467,6 +1560,7 @@ ION Configuration Summary
   Optional Convergence Layers:
     DGR (Datagram Retransmission):           ${enable_dgr:-no}
     IMC (Interplanetary Multicast):          ${enable_imc:-no}
+    tcpv4cla (TCPCLv4, RFC 9174):            ${enable_tcpv4cla:-no}${tcpv4_tls_found:+ (TLS: $tcpv4_tls_found)}
 
   Optional Protocols:
     DTPC (Delay Tolerant Payload Conditioning): ${enable_dtpc:-no}

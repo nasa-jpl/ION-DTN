@@ -1,0 +1,1 @@
+Replays the checked-in libFuzzer corpus (bpv7/tcpv4/fuzz/corpus/msg) through the TCPCLv4 message decoder of tcpv4cla, so every input the fuzzer once found interesting keeps decoding without fault under the compiler that builds the tree.
