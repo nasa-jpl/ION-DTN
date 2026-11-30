@@ -18,19 +18,22 @@
 #include "tcpv4sessint.h"
 #include <string.h>
 
-/*	Grow the reassembly buffer to hold at least want octets.		*/
+/*	Grow the window to hold at least want octets, which is never more
+ *	than the acquisition window: the transfer itself is not held, only
+ *	the part of it that has yet to be handed over.  A session carrying
+ *	small bundles therefore allocates only what those bundles need.	*/
 
 static int rxReserve(Tcpv4Conn *conn, int want)
 {
 	unsigned char *bigger;
 	int	       cap;
 
-	if (want <= conn->rxCap)
+	if (want <= conn->rxWinCap)
 	{
 		return 0;
 	}
 
-	cap = (conn->rxCap == 0 ? 8192 : conn->rxCap);
+	cap = (conn->rxWinCap == 0 ? 8192 : conn->rxWinCap);
 	while (cap < want)
 	{
 		cap <<= 1;
@@ -39,22 +42,22 @@ static int rxReserve(Tcpv4Conn *conn, int want)
 	bigger = MTAKE(cap);
 	if (bigger == NULL)
 	{
-		putErrmsg("tcpv4cla: no memory for transfer reassembly.", NULL);
+		putErrmsg("tcpv4cla: no memory for transfer reception.", NULL);
 		return -1;
 	}
 
-	if (conn->rxLen > 0)
+	if (conn->rxWinLen > 0)
 	{
-		memcpy(bigger, conn->rxBundle, conn->rxLen);
+		memcpy(bigger, conn->rxWindow, conn->rxWinLen);
 	}
 
-	if (conn->rxBundle != NULL)
+	if (conn->rxWindow != NULL)
 	{
-		MRELEASE(conn->rxBundle);
+		MRELEASE(conn->rxWindow);
 	}
 
-	conn->rxBundle = bigger;
-	conn->rxCap = cap;
+	conn->rxWindow = bigger;
+	conn->rxWinCap = cap;
 	return 0;
 }
 
@@ -70,8 +73,15 @@ static int rxAwaitDelivery(Tcpv4Conn *conn)
 {
 	int bad;
 
+	/*	Only the last window of a transfer makes the delivery
+	 *	thread write anything, so only that one has to be waited
+	 *	for.  A window in the middle of a transfer is acquired
+	 *	while this thread reads on, which is what keeps a
+	 *	multi-segment transfer pipelined.			*/
+
 	pthread_mutex_lock(&conn->dlvMutex);
-	while (conn->dlvPending && !conn->dlvStopped && !conn->dlvFailed)
+	while (conn->dlvPending && conn->dlvLast && !conn->dlvStopped
+			&& !conn->dlvFailed)
 	{
 		pthread_cond_wait(&conn->dlvCond, &conn->dlvMutex);
 	}
@@ -96,12 +106,17 @@ static int rxSendRefuse(Tcpv4Conn *conn, uint8_t reason, uint64_t transferId)
 			: tcpv4SendXferRefuse(conn, reason, transferId);
 }
 
-/*	Hand a reassembled transfer to the delivery thread, which delivers
- *	it to BP and then acknowledges it.  The buffers are swapped rather
- *	than copied, so this thread goes on filling the one the delivery
- *	thread has just emptied.					*/
+/*	Hand one window of the transfer to the delivery thread, which
+ *	acquires it into BP - beginning the transfer on the first window,
+ *	ending and acknowledging it on the last.  The buffers are swapped
+ *	rather than copied, so this thread goes on filling the one the
+ *	delivery thread has just emptied.
+ *
+ *	last says this window ends the transfer; cancel abandons a
+ *	transfer already begun, so that BP releases what it has taken.	*/
 
-static int handOverTransfer(Tcpv4Conn *conn, const Tcpv4XferSegment *seg)
+static int handOverWindow(Tcpv4Conn *conn, uint64_t transferId, uint8_t flags,
+		int last, int cancel)
 {
 	unsigned char *buf;
 	int	       cap;
@@ -118,20 +133,71 @@ static int handOverTransfer(Tcpv4Conn *conn, const Tcpv4XferSegment *seg)
 		return -1;
 	}
 
-	buf = conn->dlvBundle;
+	buf = conn->dlvWindow;
 	cap = conn->dlvCap;
-	conn->dlvBundle = conn->rxBundle;
-	conn->dlvCap = conn->rxCap;
-	conn->rxBundle = buf;
-	conn->rxCap = cap;
-	conn->dlvLen = conn->rxLen;
-	conn->dlvId = seg->transferId;
-	conn->dlvFlags = seg->flags;
+	conn->dlvWindow = conn->rxWindow;
+	conn->dlvCap = conn->rxWinCap;
+	conn->rxWindow = buf;
+	conn->rxWinCap = cap;
+	conn->dlvLen = cancel ? 0 : conn->rxWinLen;
+	conn->dlvId = transferId;
+	conn->dlvAckLen = conn->rxLen;
+	conn->dlvFlags = flags;
+	conn->dlvFirst = !conn->rxBegun;
+	conn->dlvLast = last;
+	conn->dlvCancel = cancel;
 	conn->dlvPending = 1;
-	conn->rxLen = 0;
+	conn->rxWinLen = 0;
+	conn->rxBegun = (last || cancel) ? 0 : 1;
 	pthread_cond_broadcast(&conn->dlvCond);
 	pthread_mutex_unlock(&conn->dlvMutex);
 	return 0;
+}
+
+/*	Flush the window if it holds anything, or if this is the end of the
+ *	transfer (an empty last window still ends it).			*/
+
+static int rxFlush(Tcpv4Conn *conn, uint64_t transferId, uint8_t flags,
+		int last)
+{
+	if (conn->rxWinLen == 0 && !last && conn->rxBegun)
+	{
+		return 0;
+	}
+
+	return handOverWindow(conn, transferId, flags, last, 0);
+}
+
+/*	Abandon a transfer the delivery thread has begun.  A transfer that
+ *	never reached it - refused at its first segment - needs nothing.	*/
+
+static int rxAbandon(Tcpv4Conn *conn, uint64_t transferId)
+{
+	conn->rxWinLen = 0;
+	if (!conn->rxBegun)
+	{
+		return 0;
+	}
+
+	return handOverWindow(conn, transferId, 0, 0, 1);
+}
+
+/*	Mark the transfer in progress refused.  RFC 9174 5.2.4 has the
+ *	sender stop where it is - "the receiver does not receive a segment
+ *	with the END flag set to 1 for the aborted bundle" - so a refused
+ *	transfer is no longer one this session is receiving, and the idle
+ *	timer must not be held open by it.  Its ID is remembered, because
+ *	segments of it already on the wire are still to be refused rather
+ *	than rejected.							*/
+
+static void rxRefuse(Tcpv4Conn *conn)
+{
+	Tcpv4Engine *e = conn->owner;
+
+	conn->rxRefused = 1;
+	pthread_mutex_lock(&e->mutex);
+	TCPV4_SET(conn->rxActive, 0);
+	pthread_mutex_unlock(&e->mutex);
 }
 
 /*	Read and discard len octets, to stay in sync with the message
@@ -292,6 +358,8 @@ static int handleXferSegment(Tcpv4Conn *conn)
 		pthread_mutex_unlock(&e->mutex);
 		conn->rxId = seg.transferId;
 		conn->rxLen = 0;
+		conn->rxWinLen = 0;
+		conn->rxBegun = 0;
 		conn->rxRefused = 0;
 
 		if (conn->state == TCS_ENDING)
@@ -299,13 +367,13 @@ static int handleXferSegment(Tcpv4Conn *conn)
 			/*	RFC 9174 6.1: no new incoming transfer is
 			 *	accepted while the session is Ending.	*/
 
-			conn->rxRefused = 1;
+			rxRefuse(conn);
 			oK(rxSendRefuse(conn, TMSG_REFUSE_SESS_TERM,
 					seg.transferId));
 		}
 		else if (segmentHasCriticalExt(&seg))
 		{
-			conn->rxRefused = 1;
+			rxRefuse(conn);
 			oK(rxSendRefuse(conn, TMSG_REFUSE_EXT_FAILURE,
 					seg.transferId));
 		}
@@ -313,10 +381,11 @@ static int handleXferSegment(Tcpv4Conn *conn)
 		if (!conn->rxRefused)
 		{
 			/*	RFC 9174 5.2.5.1: when the peer says how long
-			 *	the whole transfer is, an over-large one can
-			 *	be refused here instead of part way through
-			 *	reassembling it, and the reassembly buffer
-			 *	can be sized once instead of doubled.	*/
+			 *	the whole transfer is, an over-large one is
+			 *	refused here rather than part way through -
+			 *	before a single octet of it has been acquired
+			 *	- and the window can be sized once for a
+			 *	transfer smaller than it.		*/
 
 			uint64_t total = 0;
 
@@ -324,14 +393,16 @@ static int handleXferSegment(Tcpv4Conn *conn)
 					    &total)
 					== 1)
 			{
-				if (total > (uint64_t) e->cfg.transferMru)
+				if (total > e->cfg.transferMru)
 				{
-					conn->rxRefused = 1;
+					rxRefuse(conn);
 					oK(rxSendRefuse(conn,
 							TMSG_REFUSE_NO_RESOURCES,
 							seg.transferId));
 				}
-				else if (rxReserve(conn, (int) total) < 0)
+				else if (total < (uint64_t) e->cfg.acqWindow
+						&& rxReserve(conn, (int) total)
+							< 0)
 				{
 					oK(tcpv4SendSessTerm(conn,
 							TMSG_TERM_RESOURCE_EXHAUSTION,
@@ -343,7 +414,14 @@ static int handleXferSegment(Tcpv4Conn *conn)
 	}
 	else
 	{
-		if (!TCPV4_GET(conn->rxActive) || seg.transferId != conn->rxId)
+		/*	A refused transfer is no longer active, but its
+		 *	segments keep arriving until the sender notices
+		 *	(RFC 9174 5.2.4: "subsequent segments of the bundle
+		 *	SHALL also be refused"), so they are still its
+		 *	own rather than segments outside any transfer.	*/
+
+		if ((!TCPV4_GET(conn->rxActive) && !conn->rxRefused)
+				|| seg.transferId != conn->rxId)
 		{
 			writeMemoNote("[?] tcpv4cla got a segment outside any"
 				      " transfer from",
@@ -358,10 +436,20 @@ static int handleXferSegment(Tcpv4Conn *conn)
 	 *	we advertised; refuse (and drain) the rest if it does not.	*/
 
 	if (!conn->rxRefused
-			&& (uint64_t) conn->rxLen + seg.dataLength
-					> (uint64_t) e->cfg.transferMru)
+			&& conn->rxLen + seg.dataLength > e->cfg.transferMru)
 	{
-		conn->rxRefused = 1;
+		/*	The transfer turned out longer than the peer said,
+		 *	or it said nothing; either way it does not fit the
+		 *	Transfer MRU we advertised (RFC 9174 4.6).  What has
+		 *	been acquired of it is released before the rest is
+		 *	drained.					*/
+
+		rxRefuse(conn);
+		if (rxAbandon(conn, seg.transferId) < 0)
+		{
+			return -1;
+		}
+
 		oK(rxSendRefuse(conn, TMSG_REFUSE_NO_RESOURCES,
 				seg.transferId));
 	}
@@ -375,21 +463,64 @@ static int handleXferSegment(Tcpv4Conn *conn)
 	}
 	else
 	{
-		if (rxReserve(conn, conn->rxLen + dataLen) < 0)
-		{
-			oK(tcpv4SendSessTerm(conn, TMSG_TERM_RESOURCE_EXHAUSTION, 0));
-			return -1;
-		}
+		int taken = 0;
 
-		if (dataLen > 0
-				&& tcpv4ConnRecv(conn, conn->rxBundle + conn->rxLen,
-						   dataLen)
-						!= dataLen)
-		{
-			return -1;
-		}
+		/*	Read the segment into the window, handing the window
+		 *	over whenever it fills: what is read is bounded by
+		 *	the window, not by the size of the transfer.	*/
 
-		conn->rxLen += dataLen;
+		while (taken < dataLen)
+		{
+			int room;
+			int piece;
+
+			if (rxReserve(conn, conn->rxWinLen + 1) < 0)
+			{
+				oK(tcpv4SendSessTerm(conn,
+						TMSG_TERM_RESOURCE_EXHAUSTION,
+						0));
+				return -1;
+			}
+
+			room = (conn->rxWinCap < e->cfg.acqWindow
+					? conn->rxWinCap : e->cfg.acqWindow)
+					- conn->rxWinLen;
+			if (room <= 0)
+			{
+				if (rxFlush(conn, seg.transferId, seg.flags, 0)
+						< 0)
+				{
+					return -1;
+				}
+
+				continue;
+			}
+
+			piece = dataLen - taken;
+			if (piece > room)
+			{
+				piece = room;
+			}
+
+			if (rxReserve(conn, conn->rxWinLen + piece) < 0)
+			{
+				oK(tcpv4SendSessTerm(conn,
+						TMSG_TERM_RESOURCE_EXHAUSTION,
+						0));
+				return -1;
+			}
+
+			if (tcpv4ConnRecv(conn, conn->rxWindow + conn->rxWinLen,
+					    piece)
+					!= piece)
+			{
+				return -1;
+			}
+
+			conn->rxWinLen += piece;
+			conn->rxLen += (uint64_t) piece;
+			taken += piece;
+		}
 	}
 
 	if (seg.flags & TMSG_FLAG_END)
@@ -398,13 +529,24 @@ static int handleXferSegment(Tcpv4Conn *conn)
 		TCPV4_SET(conn->rxActive, 0);
 		pthread_mutex_unlock(&e->mutex);
 
-		if (!conn->rxRefused && conn->rxLen == 0)
+		if (conn->rxRefused)
+		{
+			/*	The sender saw the refusal out and ended the
+			 *	transfer anyway; nothing of it was kept.	*/
+
+			conn->rxRefused = 0;
+			return 0;
+		}
+
+		if (conn->rxLen == 0)
 		{
 			/*	RFC 9174 5.2.2: a transfer carries a bundle,
 			 *	and a bundle is never empty.  Handed to BP,
 			 *	an empty one fails an assertion in
 			 *	bpContinueAcq that by default aborts the
-			 *	whole daemon; refuse it instead.	*/
+			 *	whole daemon; refuse it instead.  None of it
+			 *	reached the delivery thread, which is handed
+			 *	a window only once one fills.		*/
 
 			writeMemoNote("[?] tcpv4cla got an empty transfer from",
 					conn->peerName);
@@ -413,28 +555,25 @@ static int handleXferSegment(Tcpv4Conn *conn)
 			return 0;
 		}
 
-		if (!conn->rxRefused)
-		{
-			/*	RFC 9174 5.2.3 acknowledges a segment only
-			 *	once it has been processed, which for the
-			 *	last segment means BP has the bundle.  The
-			 *	delivery thread does both, so that the
-			 *	acquisition - an SDR transaction, and a wait
-			 *	for ZCO space when reception is congested -
-			 *	overlaps with reading whatever the peer
-			 *	sends next.				*/
+		/*	RFC 9174 5.2.3 acknowledges a segment only once it
+		 *	has been processed, which for the last segment means
+		 *	BP has the bundle.  The delivery thread ends the
+		 *	transfer and sends that acknowledgment, so that the
+		 *	acquisition - an SDR transaction, and a wait for ZCO
+		 *	space when reception is congested - overlaps with
+		 *	reading whatever the peer sends next.		*/
 
-			return handOverTransfer(conn, &seg);
-		}
-
-		return 0;
+		return rxFlush(conn, seg.transferId, seg.flags, 1);
 	}
 
 	if (!conn->rxRefused)
 	{
-		if (rxSendAck(conn, seg.flags, seg.transferId,
-				    (uint64_t) conn->rxLen)
-				< 0)
+		/*	The octets are received, and either acquired or in
+		 *	the window waiting to be; what the last segment's
+		 *	acknowledgment additionally promises - that BP has
+		 *	the bundle - is the delivery thread's to send.	*/
+
+		if (rxSendAck(conn, seg.flags, seg.transferId, conn->rxLen) < 0)
 		{
 			return -1;
 		}
@@ -624,18 +763,47 @@ void *tcpv4DeliveryThread(void *parm)
 
 		pthread_mutex_unlock(&conn->dlvMutex);
 
-		/*	RFC 9174 5.2.3: the last segment is acknowledged
-		 *	only once it has been fully processed, which for a
-		 *	transfer means BP has taken the bundle.		*/
+		/*	One window of a transfer: begin it if this is its
+		 *	first, acquire what the window holds, and - on its
+		 *	last - end it and acknowledge it.  RFC 9174 5.2.3
+		 *	acknowledges the last segment only once it has been
+		 *	fully processed, which for a transfer means BP has
+		 *	taken the bundle.				*/
 
-		failed = (e->rx.deliver(conn->rx, conn->dlvBundle, conn->dlvLen)
-				< 0);
-		if (!failed)
+		failed = 0;
+		if (conn->dlvCancel)
 		{
-			failed = (tcpv4SendXferAck(conn, conn->dlvFlags,
-						  conn->dlvId,
-						  (uint64_t) conn->dlvLen)
-					< 0);
+			e->rx.cancel(conn->rx);
+			conn->dlvAcquiring = 0;
+		}
+		else
+		{
+			if (conn->dlvFirst)
+			{
+				failed = (e->rx.begin(conn->rx) < 0);
+				conn->dlvAcquiring = !failed;
+			}
+
+			if (!failed)
+			{
+				failed = (e->rx.append(conn->rx,
+						conn->dlvWindow, conn->dlvLen)
+						< 0);
+			}
+
+			if (!failed && conn->dlvLast)
+			{
+				failed = (e->rx.end(conn->rx) < 0);
+				conn->dlvAcquiring = 0;
+				if (!failed)
+				{
+					failed = (tcpv4SendXferAck(conn,
+							conn->dlvFlags,
+							conn->dlvId,
+							conn->dlvAckLen)
+							< 0);
+				}
+			}
 		}
 
 		pthread_mutex_lock(&conn->dlvMutex);
@@ -653,6 +821,16 @@ void *tcpv4DeliveryThread(void *parm)
 			tcpv4ConnFail(conn);
 			break;
 		}
+	}
+
+	/*	A transfer left part way in - the session died under it -
+	 *	is abandoned rather than left holding ZCO space for as long
+	 *	as the daemon runs.					*/
+
+	if (conn->dlvAcquiring)
+	{
+		e->rx.cancel(conn->rx);
+		conn->dlvAcquiring = 0;
 	}
 
 	writeErrmsgMemos();

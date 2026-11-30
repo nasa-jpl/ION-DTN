@@ -39,6 +39,7 @@
 #   BENCH_RCVBUF      SO_RCVBUF, bytes           (default 0 = OS default)
 #   BENCH_SNDBUF      SO_SNDBUF, bytes           (default 0 = OS default)
 #   BENCH_WINDOW      tcpv4cla -W count[:bytes]  (default: the CLA's own)
+#   BENCH_MRU         tcpv4cla -M mru[:window]   (default: the CLA's own)
 #   STALL_SECS        seconds without an arrival before a size is done (10)
 #
 # Output: a table on stdout and results.csv
@@ -63,6 +64,7 @@ TCPV3_PORT="${TCPV3_PORT:-4857}"
 BENCH_RCVBUF="${BENCH_RCVBUF:-0}"
 BENCH_SNDBUF="${BENCH_SNDBUF:-0}"
 BENCH_WINDOW="${BENCH_WINDOW:-}"
+BENCH_MRU="${BENCH_MRU:-}"
 STALL_SECS="${STALL_SECS:-10}"
 
 CONFIGDIR="./config"
@@ -70,13 +72,15 @@ CERT="$(pwd)/server.pem"
 KEY="$(pwd)/server.key"
 RESULTS="$(pwd)/results.csv"
 
-# Optional socket-buffer sizing (-r/-w) and transmission window (-W), passed
-# to tcpv4cla.  ION's tcpcli takes no such flags, so the tcpv3 baseline always
-# uses the defaults; leave these unset when comparing against it.
+# Optional socket-buffer sizing (-r/-w), transmission window (-W) and Transfer
+# MRU with its acquisition window (-M), passed to tcpv4cla.  ION's tcpcli takes
+# no such flags, so the tcpv3 baseline always uses the defaults; leave these
+# unset when comparing against it.
 CLAOPTS=""
 [ "$BENCH_RCVBUF" -gt 0 ] && CLAOPTS="$CLAOPTS -r $BENCH_RCVBUF"
 [ "$BENCH_SNDBUF" -gt 0 ] && CLAOPTS="$CLAOPTS -w $BENCH_SNDBUF"
 [ -n "$BENCH_WINDOW" ] && CLAOPTS="$CLAOPTS -W $BENCH_WINDOW"
+[ -n "$BENCH_MRU" ] && CLAOPTS="$CLAOPTS -M $BENCH_MRU"
 
 # How many bundles of this size make up one size's byte budget.
 bundles_for()

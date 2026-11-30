@@ -1,0 +1,7 @@
+#!/bin/bash
+pkill -9 -x tcpv4cla 2>/dev/null
+ionstop >/dev/null 2>&1
+killm f >/dev/null 2>&1
+rm -f ion.log testfile1 bigfile smallfile counter.out
+rm -f config/big_runtime.bprc config/big_runtime.ipnrc
+exit 0

@@ -24,6 +24,7 @@ typedef struct Tcpv4Rx
 	AcqWorkArea    *work;
 	ReqAttendant	attendant;
 	int		hasAttendant;
+	int		acquiring;	/* A transfer is part way in.	*/
 } Tcpv4Rx;
 
 /*	One egress neighbour: a node reachable via a tcpv4 outduct.  A
@@ -103,29 +104,58 @@ static void *rxOpen(void *user)
 	return rx;
 }
 
-/*	Inject one received bundle into ION.  bpContinueAcq is given the
- *	attendant so that, when ZCO reception space is exhausted, it blocks
- *	until space frees rather than dropping the bundle; that stalls this
- *	session's receiver thread and so backpressures the peer.  Returns 0
- *	on success, -1 to fail the session.				*/
+/*	Inject a received bundle into ION a window at a time, so that a
+ *	bundle of any size is acquired in bounded memory.  Each of these
+ *	is called on the session's delivery thread, and only there, so the
+ *	acquisition work area is never touched by two threads at once.
+ *
+ *	bpContinueAcq is given the attendant so that, when ZCO reception
+ *	space is exhausted, it blocks until space frees rather than
+ *	dropping the bundle; that stalls the delivery thread, then the
+ *	receiver thread behind it, and so backpressures the peer.	*/
 
-static int rxDeliver(void *parm, unsigned char *bundle, int len)
+static int rxBegin(void *parm)
 {
 	Tcpv4Rx *rx = parm;
 
-	if (bpBeginAcq(rx->work, 0, NULL) < 0
-			|| bpContinueAcq(rx->work, (char *) bundle, len,
-					   &rx->attendant, 0)
-					< 0)
+	if (bpBeginAcq(rx->work, 0, NULL) < 0)
+	{
+		putErrmsg("tcpv4cla: can't begin acquisition.", NULL);
+		return -1;
+	}
+
+	rx->acquiring = 1;
+	return 0;
+}
+
+static int rxAppend(void *parm, unsigned char *data, int len)
+{
+	Tcpv4Rx *rx = parm;
+
+	if (len == 0)
+	{
+		return 0;
+	}
+
+	if (bpContinueAcq(rx->work, (char *) data, len, &rx->attendant, 0) < 0)
 	{
 		/*	Give back whatever ZCO space the acquisition has
 		 *	taken so far, which the next bpBeginAcq would not.	*/
 
+		rx->acquiring = 0;
 		bpCancelAcq(rx->work);
 		putErrmsg("tcpv4cla: can't acquire bundle.", NULL);
 		return -1;
 	}
 
+	return 0;
+}
+
+static int rxEnd(void *parm)
+{
+	Tcpv4Rx *rx = parm;
+
+	rx->acquiring = 0;
 	if (bpEndAcq(rx->work) < 0)
 	{
 		putErrmsg("tcpv4cla: can't acquire bundle.", NULL);
@@ -133,6 +163,22 @@ static int rxDeliver(void *parm, unsigned char *bundle, int len)
 	}
 
 	return 0;
+}
+
+/*	Abandon a transfer that was begun but will not be completed - one
+ *	refused part way through, or one the session died under - so that
+ *	the ZCO space it has taken so far is released rather than held
+ *	until the daemon exits.						*/
+
+static void rxCancel(void *parm)
+{
+	Tcpv4Rx *rx = parm;
+
+	if (rx->acquiring)
+	{
+		rx->acquiring = 0;
+		bpCancelAcq(rx->work);
+	}
 }
 
 static void rxClose(void *parm)
@@ -152,6 +198,7 @@ static void rxClose(void *parm)
 
 	pthread_mutex_unlock(&ReceiversMutex);
 
+	rxCancel(rx);
 	if (rx->hasAttendant)
 	{
 		ionStopAttendant(&rx->attendant);
@@ -180,14 +227,67 @@ static void pauseReceivers(void)
 	pthread_mutex_unlock(&ReceiversMutex);
 }
 
-/*	ION acquires a bundle into the SDR heap only while it fits
- *	maxAcqInHeap - bpadmin's "m heapmax" - and writes it to a file
- *	otherwise, one open/write/close/unlink per bundle.  That costs far
+/*	What this node will actually accept: the reception ZCO budget the
+ *	operator gave ION.  RFC 9174 4.7 asks that the Transfer MRU be "a
+ *	firm limitation of what the entity will accept", and this is that
+ *	limitation - a bundle beyond it could not be acquired however much
+ *	memory this adapter were willing to spend on it.  Returns 0 when
+ *	the budget cannot be read.					*/
+
+static uvast ionReceptionBudget(void)
+{
+	Sdr    sdr = getIonsdr();
+	double heap;
+	double file;
+	double bulk;
+
+	CHKZERO(sdr_begin_xn(sdr));	/*	Just to lock memory.	*/
+	heap = zco_get_max_heap_occupancy(sdr, ZcoInbound);
+	file = zco_get_max_file_occupancy(sdr, ZcoInbound);
+	bulk = zco_get_max_bulk_occupancy(sdr, ZcoInbound);
+	sdr_exit_xn(sdr);
+
+	if (heap + file + bulk <= 0.0)
+	{
+		return 0;
+	}
+
+	return (uvast) (heap + file + bulk);
+}
+
+/*	Fill in the Transfer MRU the operator left to us, and say what it
+ *	came to: an operator reading the log should not have to work out
+ *	what this induct told its peers it would accept.		*/
+
+static void resolveTransferMru(Tcpv4ClaConfig *cfg)
+{
+	char txt[256];
+
+	if (cfg->transferMru == 0)
+	{
+		cfg->transferMru = ionReceptionBudget();
+		if (cfg->transferMru == 0)
+		{
+			cfg->transferMru = TCPV4_DEFAULT_TRANSFER_MRU;
+		}
+	}
+
+	isprintf(txt, sizeof(txt),
+			"[i] tcpv4cla: Transfer MRU " UVAST_FIELDSPEC
+			", acquisition window %d bytes.",
+			cfg->transferMru, cfg->acqWindow);
+	writeMemo(txt);
+}
+
+/*	ION acquires a bundle into the SDR heap only while the whole of it
+ *	fits maxAcqInHeap - bpadmin's "m heapmax" - and writes the rest to
+ *	a file, one open/write/close/unlink per bundle.  That costs far
  *	more than this convergence layer does, and the default is 560
  *	bytes, so a node that has not raised it spools very nearly every
- *	bundle through the file system.  The cliff is silent, so say so.	*/
+ *	bundle through the file system.  The cliff is silent, so say so
+ *	when it lies below a bundle that fits one acquisition window.	*/
 
-static void checkAcqHeapMax(int transferMru)
+static void checkAcqHeapMax(int acqWindow)
 {
 	Sdr sdr = getIonsdr();
 	OBJ_POINTER(BpDB, bpdb);
@@ -199,17 +299,17 @@ static void checkAcqHeapMax(int transferMru)
 	maxAcqInHeap = bpdb->maxAcqInHeap;
 	sdr_exit_xn(sdr);
 
-	if (maxAcqInHeap >= (unsigned int) transferMru)
+	if (maxAcqInHeap >= (unsigned int) acqWindow)
 	{
 		return;
 	}
 
 	isprintf(txt, sizeof(txt),
 			"[?] tcpv4cla: ION acquires at most %u bytes into the"
-			" heap, below this induct's Transfer MRU of %d;"
+			" heap, below this induct's acquisition window of %d;"
 			" every larger bundle is spooled through a file on"
 			" reception.  Consider 'm heapmax %d' in bpadmin.",
-			maxAcqInHeap, transferMru, transferMru);
+			maxAcqInHeap, acqWindow, acqWindow);
 	writeMemo(txt);
 }
 
@@ -560,7 +660,7 @@ int main(int argc, char *argv[])
 		     "[-T require|prefer|none] [-E require|prefer|none] "
 		     "[-B require|prefer|none] "
 		     "[-K keepalive] [-t idlesec] [-S segmentmru] "
-		     "[-M transfermru] [-r rcvbuf] [-w sndbuf] "
+		     "[-M transfermru[:window]] [-r rcvbuf] [-w sndbuf] "
 		     "[-L maxsessions] [-W count[:bytes]] "
 		     "[-P tlspriority] <host[:port]>");
 		PUTS("  -r/-w set SO_RCVBUF/SO_SNDBUF; leaving them at 0 "
@@ -607,11 +707,15 @@ int main(int argc, char *argv[])
 		return -1;
 	}
 
-	checkAcqHeapMax(cfg.transferMru);
+	resolveTransferMru(&cfg);
+	checkAcqHeapMax(cfg.acqWindow);
 
 	RxInduct = vduct;
 	rx.open = rxOpen;
-	rx.deliver = rxDeliver;
+	rx.begin = rxBegin;
+	rx.append = rxAppend;
+	rx.end = rxEnd;
+	rx.cancel = rxCancel;
 	rx.close = rxClose;
 	rx.user = vduct;
 

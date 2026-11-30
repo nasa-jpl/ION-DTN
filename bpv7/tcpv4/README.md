@@ -44,10 +44,18 @@ reused for both directions, whether `tcpv4cla` accepted it or opened it.
   two transfers, but not beginning one before the previous is acknowledged, so
   up to 100 transfers (or 4 MB) may be outstanding on a session at once. Each
   START segment carries a Transfer Length extension item (§5.2.5.1).
+- **Reception** (§5.2): an inbound transfer is *not* held in memory whole. It
+  is read into an acquisition window and handed to BP a window at a time, so
+  a bundle of any size is received in bounded memory and nothing in this CLA
+  caps how large a bundle may be. What caps it is the Transfer MRU it
+  advertises (§4.7) — a 64-bit value which, unless `-M` says otherwise, is
+  what ION's own reception budget will take.
 - **Refusal** (§5.2.4): an inbound transfer that would exceed the advertised
   Transfer MRU, that carries an unknown CRITICAL transfer extension item, or
   that starts while the session is Ending is answered with `XFER_REFUSE` and
-  drained.
+  drained; whatever had already been acquired of it is released. A refused
+  transfer never gets an END segment (§5.2.4), so the next START on the
+  session begins a new transfer rather than being an interleaving error.
 - **Upkeep** (§5.1): `KEEPALIVE` at the negotiated interval, `MSG_REJECT` for
   unknown / unexpected messages, and session failure when nothing has been
   received for twice the keepalive interval.  An inbound `MSG_REJECT` is
@@ -264,8 +272,9 @@ a outduct tcpv4 'peer.example:4556' ''
 Flags (on the `tcpv4cla` induct command): `-c`/`-k` cert/key, `-C` CA file,
 `-R` CRL file, `-B` certificate profile policy, `-n` no-verify, `-T` TLS policy (`require`/`prefer`/`none`), `-E` NODE-ID
 policy (`require`/`prefer`/`none`), `-K` keepalive
-interval to propose, `-t` idle session timeout, `-S`/`-M` advertised Segment
-and Transfer MRUs, `-r`/`-w` socket receive/send buffer sizes in bytes
+interval to propose, `-t` idle session timeout, `-S` advertised Segment MRU,
+`-M <mru>[:<window>]` advertised Transfer MRU and acquisition window,
+`-r`/`-w` socket receive/send buffer sizes in bytes
 (`SO_RCVBUF`/`SO_SNDBUF`; 0 = OS default), `-L` concurrent session limit,
 `-W` transmission window as `count[:bytes]`, `-P` cipher policy in the TLS
 backend's own syntax.
@@ -297,16 +306,38 @@ lever, and it is not in this CLA at all. ION acquires a received bundle into
 the SDR heap only while it fits `maxAcqInHeap`, and otherwise spools it
 through a file — one `open`/`write`/`close`/`unlink` per bundle. The default
 is **560 bytes**, so a node that has not raised it writes very nearly every
-bundle to disk on reception. Raising it to the largest bundle you expect
-(here, the Transfer MRU) is worth 40–80% of throughput on its own, and helps
-`tcpcli` exactly as much. `tcpv4cla` logs a warning at start-up when
-`maxAcqInHeap` is below its advertised Transfer MRU:
+bundle to disk on reception. Raising it to the largest bundle you expect is
+worth 40–80% of throughput on its own, and helps `tcpcli` exactly as much.
+`tcpv4cla` logs a warning at start-up when `maxAcqInHeap` is below its
+acquisition window:
 
 ```
 m heapmax 262144
 ```
 
 The SDR heap has to be sized for it (`heapWords` in the `.ionconfig`).
+
+**The acquisition window is memory against extents.** `-M <mru>[:<window>]`
+sets how much of a transfer is held before it is handed to BP; the default is
+256 KiB, and a session allocates only as much of it as the bundles it
+actually carries need. Each window is one `bpContinueAcq` — one SDR
+transaction, and one extent of the resulting ZCO — so a bundle that fits one
+window costs exactly what it did when transfers were reassembled whole, and a
+bundle spanning *n* windows costs *n* extents that the rest of ION then
+carries. On loopback, bundles that fit one window ran as fast as with
+whole-transfer reassembly, and four windows in place of one for a 256 KiB
+bundle stayed within the run-to-run spread.
+Lower it on a node that is short of memory rather than of throughput; raise
+it towards the largest bundle you expect on a node that is the other way
+round.
+
+**The Transfer MRU is a promise, not a buffer.** With nothing to reassemble
+into, the MRU is purely what this node undertakes to accept (§4.7), so by
+default it is taken from what ION will accept — the node's reception ZCO
+budget — rather than from a constant in this adapter. `-M <bytes>` overrides
+it, and `-M 0` advertises no limit at all; a transfer past the MRU is refused
+at its first segment when the sender declared its length (§5.2.5.1), and part
+way through when it did not.
 
 `-r`/`-w` set `SO_RCVBUF`/`SO_SNDBUF`. Leave them at 0 unless you have
 measured a reason not to: setting either one **disables Linux's socket buffer
@@ -363,6 +394,8 @@ tests/tcpv4-loopback-notls/    single-node plaintext loopback (.optional)
 tests/tcpv4-nodeid/            NODE-ID authentication policy (.optional)
 tests/tcpv4-certprofile/       certificate profile / key usage (.optional)
 tests/tcpv4-revocation/        path validation against a CRL (.optional)
+tests/tcpv4-bigbundle/         bundles past the acquisition window
+                               (.optional)
 tests/tcpv4-protocol/          error paths, against a synthetic peer
                                (.optional)
 tests/tcpv4-netfuzz/           a live daemon fuzzed over the network
@@ -442,20 +475,31 @@ on `PATH`.
   peer (`peer.py`) that speaks the protocol on a plaintext socket. The bp
   test tools can drive the happy path and no more: they cannot send a
   `MSG_REJECT`, refuse a transfer, stall part way through negotiation or
-  leave a connection unanswered. Eight phases, each asserting both what went
+  leave a connection unanswered. Ten phases, each asserting both what went
   over the wire and what `tcpv4cla` wrote to `ion.log`: an inbound
   `MSG_REJECT` is reported and never reflected (§5.1.2) while one naming
   `XFER_SEGMENT` ends the session; a transfer refused as "Completed" counts
   as sent while one refused otherwise comes back (§5.2.4); a peer that names
   itself `dtn://peer-b/` is routable (§4.6); connections left half-negotiated
   are rationed per address (§7.10); a session past `-L` is refused with
-  `SESS_TERM` "Busy" (§6.1); the reconnection delay grows after a peer
-  that accepts the connection but never establishes a session (§4.1); and a
-  node ID that is not a URI — a newline, a NUL, octets that are no text —
-  ends the session with "Contact Failure" and never reaches the log (§4.6);
-  and a transfer that carries no data, alone or as empty segments, is
-  refused as "Not Acceptable" without reaching BP — whose acquisition
-  asserts on it and aborts the daemon — while the session goes on (§5.2.2).
+  `SESS_TERM` "Busy" (§6.1); the reconnection delay grows after a peer that
+  accepts the connection but never establishes a session (§4.1); a node ID
+  that is not a URI — a newline, a NUL, octets that are no text — ends the
+  session with "Contact Failure" and never reaches the log (§4.6); a transfer
+  that carries no data, alone or as empty segments, is refused as "Not
+  Acceptable" without reaching BP — whose acquisition asserts on it and
+  aborts the daemon — while the session goes on (§5.2.2); a transfer past the
+  advertised Transfer MRU is refused — announced or not — and the session
+  carries the next one anyway (§4.6, §5.2.4); and a transfer cut short
+  mid-flight is abandoned rather than left holding what it had acquired,
+  which the session after it proves.
+- `tests/tcpv4-bigbundle` — reception in bounded memory: a 4 MB bundle
+  through a 64 KiB acquisition window (sixty-four windows, one acquisition)
+  arrives byte for byte; a bundle past the peer's Transfer MRU never goes on
+  the wire and the session survives; bundles just inside and just past one
+  window both arrive, which is one flush boundary; and a 1 MB bundle arrives
+  through 16 KiB windows, so that each 64 KiB segment off the wire is
+  acquired in four pieces, which is the other.
 - `tests/tcpv4-loopback` — over TLS: session establishment, a single-segment
   transfer, a multi-segment transfer (Segment MRU forced to 2000 with `-S`),
   50 streamed bundles, an idle period survived on KEEPALIVEs, and a graceful

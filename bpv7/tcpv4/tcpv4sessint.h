@@ -187,35 +187,53 @@ typedef struct Tcpv4Conn
 	unsigned char *rxBuf;	 /* Read-ahead; NULL = unbuffered.	*/
 	int	       rxBufLen; /* Octets held.				*/
 	int	       rxBufOff; /* Octets of those already consumed.	*/
-	unsigned char *rxBundle;
-	int	       rxCap;
-	int	       rxLen;
+
+	/*	A transfer is not held whole.  It is read into a window of
+	 *	at most cfg.acqWindow octets, which is handed to the
+	 *	delivery thread whenever it fills and at the end of the
+	 *	transfer, so a bundle of any size is received in bounded
+	 *	memory.  rxWinCap grows to the window size on demand, so a
+	 *	session carrying small bundles never allocates more than it
+	 *	uses.							*/
+	unsigned char *rxWindow;
+	int	       rxWinCap;
+	int	       rxWinLen; /* Octets in the window.		*/
+	uint64_t       rxLen;	 /* Octets of the transfer received.	*/
 	uint64_t       rxId;
+	int	       rxBegun;	 /* The delivery thread has begun it.	*/
 	int	       rxActive;  /* TCPV4_GET/SET; see txActive.	*/
 	int	       rxRefused; /* Draining a refused transfer.	*/
 
-	/*	Reception hand-off.  A reassembled transfer is left here for
-	 *	the delivery thread, so that BP's acquisition of one transfer
-	 *	overlaps with reading the next off the wire.  Exactly one
-	 *	transfer fits: a receiver that outruns BP has to block here,
-	 *	because the ZCO attendant's backpressure is meant to reach
-	 *	the peer rather than be absorbed by a growing queue.
+	/*	Reception hand-off.  One window of a transfer is left here
+	 *	for the delivery thread, so that BP's acquisition of what
+	 *	has arrived overlaps with reading what comes next.  Exactly
+	 *	one window fits: a receiver that outruns BP has to block
+	 *	here, because the ZCO attendant's backpressure is meant to
+	 *	reach the peer rather than be absorbed by a growing queue.
 	 *
-	 *	The delivery thread sends the END segment's acknowledgment,
-	 *	once BP has the bundle (RFC 9174 5.2.3).  Acknowledgments
-	 *	must stay in order, so the receiver thread holds any of its
-	 *	own until the hand-off is idle again.			*/
+	 *	The delivery thread is the only one that touches the
+	 *	caller's reception context, so it makes every acquisition
+	 *	call: the begin of a transfer, each window of it, and the
+	 *	end or cancel that closes it.  It also sends the END
+	 *	segment's acknowledgment, once BP has the bundle (RFC 9174
+	 *	5.2.3).  Acknowledgments must stay in order, so the receiver
+	 *	thread holds any of its own until the hand-off is idle.	*/
 	pthread_mutex_t dlvMutex;
 	int		hasDlvMutex;
 	pthread_cond_t	dlvCond;
 	int		hasDlvCond;
 	pthread_t	dlv;
 	int		hasDlv;
-	unsigned char  *dlvBundle;    /* Swapped with rxBundle.		*/
+	unsigned char  *dlvWindow;    /* Swapped with rxWindow.		*/
 	int		dlvCap;
 	int		dlvLen;
 	uint64_t	dlvId;
+	uint64_t	dlvAckLen;    /* Cumulative length to acknowledge.*/
 	uint8_t		dlvFlags;
+	int		dlvFirst;     /* Begin the transfer first.	*/
+	int		dlvLast;      /* End it, and acknowledge it.	*/
+	int		dlvCancel;    /* Abandon what was begun.		*/
+	int		dlvAcquiring; /* A transfer is part way in.	*/
 	int		dlvPending;
 	int		dlvStopped;
 	int		dlvFailed;

@@ -13,6 +13,8 @@
 								*/
 
 #include "tcpv4cla.h"
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,8 +99,10 @@ static int parseTxWindow(const char *arg, Tcpv4ClaConfig *cfg)
 	long long count;
 	long long bytes = cfg->txWindowBytes;
 
+	errno = 0;
 	count = strtoll(arg, &end, 10);
-	if (end == arg || count < 0 || count > TCPV4_MAX_TX_WINDOW)
+	if (errno != 0 || end == arg || count < 0
+			|| count > TCPV4_MAX_TX_WINDOW)
 	{
 		return -1;
 	}
@@ -106,8 +110,9 @@ static int parseTxWindow(const char *arg, Tcpv4ClaConfig *cfg)
 	if (*end == ':')
 	{
 		arg = end + 1;
+		errno = 0;
 		bytes = strtoll(arg, &end, 10);
-		if (end == arg || bytes < 0)
+		if (errno != 0 || end == arg || bytes < 0)
 		{
 			return -1;
 		}
@@ -120,6 +125,56 @@ static int parseTxWindow(const char *arg, Tcpv4ClaConfig *cfg)
 
 	cfg->txWindow = (int) count;
 	cfg->txWindowBytes = (vast) bytes;
+	return 0;
+}
+
+/*
+ * Parse a Transfer MRU argument, "mru[:window]": what this node will accept
+ * of one transfer, 0 meaning no limit, and how many octets of it are held in
+ * memory at once.  The window is bounded below so that a transfer always
+ * makes progress, and above by nothing, since a window larger than a bundle
+ * simply holds it whole.  Omitting ":window" leaves the window at its
+ * default.  strtoull would take a sign and wrap "-1" to its largest value,
+ * so the MRU has to start with a digit.  Returns 0, or -1.
+ */
+static int parseTransferMru(const char *arg, Tcpv4ClaConfig *cfg)
+{
+	char		   *end;
+	unsigned long long mru;
+	long long	   window = cfg->acqWindow;
+
+	if (*arg < '0' || *arg > '9')
+	{
+		return -1;
+	}
+
+	errno = 0;
+	mru = strtoull(arg, &end, 10);
+	if (errno != 0)
+	{
+		return -1;
+	}
+
+	if (*end == ':')
+	{
+		arg = end + 1;
+		errno = 0;
+		window = strtoll(arg, &end, 10);
+		if (errno != 0 || end == arg || window < TCPV4_MIN_ACQ_WINDOW
+				|| window > INT_MAX)
+		{
+			return -1;
+		}
+	}
+
+	if (*end != '\0')
+	{
+		return -1;
+	}
+
+	cfg->transferMru = (mru == 0 ? TCPV4_UNLIMITED_TRANSFER_MRU
+			: (uvast) mru);
+	cfg->acqWindow = (int) window;
 	return 0;
 }
 
@@ -137,7 +192,10 @@ static int parseTxWindow(const char *arg, Tcpv4ClaConfig *cfg)
  *   -K <seconds>   Keepalive Interval to propose (default 30, 0 disables)
  *   -t <seconds>   idle session termination timeout (default 0 = never)
  *   -S <bytes>     advertised Segment MRU (default 65536)
- *   -M <bytes>     advertised Transfer MRU (default 262144)
+ *   -M <bytes>[:<window>]  advertised Transfer MRU (default: this
+ *                  node's ZCO reception budget; 0 = no limit), and the
+ *                  octets of a transfer held in memory at once
+ *                  (default 262144)
  *   -r <bytes>     socket receive buffer (SO_RCVBUF; 0 = OS default)
  *   -w <bytes>     socket send buffer (SO_SNDBUF; 0 = OS default)
  *   -L <count>     concurrently open sessions (default 64)
@@ -162,7 +220,8 @@ int parseTcpv4Args(int argc, char *argv[], Tcpv4ClaConfig *cfg)
 	cfg->ekuPolicy = TCPV4_EKUPOL_PREFER;
 	cfg->keepalive = TCPV4_DEFAULT_KEEPALIVE;
 	cfg->segmentMru = TCPV4_DEFAULT_SEGMENT_MRU;
-	cfg->transferMru = TCPV4CLA_BUFSZ;
+	cfg->transferMru = 0;	/*	Derived at start-up; see tcpv4cla.c.	*/
+	cfg->acqWindow = TCPV4_DEFAULT_ACQ_WINDOW;
 	cfg->maxSessions = TCPV4_DEFAULT_MAX_SESSIONS;
 	cfg->txWindow = TCPV4_DEFAULT_TX_WINDOW;
 	cfg->txWindowBytes = TCPV4_DEFAULT_TX_WINDOW_BYTES;
@@ -276,8 +335,7 @@ int parseTcpv4Args(int argc, char *argv[], Tcpv4ClaConfig *cfg)
 		else if (strcmp(argv[i], "-S") == 0 && i + 1 < argc)
 		{
 			cfg->segmentMru = atoi(argv[++i]);
-			if (cfg->segmentMru < 1
-					|| cfg->segmentMru > TCPV4CLA_BUFSZ)
+			if (cfg->segmentMru < 1)
 			{
 				putErrmsg("tcpv4cla: bad -S segment MRU.",
 						argv[i]);
@@ -286,9 +344,7 @@ int parseTcpv4Args(int argc, char *argv[], Tcpv4ClaConfig *cfg)
 		}
 		else if (strcmp(argv[i], "-M") == 0 && i + 1 < argc)
 		{
-			cfg->transferMru = atoi(argv[++i]);
-			if (cfg->transferMru < 1
-					|| cfg->transferMru > TCPV4CLA_BUFSZ)
+			if (parseTransferMru(argv[++i], cfg) < 0)
 			{
 				putErrmsg("tcpv4cla: bad -M transfer MRU.",
 						argv[i]);

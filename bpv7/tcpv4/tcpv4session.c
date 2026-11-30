@@ -53,14 +53,14 @@ static void freeConn(Tcpv4Conn *conn)
 		MRELEASE(conn->rxBuf);
 	}
 
-	if (conn->rxBundle != NULL)
+	if (conn->rxWindow != NULL)
 	{
-		MRELEASE(conn->rxBundle);
+		MRELEASE(conn->rxWindow);
 	}
 
-	if (conn->dlvBundle != NULL)
+	if (conn->dlvWindow != NULL)
 	{
-		MRELEASE(conn->dlvBundle);
+		MRELEASE(conn->dlvWindow);
 	}
 
 	if (conn->hasSendMutex)
@@ -258,7 +258,11 @@ static Tcpv4Conn *startConn(Tcpv4Engine *e, int sock, int activeRole,
 	conn->state = TCS_NEGOTIATING;
 	conn->busy = busy;
 	conn->segmentMtu = TCPV4_DEFAULT_SEGMENT_MRU;
-	conn->transferMtu = TCPV4CLA_BUFSZ;
+
+	/*	Placeholders until the peer's SESS_INIT gives us its own
+	 *	MRUs; nothing is transmitted before that.		*/
+
+	conn->transferMtu = TCPV4_DEFAULT_TRANSFER_MRU;
 	istrcpy(conn->peerName, peerName, sizeof(conn->peerName));
 	if (peerAddr != NULL)
 	{

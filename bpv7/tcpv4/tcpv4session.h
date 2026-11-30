@@ -29,17 +29,31 @@ extern "C" {
 
 typedef struct Tcpv4Engine Tcpv4Engine;
 
-/*	Reception interface, called on each session's receiver thread.
+/*	Reception interface, called on each session's delivery thread.
+ *
+ *	A transfer is handed over a window at a time rather than whole, so
+ *	that a bundle of any size can be received in bounded memory: the
+ *	engine never holds more than one window of it (see the Transfer
+ *	MRU and acquisition window in tcpv4cla.h).  Every begun transfer
+ *	ends with exactly one call to either end or cancel.
  *
  *	open	 creates the per-session reception context; returns NULL to
  *		 fail the session.
- *	deliver	 hands over one fully received bundle transfer; returns 0 on
- *		 success, -1 to fail the session.
+ *	begin	 starts one transfer; returns 0, or -1 to fail the session.
+ *	append	 adds the next len octets of it; returns 0, or -1.
+ *	end	 completes the transfer, handing the bundle to BP; returns
+ *		 0, or -1 to fail the session.
+ *	cancel	 abandons a begun transfer, releasing whatever was
+ *		 acquired: a transfer refused part way through, or one cut
+ *		 short by the end of the session.
  *	close	 releases the context when the session ends.		*/
 typedef struct
 {
 	void *(*open)(void *user);
-	int (*deliver)(void *rx, unsigned char *bundle, int len);
+	int (*begin)(void *rx);
+	int (*append)(void *rx, unsigned char *data, int len);
+	int (*end)(void *rx);
+	void (*cancel)(void *rx);
 	void (*close)(void *rx);
 	void *user;
 } Tcpv4Receiver;

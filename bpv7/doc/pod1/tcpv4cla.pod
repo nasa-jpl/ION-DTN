@@ -7,7 +7,7 @@ tcpv4cla - DTN TCPCLv4 convergence layer task
 B<tcpv4cla> B<-c> I<cert> B<-k> I<key> [B<-C> I<cafile>] [B<-R> I<crlfile>] [B<-n>]
 [B<-T> I<policy>] [B<-E> I<policy>] [B<-B> I<policy>] [B<-K> I<keepalive>]
 [B<-t> I<idlesec>]
-[B<-S> I<segmentmru>] [B<-M> I<transfermru>] [B<-r> I<bytes>]
+[B<-S> I<segmentmru>] [B<-M> I<transfermru>[:I<window>]] [B<-r> I<bytes>]
 [B<-w> I<bytes>] [B<-L> I<sessions>] [B<-W> I<count>[:I<bytes>]]
 [B<-P> I<priority>] I<host>[:I<port>]
 
@@ -148,10 +148,23 @@ an idle session.
 Segment MRU to advertise, in bytes (default 65536): the largest XFER_SEGMENT
 payload this node will accept.
 
-=item B<-M> I<transfermru>
+=item B<-M> I<transfermru>[:I<window>]
 
-Transfer MRU to advertise, in bytes (default 262144): the largest bundle this
-node will accept in one transfer.
+Transfer MRU to advertise, in bytes: the largest bundle this node undertakes
+to accept in one transfer (RFC 9174 section 4.7).  It defaults to what ION
+itself will accept, the node's reception ZCO budget, and B<-M 0> advertises
+no limit at all.  A transfer larger than the MRU is refused at its first
+segment when the sender declares its length (section 5.2.5.1), and part way
+through when it does not; either way the session carries on.
+
+I<window> is the acquisition window: how much of a transfer is held in
+memory before it is handed to BP (default 262144).  A received transfer is
+never held whole, so no bundle size is capped by this adapter, and a session
+allocates only as much of the window as the bundles it carries need.  Each
+window costs one acquisition - an SDR transaction, and one extent of the
+resulting ZCO - so a bundle that fits one window costs no more than it would
+have whole.  Lower the window on a node short of memory, raise it towards
+the largest bundle expected on a node short of throughput.
 
 =item B<-r> I<bytes>
 

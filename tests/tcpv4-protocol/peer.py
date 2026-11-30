@@ -30,6 +30,8 @@ SESS_TERM = 0x05
 MSG_REJECT = 0x06
 SESS_INIT = 0x07
 
+XFEREXT_LENGTH = 0x0001		# Transfer Length item (RFC 9174 5.2.5.1)
+
 FLAG_END = 0x01
 FLAG_START = 0x02
 
@@ -195,6 +197,46 @@ class Peer(object):
                         % TYPE_NAMES.get(msg, msg))
         return None
 
+    def send_xfer_segment(self, transfer_id, data, start=False, end=False,
+                          total=None):
+        """Send one XFER_SEGMENT.  total, on a START segment, is the
+        Transfer Length extension item of RFC 9174 5.2.5.1."""
+        flags = (FLAG_START if start else 0) | (FLAG_END if end else 0)
+        out = struct.pack("!BBQ", XFER_SEGMENT, flags, transfer_id)
+        if start:
+            if total is None:
+                out += struct.pack("!I", 0)
+            else:
+                # RFC 9174 5.2.5.1: flags, type, length, then the
+                # 64-bit total length.  Not CRITICAL: it is a hint.
+                item = struct.pack("!BHHQ", 0x00, XFEREXT_LENGTH, 8, total)
+                out += struct.pack("!I", len(item)) + item
+
+        out += struct.pack("!Q", len(data)) + data
+        self.send(out)
+
+    def read_reply(self, timeout=15):
+        """Read the peer's answer to a segment: ('ack', length),
+        ('refuse', reason), or ('none', None)."""
+        while True:
+            msg = self.recv_type(timeout=timeout)
+            if msg is None or msg == "closed":
+                return ("none", None)
+            if msg == XFER_ACK:
+                flags, transfer_id, length = struct.unpack("!BQQ",
+                                                           self.recv(17))
+                return ("ack", length)
+            if msg == XFER_REFUSE:
+                reason, transfer_id = struct.unpack("!BQ", self.recv(9))
+                return ("refuse", reason)
+            if msg == KEEPALIVE:
+                continue
+            if msg == SESS_TERM:
+                flags, reason = struct.unpack("!BB", self.recv(2))
+                return ("term", reason)
+            raise Fault("unexpected %s while awaiting a reply"
+                        % TYPE_NAMES.get(msg, msg))
+
     def close(self):
         try:
             self.sock.close()
@@ -293,6 +335,89 @@ def cmd_refuse(host, port, node_id):
     third = peer.await_transfer(timeout=15)
     result("retried_after_completed", "yes" if third else "no")
     peer.close()
+    return 0
+
+
+def cmd_oversize(host, port, node_id, mru):
+    """RFC 9174 4.6 and 5.2.5.1: a transfer larger than the Transfer MRU
+    the entity advertised is refused, and refusing one transfer is not a
+    fact about the session (5.2.4) - the next one still gets through.
+
+    Nothing else can test this: the CLA never sends a bundle over its
+    peer's MRU, so an over-large transfer has to come from a peer that
+    ignores what it was told.  Two are sent, one announcing its length
+    up front and one not, so both the refusal before any octet is
+    acquired and the one part way through a transfer are exercised."""
+    peer = Peer(host, port, node_id=node_id)
+    peer.establish()
+
+    payload = b"x" * 4096
+
+    # Announced: refused at the START segment, before anything of it has
+    # been acquired.
+    peer.send_xfer_segment(1, payload, start=True, total=mru * 4)
+    kind, detail = peer.read_reply()
+    result("announced_refused", "yes" if kind == "refuse" else "no")
+
+    # Unannounced: the refusal can only come once the transfer has run
+    # past the MRU, so what was already acquired has to be released.
+    sent = 0
+    kind = "none"
+    for i in range(int(mru / len(payload)) + 4):
+        peer.send_xfer_segment(2, payload, start=(i == 0))
+        sent += len(payload)
+        kind, detail = peer.read_reply(timeout=10)
+        if kind == "refuse":
+            break
+        if kind != "ack":
+            break
+
+    result("unannounced_refused", "yes" if kind == "refuse" else "no")
+
+    # The session must still work: a transfer inside the MRU, sent whole,
+    # is acknowledged.
+    peer.send_xfer_segment(3, payload, start=True, end=True,
+                           total=len(payload))
+    kind, detail = peer.read_reply(timeout=20)
+    result("session_usable_after_refusal", "yes" if kind == "ack" else "no")
+    peer.close()
+    return 0
+
+
+def cmd_cutshort(host, port, node_id, bytes_sent):
+    """A transfer that stops part way through: the peer sends a START
+    segment and some data, then drops the connection without ever sending
+    the END.  Whatever the receiver had already acquired has to be
+    released rather than held for as long as the daemon runs, and the
+    node has to go on working.
+
+    The check that it did is the session that follows: it establishes,
+    carries a transfer of its own, and is acknowledged."""
+    peer = Peer(host, port, node_id=node_id)
+    peer.establish()
+
+    payload = b"y" * 4096
+    peer.send_xfer_segment(1, payload, start=True, total=bytes_sent * 4)
+    sent = len(payload)
+    while sent < bytes_sent:
+        peer.send_xfer_segment(1, payload)
+        sent += len(payload)
+        kind, detail = peer.read_reply(timeout=10)
+        if kind != "ack":
+            break
+
+    result("cut_short_after", str(sent))
+    peer.sock.close()		# No SESS_TERM, no END: just gone.
+    time.sleep(2)
+
+    # A fresh session, and a whole transfer through it.
+    again = Peer(host, port, node_id=node_id)
+    again.establish()
+    again.send_xfer_segment(1, payload, start=True, end=True,
+                            total=len(payload))
+    kind, detail = again.read_reply(timeout=20)
+    result("session_after_cut_short", "yes" if kind == "ack" else "no")
+    again.close()
     return 0
 
 
@@ -541,6 +666,10 @@ def main(argv):
             return cmd_empty(argv[2], int(argv[3]))
         if command == "listen":
             return cmd_listen(int(argv[2]), int(argv[3]))
+        if command == "oversize":
+            return cmd_oversize(argv[2], int(argv[3]), argv[4], int(argv[5]))
+        if command == "cutshort":
+            return cmd_cutshort(argv[2], int(argv[3]), argv[4], int(argv[5]))
     except Fault as fault:
         print("ERROR: %s" % fault, file=sys.stderr)
         return 1

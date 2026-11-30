@@ -22,8 +22,36 @@ extern "C" {
 #endif
 
 #define TCPV4_DEFAULT_PORT	4556	    /* RFC 9174 8.1 (dtn-bundle).*/
-#define TCPV4CLA_BUFSZ		(256 * 1024) /* Max bundle handled.	*/
 #define TCPV4_DEFAULT_SEGMENT_MRU (64 * 1024)
+
+/*	A received transfer is not held whole: it is read into a window of
+ *	this many octets, which is handed to BP whenever it fills, so the
+ *	memory a session needs to receive a bundle does not grow with the
+ *	bundle (see tcpv4session.h).  The window is what an operator trades
+ *	against throughput: each window is one acquisition call, which is
+ *	one SDR transaction and one extent of the resulting ZCO, so a
+ *	bundle that fits one window costs exactly what it did when a
+ *	transfer was reassembled whole.  -M sets it.
+ *
+ *	The window is allocated on demand and grows only as far as the
+ *	transfers actually seen need it, so a session carrying small
+ *	bundles holds nothing like this much.			*/
+#define TCPV4_DEFAULT_ACQ_WINDOW	(256 * 1024)
+#define TCPV4_MIN_ACQ_WINDOW		1024
+
+/*	Transfer MRU (RFC 9174 4.7) advertised when the operator names
+ *	none.  The RFC makes it a 64-bit value and asks that it be "a firm
+ *	limitation of what the entity will accept", so it is taken from
+ *	what ION will accept - the reception ZCO budget of this node -
+ *	rather than from a constant compiled into this adapter.  This is
+ *	only the fallback for a node whose budget cannot be read.	*/
+#define TCPV4_DEFAULT_TRANSFER_MRU	((uvast) 64 * 1024 * 1024)
+
+/*	-M 0 asks for no limit at all: the largest a 64-bit MRU can say.
+ *	A bundle larger than the node's reception budget then blocks on
+ *	ZCO space rather than being refused, which is why the default is
+ *	derived from that budget instead.				*/
+#define TCPV4_UNLIMITED_TRANSFER_MRU	((uvast) -1)
 #define TCPV4_DEFAULT_KEEPALIVE	30	/* RFC 9174 5.1.1: >= 30 s.	*/
 #define TCPV4_MAX_KEEPALIVE	600	/* RFC 9174 5.1.1: <= 600 s.	*/
 #define TCPV4_CONTACT_TIMEOUT	60	/* RFC 9174 4.1: <= 60 s.	*/
@@ -128,8 +156,10 @@ typedef struct
 	int  ekuPolicy;			   /* TCPV4_EKUPOL_*.		*/
 	int  keepalive;	   /* Keepalive Interval we propose, seconds.	*/
 	int  idleSec;	   /* Idle session termination; 0 disables.	*/
-	int  segmentMru;   /* advertised Segment MRU.			*/
-	int  transferMru;  /* advertised Transfer MRU.			*/
+	int   segmentMru;  /* advertised Segment MRU.			*/
+	uvast transferMru; /* advertised Transfer MRU; 0 = derive it
+			      from this node's ZCO reception budget.	*/
+	int   acqWindow;   /* Octets of a transfer held at once.	*/
 	int  rcvBufSize;   /* SO_RCVBUF, bytes; 0 = OS default.		*/
 	int  sndBufSize;   /* SO_SNDBUF, bytes; 0 = OS default.		*/
 	int  maxSessions;  /* Concurrently open sessions.		*/
@@ -165,7 +195,9 @@ int parseTcpv4DuctName(const char *ductName, char *host, int *port);
  *   -K <seconds>   Keepalive Interval to propose (default 30, 0 disables)
  *   -t <seconds>   idle session termination timeout (default 0 = never)
  *   -S <bytes>     advertised Segment MRU (default 65536)
- *   -M <bytes>     advertised Transfer MRU (default 262144)
+ *   -M <bytes>[:<window>]  advertised Transfer MRU (default: this node's
+ *                  ZCO reception budget; 0 = no limit) and the octets of
+ *                  a transfer held in memory at once (default 262144)
  *   -r <bytes>     socket receive buffer (SO_RCVBUF; 0 = OS default)
  *   -w <bytes>     socket send buffer (SO_SNDBUF; 0 = OS default)
  *   -L <count>     concurrently open sessions (default 64)

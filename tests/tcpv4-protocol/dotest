@@ -35,6 +35,11 @@
 #   8  RFC 9174 5.2.2  a transfer with no data is refused as "Not
 #                      Acceptable", not handed to BP, and the daemon and
 #                      the session survive it.
+#   9  RFC 9174 4.6    a transfer past the advertised Transfer MRU is
+#                      refused, announced or not, and the session carries
+#                      the next one.
+#  10  RFC 9174 5.2.4  a transfer cut short part way is abandoned, which
+#                      the next session proves.
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
@@ -388,6 +393,64 @@ if grep -q "got an empty transfer" ion.log; then
 	pass "the refusals were reported in the log."
 else
 	fail "no empty transfer was reported in the log."
+fi
+stop_node
+
+# --- Phase 9: a transfer past the Transfer MRU ------------------------
+# A transfer is received into a window and handed to BP a window at a
+# time, so nothing about this CLA's own memory bounds what it will take;
+# the Transfer MRU it advertises does (RFC 9174 4.6).  Only a peer that
+# ignores the MRU can test that, since the CLA never sends a bundle over
+# its peer's - hence the synthetic one here.
+echo
+echo "Phase 9: a transfer past the advertised Transfer MRU is refused..."
+start_node "tcpv4cla -T none -E none -M 100000:16384" || { stop_node; exit 1; }
+peer_run oversize 127.0.0.1 "$TCP_PORT" ipn:2.0 100000
+
+if [ "$PEER_RC" != 0 ]; then
+	fail "the peer could not complete the oversize exchange."
+fi
+if [ "$(peer_value announced_refused)" = "yes" ]; then
+	pass "a transfer announcing an over-large length was refused."
+else
+	fail "an over-large Transfer Length was not refused."
+fi
+if [ "$(peer_value unannounced_refused)" = "yes" ]; then
+	pass "a transfer that ran past the MRU was refused part way."
+else
+	fail "a transfer past the MRU was not refused."
+fi
+if [ "$(peer_value session_usable_after_refusal)" = "yes" ]; then
+	pass "the session still carried a transfer within the MRU."
+else
+	fail "the session did not survive the refusal."
+fi
+stop_node
+
+# --- Phase 10: a transfer cut short -----------------------------------
+# The receiver hands each window to BP as it fills, so a transfer that
+# stops part way through has already put octets into an acquisition that
+# will never be ended.  That acquisition has to be abandoned - ZCO space
+# released - rather than left until the daemon exits.  What proves it is
+# the next session: it establishes, and its transfer is acknowledged.
+echo
+echo "Phase 10: a transfer cut short is abandoned, not left hanging..."
+start_node "tcpv4cla -T none -E none -M 0:16384" || { stop_node; exit 1; }
+peer_run cutshort 127.0.0.1 "$TCP_PORT" ipn:2.0 65536
+
+if [ "$PEER_RC" != 0 ]; then
+	fail "the peer could not complete the cut-short exchange."
+fi
+if [ "$(peer_value session_after_cut_short)" = "yes" ]; then
+	pass "a later session carried a transfer to completion \
+(cut short after $(peer_value cut_short_after) octets)."
+else
+	fail "the node did not recover from a transfer cut short."
+fi
+if grep -q "can't acquire bundle" ion.log; then
+	fail "the abandoned acquisition was reported as an error."
+else
+	pass "the abandoned transfer was not reported as a failure."
 fi
 stop_node
 
