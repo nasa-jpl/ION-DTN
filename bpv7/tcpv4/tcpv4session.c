@@ -287,16 +287,18 @@ static Tcpv4Conn *startConn(Tcpv4Engine *e, int sock, int activeRole,
 	pthread_cond_init(&conn->dlvCond, NULL);
 	conn->hasDlvCond = 1;
 
+	/*	Listing the session, starting its receiver and noting that
+	 *	it has one all happen under e->mutex: a receiver that ends
+	 *	at once could otherwise let reapConns free the session, and
+	 *	skip joining the thread, before hasReceiver is set.	*/
+
 	pthread_mutex_lock(&e->mutex);
 	conn->next = e->conns;
 	e->conns = conn;
 	e->connCount++;
-	pthread_mutex_unlock(&e->mutex);
-
 	if (pthread_begin(&conn->receiver, NULL, receiverThread, conn))
 	{
 		putSysErrmsg("tcpv4cla can't start receiver thread", peerName);
-		pthread_mutex_lock(&e->mutex);
 		conn->sock = -1; /* Caller closes the socket.		*/
 		conn->failed = 1;
 		conn->receiverDone = 1;
@@ -304,7 +306,6 @@ static Tcpv4Conn *startConn(Tcpv4Engine *e, int sock, int activeRole,
 		return NULL;
 	}
 
-	pthread_mutex_lock(&e->mutex);
 	conn->hasReceiver = 1;
 	pthread_mutex_unlock(&e->mutex);
 	return conn;
