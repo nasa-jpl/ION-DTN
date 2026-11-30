@@ -363,6 +363,7 @@ jobs:
             automation
             maintenance
           assignees: ${{ github.repository_owner }}
+          author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
 
       - name: Summary
         if: ${{ always() }}
