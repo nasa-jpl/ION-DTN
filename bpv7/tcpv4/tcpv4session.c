@@ -805,7 +805,21 @@ Tcpv4Engine *tcpv4EngineStart(const Tcpv4ClaConfig *cfg,
 		isprintf(e->nodeId, sizeof(e->nodeId), "ipn:%s.0", nbrBuf);
 	}
 
-	isprintf(ductName, sizeof(ductName), "%s:%d", cfg->host, cfg->port);
+	/*	parseTcpv4DuctName stripped the brackets off an IPv6
+	 *	literal, and "::1:4556" is itself an IPv6 address, which
+	 *	parseNetworkEndpoint would take whole and give no port.	*/
+
+	if (strchr(cfg->host, ':') != NULL)
+	{
+		isprintf(ductName, sizeof(ductName), "[%s]:%d", cfg->host,
+				cfg->port);
+	}
+	else
+	{
+		isprintf(ductName, sizeof(ductName), "%s:%d", cfg->host,
+				cfg->port);
+	}
+
 	if (parseNetworkEndpoint(ductName, &spec) < 0
 			|| resolveNetworkAddressTCP(&spec, &addr) < 0)
 	{
