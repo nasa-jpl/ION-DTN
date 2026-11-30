@@ -26,7 +26,7 @@
 #      over-large transfer needs a peer that ignores the MRU, which is
 #      protocol-tcpv4's synthetic one.
 #   3. bundles just under and just over one window, which is where the
-#      flush boundary lies.
+#      flush boundary lies, sent through a 64 KiB transmit buffer (-X).
 #   4. a window smaller than one wire segment, so that a single
 #      XFER_SEGMENT is read into BP across several windows rather than
 #      each window taking whole segments.
@@ -224,7 +224,7 @@ stop_node
 # --- Phase 3: either side of the flush boundary -----------------------
 echo
 echo "Phase 3: bundles just under and just over one window..."
-if ! start_node "-M 0:65536"; then
+if ! start_node "-M 0:65536 -X 65536"; then
 	echo "ERROR: daemon did not start."
 	tail -20 ion.log 2>/dev/null
 	stop_node
@@ -243,6 +243,14 @@ if send_file smallfile; then
 	pass "a bundle spanning two windows arrived."
 else
 	fail "a bundle spanning two windows did not arrive."
+fi
+
+# The same bundles went out a 64 KiB transmit buffer (-X) at a time, so
+# the second also spanned two reads on the sending side.
+if grep -q "transmit buffer 65536 bytes" ion.log; then
+	pass "-X set the transmit buffer."
+else
+	fail "-X did not set the transmit buffer."
 fi
 stop_node
 

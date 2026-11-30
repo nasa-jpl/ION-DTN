@@ -276,8 +276,8 @@ interval to propose, `-t` idle session timeout, `-S` advertised Segment MRU,
 `-M <mru>[:<window>]` advertised Transfer MRU and acquisition window,
 `-r`/`-w` socket receive/send buffer sizes in bytes
 (`SO_RCVBUF`/`SO_SNDBUF`; 0 = OS default), `-L` concurrent session limit,
-`-W` transmission window as `count[:bytes]`, `-P` cipher policy in the TLS
-backend's own syntax.
+`-W` transmission window as `count[:bytes]`, `-X` transmit buffer in bytes,
+`-P` cipher policy in the TLS backend's own syntax.
 
 The transmission window is what bounds throughput on a link with a long
 round-trip time: several transfers may await their `XFER_ACK` at once, so a
@@ -330,6 +330,25 @@ bundle stayed within the run-to-run spread.
 Lower it on a node that is short of memory rather than of throughput; raise
 it towards the largest bundle you expect on a node that is the other way
 round.
+
+**The transmit buffer is memory against SDR transactions.** `-X <bytes>` sets
+how much of a bundle is read out of its ZCO at a time, 256 KiB by default; each
+read is one SDR transaction, and no segment is larger than one read. Each
+read queues for the SDR lock behind every other ION task, so fewer reads per
+bundle wait less: on loopback, with `m heapmax` above the bundle size, 1 MB
+bundles ran at about 11.5 Gbit/s with the default against about 8 Gbit/s with
+`-X 65536`. A larger buffer holds the lock longer per read, which matters
+where ZCOs are kept in slow storage.
+
+**Working memory bounds the session count.** A session takes up to its
+transmit buffer, two acquisition windows and a 64 KiB read-ahead buffer from
+ION's working memory, about 830 KiB at the defaults, allocated as it is
+established and as its transfers need. `tcpv4cla` warns at start-up when `-L`
+such sessions could take more than the node's `wmSize`, since a shortage
+otherwise shows only later: a session that cannot have its acquisition window
+ends with "Resource exhaustion" and is redialled into the same shortage. On a
+node with ION's default 5 MB, set `-L` to the sessions it really needs, or
+lower `-X` and the `-M` window.
 
 **The Transfer MRU is a promise, not a buffer.** With nothing to reassemble
 into, the MRU is purely what this node undertakes to accept (§4.7), so by

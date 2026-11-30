@@ -202,6 +202,8 @@ static int parseTransferMru(const char *arg, Tcpv4ClaConfig *cfg)
  *   -W <count>[:<bytes>]  transfers, and octets of them, that may await
  *                  acknowledgment on one session at once (default
  *                  100:4194304); either bound may be 0 for "unbounded"
+ *   -X <bytes>     transmit buffer: octets of a bundle read at a time,
+ *                  and the largest segment sent (default 262144)
  *   -P <string>    cipher policy, in the TLS backend's own syntax
  *
  * Scans the options in argv[1..argc-2]; ION appends the duct name as
@@ -222,6 +224,7 @@ int parseTcpv4Args(int argc, char *argv[], Tcpv4ClaConfig *cfg)
 	cfg->segmentMru = TCPV4_DEFAULT_SEGMENT_MRU;
 	cfg->transferMru = 0;	/*	Derived at start-up; see tcpv4cla.c.	*/
 	cfg->acqWindow = TCPV4_DEFAULT_ACQ_WINDOW;
+	cfg->txBufSize = TCPV4_DEFAULT_TXBUF_SIZE;
 	cfg->maxSessions = TCPV4_DEFAULT_MAX_SESSIONS;
 	cfg->txWindow = TCPV4_DEFAULT_TX_WINDOW;
 	cfg->txWindowBytes = TCPV4_DEFAULT_TX_WINDOW_BYTES;
@@ -376,6 +379,16 @@ int parseTcpv4Args(int argc, char *argv[], Tcpv4ClaConfig *cfg)
 			if (parseTxWindow(argv[++i], cfg) < 0)
 			{
 				putErrmsg("tcpv4cla: bad -W window.",
+						argv[i]);
+				return -1;
+			}
+		}
+		else if (strcmp(argv[i], "-X") == 0 && i + 1 < argc)
+		{
+			cfg->txBufSize = atoi(argv[++i]);
+			if (cfg->txBufSize < TCPV4_MIN_TXBUF_SIZE)
+			{
+				putErrmsg("tcpv4cla: bad -X transmit buffer.",
 						argv[i]);
 				return -1;
 			}

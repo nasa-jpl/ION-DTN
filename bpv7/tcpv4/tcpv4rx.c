@@ -33,7 +33,7 @@ static int rxReserve(Tcpv4Conn *conn, int want)
 		return 0;
 	}
 
-	cap = (conn->rxWinCap == 0 ? 8192 : conn->rxWinCap);
+	cap = (conn->rxWinCap == 0 ? TCPV4_RXWIN_INITIAL : conn->rxWinCap);
 	while (cap < want)
 	{
 		cap <<= 1;

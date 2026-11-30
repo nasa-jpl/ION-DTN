@@ -749,6 +749,22 @@ void tcpv4DialOutcome(Tcpv4Conn *conn, int established)
 	pthread_mutex_unlock(&e->mutex);
 }
 
+uvast tcpv4SessionFootprint(const Tcpv4ClaConfig *cfg)
+{
+	uvast window = TCPV4_RXWIN_INITIAL;
+
+	/*	A window doubles until it covers the acquisition window,
+	 *	so it can end up larger than the window itself.		*/
+
+	while (window < (uvast) cfg->acqWindow)
+	{
+		window <<= 1;
+	}
+
+	return (uvast) cfg->txBufSize + 2 * window + TCPV4_RXBUF_SIZE
+			+ sizeof(Tcpv4Conn);
+}
+
 int tcpv4ConnIsBusy(Tcpv4Conn *conn)
 {
 	return conn->busy;

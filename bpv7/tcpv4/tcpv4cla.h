@@ -39,6 +39,16 @@ extern "C" {
 #define TCPV4_DEFAULT_ACQ_WINDOW	(256 * 1024)
 #define TCPV4_MIN_ACQ_WINDOW		1024
 
+/*	A bundle is sent the same way: read out of its ZCO a bufferful at a
+ *	time rather than copied whole.  Each read is one SDR transaction,
+ *	and no segment is larger than one read.  The buffer is allocated
+ *	once per session, at this size, so a session's transmit memory is
+ *	fixed; -X sets it.  A larger buffer takes the SDR lock fewer times
+ *	per bundle but holds it longer each time, against every other ION
+ *	task.								*/
+#define TCPV4_DEFAULT_TXBUF_SIZE	(256 * 1024)
+#define TCPV4_MIN_TXBUF_SIZE		1024
+
 /*	Transfer MRU (RFC 9174 4.7) advertised when the operator names
  *	none.  The RFC makes it a 64-bit value and asks that it be "a firm
  *	limitation of what the entity will accept", so it is taken from
@@ -160,6 +170,7 @@ typedef struct
 	uvast transferMru; /* advertised Transfer MRU; 0 = derive it
 			      from this node's ZCO reception budget.	*/
 	int   acqWindow;   /* Octets of a transfer held at once.	*/
+	int   txBufSize;   /* Octets of a bundle read at a time.	*/
 	int  rcvBufSize;   /* SO_RCVBUF, bytes; 0 = OS default.		*/
 	int  sndBufSize;   /* SO_SNDBUF, bytes; 0 = OS default.		*/
 	int  maxSessions;  /* Concurrently open sessions.		*/
@@ -204,6 +215,8 @@ int parseTcpv4DuctName(const char *ductName, char *host, int *port);
  *   -W <count>[:<bytes>]  transfers, and octets of them, that may await
  *                  acknowledgment on one session at once (default
  *                  100:4194304); either bound may be 0 for "unbounded"
+ *   -X <bytes>     transmit buffer: octets of a bundle read at a time,
+ *                  and the largest segment sent (default 262144)
  *   -P <string>    cipher policy, in the TLS backend's own syntax (a
  *                  GnuTLS priority string, or a colon-separated list of
  *                  Mbed TLS ciphersuite names); TLS 1.3 is imposed on

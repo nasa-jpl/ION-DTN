@@ -289,9 +289,9 @@ static int sendTransfer(Tcpv4Conn *conn, Tcpv4Xfer *x, char *buffer)
 		int got;
 		int refused;
 
-		if (want > TCPV4_TXBUF_SIZE)
+		if (want > e->cfg.txBufSize)
 		{
-			want = TCPV4_TXBUF_SIZE;
+			want = e->cfg.txBufSize;
 		}
 
 		got = e->tx.read(e->tx.user, cursor, buffer, want);
@@ -333,7 +333,7 @@ void *tcpv4XmitThread(void *parm)
 	Tcpv4Engine *e = conn->owner;
 	char	    *buffer;
 
-	buffer = MTAKE(TCPV4_TXBUF_SIZE);
+	buffer = MTAKE(e->cfg.txBufSize);
 	if (buffer == NULL)
 	{
 		putErrmsg("tcpv4cla: no memory for a transmit buffer.",

@@ -206,6 +206,22 @@ raises the outbound ZCO space a session can hold.  Either bound may be given
 as 0, which leaves that dimension unbounded and the other one to bound the
 window on its own; both at once is refused.
 
+=item B<-X> I<bytes>
+
+Transmit buffer, in bytes (default 262144): how much of a bundle is read out
+of its ZCO at a time for transmission.  Each read is one SDR transaction, and
+no segment sent is larger than one read.  A session allocates the buffer once,
+at this size, when it is established.  A larger buffer takes the SDR lock
+fewer times per bundle but holds it longer each time, against every other ION
+task, which matters most where ZCOs are kept in slow storage.
+
+At start-up B<tcpv4cla> warns when B<-L> sessions, each with its transmit
+buffer, two acquisition windows and a 64 KiB read-ahead buffer, could take
+more ION working memory than the node has (B<wmSize>).  A node short of it
+fails late and quietly otherwise: a session that cannot have its acquisition
+window ends with "Resource exhaustion" and is redialled into the same
+shortage.
+
 =item B<-P> I<priority>
 
 Cipher policy, in the syntax of the TLS backend this B<tcpv4cla> was built

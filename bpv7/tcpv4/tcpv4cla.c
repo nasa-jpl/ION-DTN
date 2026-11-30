@@ -274,8 +274,9 @@ static void resolveTransferMru(Tcpv4ClaConfig *cfg)
 
 	isprintf(txt, sizeof(txt),
 			"[i] tcpv4cla: Transfer MRU " UVAST_FIELDSPEC
-			", acquisition window %d bytes.",
-			cfg->transferMru, cfg->acqWindow);
+			", acquisition window %d bytes, transmit buffer %d"
+			" bytes.",
+			cfg->transferMru, cfg->acqWindow, cfg->txBufSize);
 	writeMemo(txt);
 }
 
@@ -310,6 +311,37 @@ static void checkAcqHeapMax(int acqWindow)
 			" every larger bundle is spooled through a file on"
 			" reception.  Consider 'm heapmax %d' in bpadmin.",
 			maxAcqInHeap, acqWindow, acqWindow);
+	writeMemo(txt);
+}
+
+/*	ION's working memory is one partition shared by every ION task on
+ *	the node, and each session of this induct takes its buffers from
+ *	it.  A partition too small for the sessions -L admits fails late
+ *	and quietly: a session that cannot have its acquisition window ends
+ *	with "resource exhaustion" and is redialled into the same shortage.
+ *	So compare the two at start-up and say so.			*/
+
+static void checkWorkingMemory(const Tcpv4ClaConfig *cfg)
+{
+	PsmUsageSummary	usage;
+	uvast		perSession = tcpv4SessionFootprint(cfg);
+	uvast		total = perSession * (uvast) cfg->maxSessions;
+	char		txt[512];
+
+	psm_usage(getIonwm(), &usage);
+	if (total <= (uvast) usage.partitionSize)
+	{
+		return;
+	}
+
+	isprintf(txt, sizeof(txt),
+			"[?] tcpv4cla: a session takes up to " UVAST_FIELDSPEC
+			" bytes of ION working memory, so the %d sessions -L"
+			" admits could take " UVAST_FIELDSPEC ", more than the "
+			UVAST_FIELDSPEC " there is.  Lower -L, -X or the -M"
+			" window, or raise wmSize.",
+			perSession, cfg->maxSessions, total,
+			(uvast) usage.partitionSize);
 	writeMemo(txt);
 }
 
@@ -661,7 +693,7 @@ int main(int argc, char *argv[])
 		     "[-B require|prefer|none] "
 		     "[-K keepalive] [-t idlesec] [-S segmentmru] "
 		     "[-M transfermru[:window]] [-r rcvbuf] [-w sndbuf] "
-		     "[-L maxsessions] [-W count[:bytes]] "
+		     "[-L maxsessions] [-W count[:bytes]] [-X txbuffer] "
 		     "[-P tlspriority] <host[:port]>");
 		PUTS("  -r/-w set SO_RCVBUF/SO_SNDBUF; leaving them at 0 "
 		     "keeps the kernel's socket buffer autotuning, which "
@@ -709,6 +741,7 @@ int main(int argc, char *argv[])
 
 	resolveTransferMru(&cfg);
 	checkAcqHeapMax(cfg.acqWindow);
+	checkWorkingMemory(&cfg);
 
 	RxInduct = vduct;
 	rx.open = rxOpen;
