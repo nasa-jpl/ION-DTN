@@ -563,6 +563,15 @@ static void	*spawnReceivers(void *parm)
 			break;	/*	Main thread has shut down.	*/
 		}
 
+#ifdef TCP_NODELAY
+		{
+			int	nodelay = 1;
+
+			oK(setsockopt(newSocket, IPPROTO_TCP, TCP_NODELAY,
+					(char *) &nodelay, sizeof(nodelay)));
+		}
+#endif
+
 		receiverParms = (ReceiverThreadParms *)
 				MTAKE(sizeof(ReceiverThreadParms));
 		if (receiverParms == NULL)
