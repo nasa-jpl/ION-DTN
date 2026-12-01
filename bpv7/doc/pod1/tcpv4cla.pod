@@ -159,8 +159,9 @@ through when it does not; either way the session carries on.
 
 I<window> is the acquisition window: how much of a transfer is held in
 memory before it is handed to BP (default 262144).  A received transfer is
-never held whole, so no bundle size is capped by this adapter, and a session
-allocates only as much of the window as the bundles it carries need.  Each
+never held whole, so no bundle size is capped by this adapter.  A session
+holds two windows of this size, one being filled while BP acquires the
+other, from the moment it is established.  Each
 window costs one acquisition - an SDR transaction, and one extent of the
 resulting ZCO - so a bundle that fits one window costs no more than it would
 have whole.  Lower the window on a node short of memory, raise it towards
@@ -217,10 +218,10 @@ task, which matters most where ZCOs are kept in slow storage.
 
 At start-up B<tcpv4cla> warns when B<-L> sessions, each with its transmit
 buffer, two acquisition windows and a 64 KiB read-ahead buffer, could take
-more ION working memory than the node has (B<wmSize>).  A node short of it
-fails late and quietly otherwise: a session that cannot have its acquisition
-window ends with "Resource exhaustion" and is redialled into the same
-shortage.
+more ION working memory than the node has (B<wmSize>); a session takes all
+of it as it is established.  A node short of it fails only as sessions come
+up otherwise: a session that cannot have its acquisition windows is turned
+down with "Resource exhaustion" and redialled into the same shortage.
 
 =item B<-P> I<priority>
 

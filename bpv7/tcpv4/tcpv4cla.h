@@ -33,9 +33,10 @@ extern "C" {
  *	bundle that fits one window costs exactly what it did when a
  *	transfer was reassembled whole.  -M sets it.
  *
- *	The window is allocated on demand and grows only as far as the
- *	transfers actually seen need it, so a session carrying small
- *	bundles holds nothing like this much.			*/
+ *	A session holds two windows of this size - one being filled while
+ *	BP acquires the other - from the moment it is established, so its
+ *	receive memory is fixed; lower the window on a node short of
+ *	working memory.						*/
 #define TCPV4_DEFAULT_ACQ_WINDOW	(256 * 1024)
 #define TCPV4_MIN_ACQ_WINDOW		1024
 

@@ -42,6 +42,7 @@ REJECT_UNEXPECTED = 0x03
 
 TERM_BUSY = 0x03
 TERM_CONTACT_FAILURE = 0x04
+TERM_RESOURCE_EXHAUSTION = 0x05
 
 TYPE_NAMES = {
     XFER_SEGMENT: "XFER_SEGMENT",
@@ -487,6 +488,30 @@ def cmd_busy(host, port, limit):
     return 0
 
 
+def cmd_exhausted(host, port):
+    """RFC 9174 6.1: a node that has no memory for a session's
+    acquisition windows turns the session down once it is negotiated,
+    with SESS_TERM "Resource Exhaustion", rather than establishing it and
+    failing part way through a transfer."""
+    peer = Peer(host, port, node_id="ipn:2.0")
+    peer.contact()
+    peer.send_sess_init()
+    peer.read_sess_init()
+    outcome = "none"
+    msg = peer.recv_type(timeout=15)
+    if msg == SESS_TERM:
+        flags, reason = struct.unpack("!BB", peer.recv(2))
+        outcome = ("resource-exhaustion" if reason == TERM_RESOURCE_EXHAUSTION
+                   else "term-%d" % reason)
+    elif msg == "closed" or msg is None:
+        outcome = "closed"
+    else:
+        outcome = TYPE_NAMES.get(msg, str(msg))
+    result("after_sess_init", outcome)
+    peer.close()
+    return 0
+
+
 def cmd_nodeid(host, port, node_id, seconds):
     """RFC 9174 4.6 names a peer with a node ID, not with a node number:
     a peer that calls itself dtn://... is as much a peer as an ipn: one,
@@ -658,6 +683,8 @@ def main(argv):
             return cmd_stall(argv[2], int(argv[3]), int(argv[4]))
         if command == "busy":
             return cmd_busy(argv[2], int(argv[3]), int(argv[4]))
+        if command == "exhausted":
+            return cmd_exhausted(argv[2], int(argv[3]))
         if command == "nodeid":
             return cmd_nodeid(argv[2], int(argv[3]), argv[4], int(argv[5]))
         if command == "badnodeid":

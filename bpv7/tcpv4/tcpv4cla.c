@@ -316,10 +316,10 @@ static void checkAcqHeapMax(int acqWindow)
 
 /*	ION's working memory is one partition shared by every ION task on
  *	the node, and each session of this induct takes its buffers from
- *	it.  A partition too small for the sessions -L admits fails late
- *	and quietly: a session that cannot have its acquisition window ends
- *	with "resource exhaustion" and is redialled into the same shortage.
- *	So compare the two at start-up and say so.			*/
+ *	it.  A partition too small for the sessions -L admits fails only as
+ *	they come up: a session that cannot have its acquisition windows is
+ *	turned down with "Resource exhaustion" and redialled into the same
+ *	shortage.  So compare the two at start-up and say so.		*/
 
 static void checkWorkingMemory(const Tcpv4ClaConfig *cfg)
 {
@@ -335,7 +335,7 @@ static void checkWorkingMemory(const Tcpv4ClaConfig *cfg)
 	}
 
 	isprintf(txt, sizeof(txt),
-			"[?] tcpv4cla: a session takes up to " UVAST_FIELDSPEC
+			"[?] tcpv4cla: a session takes " UVAST_FIELDSPEC
 			" bytes of ION working memory, so the %d sessions -L"
 			" admits could take " UVAST_FIELDSPEC ", more than the "
 			UVAST_FIELDSPEC " there is.  Lower -L, -X or the -M"

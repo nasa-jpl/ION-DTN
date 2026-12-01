@@ -615,6 +615,21 @@ int tcpv4Establish(Tcpv4Conn *conn)
 		return -1;
 	}
 
+	/*	The acquisition windows are taken now, whole, so that a node
+	 *	short of working memory turns the session down at the start
+	 *	(RFC 9174 6.1, "Resource Exhaustion") rather than failing it
+	 *	part way through a transfer.  Not being established, it also
+	 *	advances the reconnection backoff.			*/
+
+	if (tcpv4RxAllocWindows(conn) < 0)
+	{
+		writeMemoNote("[?] tcpv4cla: no memory for a session's"
+			      " acquisition windows; refusing",
+				conn->peerName);
+		oK(tcpv4SendSessTerm(conn, TMSG_TERM_RESOURCE_EXHAUSTION, 0));
+		return -1;
+	}
+
 	pthread_mutex_lock(&e->mutex);
 	conn->state = TCS_ESTABLISHED;
 	TCPV4_SET(conn->secSinceRx, 0);

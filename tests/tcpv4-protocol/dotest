@@ -40,6 +40,9 @@
 #                      the next one.
 #  10  RFC 9174 5.2.4  a transfer cut short part way is abandoned, which
 #                      the next session proves.
+#  11  RFC 9174 6.1    a session whose acquisition windows cannot be
+#                      had is turned down with "Resource Exhaustion" as
+#                      it is negotiated, and the daemon carries on.
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
@@ -451,6 +454,38 @@ if grep -q "can't acquire bundle" ion.log; then
 	fail "the abandoned acquisition was reported as an error."
 else
 	pass "the abandoned transfer was not reported as a failure."
+fi
+stop_node
+
+# --- Phase 11: no memory for the acquisition windows ------------------
+# A session takes its two acquisition windows whole as it is negotiated,
+# so a node short of working memory turns it down there (RFC 9174 6.1,
+# "Resource Exhaustion") instead of failing it part way through a
+# transfer.  A window larger than the whole working-memory partition
+# (wmSize in proto.ionconfig) can never be had.
+echo
+echo "Phase 11: a session with no memory for its windows is turned down..."
+start_node "tcpv4cla -T none -E none -M 0:60000000" || { stop_node; exit 1; }
+peer_run exhausted 127.0.0.1 "$TCP_PORT"
+
+if [ "$PEER_RC" != 0 ]; then
+	fail "the peer could not complete the exchange."
+fi
+if [ "$(peer_value after_sess_init)" = "resource-exhaustion" ]; then
+	pass "the session was turned down with \"Resource Exhaustion\"."
+else
+	fail "the session was not turned down with \"Resource Exhaustion\"\
+ ($(peer_value after_sess_init))."
+fi
+if grep -q "no memory for a session's acquisition windows" ion.log; then
+	pass "the shortage was reported in the log."
+else
+	fail "the shortage was not reported in the log."
+fi
+if pgrep -x tcpv4cla >/dev/null; then
+	pass "the daemon carried on."
+else
+	fail "the daemon did not survive the shortage."
 fi
 stop_node
 

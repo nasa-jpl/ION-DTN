@@ -46,10 +46,6 @@ extern "C" {
  *	one.								*/
 #define TCPV4_RXBUF_SIZE	 (64 * 1024)
 
-/*	An acquisition window is allocated at this size and doubles as the
- *	transfers it receives need, up to the acquisition window (-M).	*/
-#define TCPV4_RXWIN_INITIAL	 8192
-
 /*	A read at least this large bypasses the buffer and lands directly
  *	in the caller's memory, so a bulk segment payload is not copied
  *	twice.								*/
@@ -191,11 +187,11 @@ typedef struct Tcpv4Conn
 	 *	at most cfg.acqWindow octets, which is handed to the
 	 *	delivery thread whenever it fills and at the end of the
 	 *	transfer, so a bundle of any size is received in bounded
-	 *	memory.  rxWinCap grows to the window size on demand, so a
-	 *	session carrying small bundles never allocates more than it
-	 *	uses.							*/
+	 *	memory.  This window and the delivery thread's are both
+	 *	allocated at cfg.acqWindow before the session is
+	 *	established (tcpv4RxAllocWindows), so a session's receive
+	 *	memory is fixed.					*/
 	unsigned char *rxWindow;
-	int	       rxWinCap;
 	int	       rxWinLen; /* Octets in the window.		*/
 	uint64_t       rxLen;	 /* Octets of the transfer received.	*/
 	uint64_t       rxId;
@@ -224,7 +220,6 @@ typedef struct Tcpv4Conn
 	pthread_t	dlv;
 	int		hasDlv;
 	unsigned char  *dlvWindow;    /* Swapped with rxWindow.		*/
-	int		dlvCap;
 	int		dlvLen;
 	uint64_t	dlvId;
 	uint64_t	dlvAckLen;    /* Cumulative length to acknowledge.*/
@@ -374,6 +369,11 @@ void tcpv4TxDrain(Tcpv4Conn *conn);
 Tcpv4Xfer *tcpv4TxFinished(Tcpv4Conn *conn, Tcpv4Xfer *x);
 
 /*	*	*	tcpv4rx.c: reception	*	*	*	*/
+
+/*	Allocate a negotiated session's two acquisition windows, each the
+ *	full acquisition window.  Returns 0, or -1 when working memory is
+ *	short; freeConn releases what was allocated either way.		*/
+int tcpv4RxAllocWindows(Tcpv4Conn *conn);
 
 /*	The delivery thread of an established session: hands reassembled
  *	transfers to BP and acknowledges them.				*/

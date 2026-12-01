@@ -319,8 +319,9 @@ The SDR heap has to be sized for it (`heapWords` in the `.ionconfig`).
 
 **The acquisition window is memory against extents.** `-M <mru>[:<window>]`
 sets how much of a transfer is held before it is handed to BP; the default is
-256 KiB, and a session allocates only as much of it as the bundles it
-actually carries need. Each window is one `bpContinueAcq` — one SDR
+256 KiB, and a session holds two such windows (one being filled while BP
+acquires the other) from the moment it is established, whatever size of
+bundle it carries. Each window is one `bpContinueAcq` — one SDR
 transaction, and one extent of the resulting ZCO — so a bundle that fits one
 window costs exactly what it did when transfers were reassembled whole, and a
 bundle spanning *n* windows costs *n* extents that the rest of ION then
@@ -340,13 +341,14 @@ bundles ran at about 11.5 Gbit/s with the default against about 8 Gbit/s with
 `-X 65536`. A larger buffer holds the lock longer per read, which matters
 where ZCOs are kept in slow storage.
 
-**Working memory bounds the session count.** A session takes up to its
-transmit buffer, two acquisition windows and a 64 KiB read-ahead buffer from
-ION's working memory, about 830 KiB at the defaults, allocated as it is
-established and as its transfers need. `tcpv4cla` warns at start-up when `-L`
+**Working memory bounds the session count.** A session takes its transmit
+buffer, two acquisition windows and a 64 KiB read-ahead buffer from ION's
+working memory, about 830 KiB at the defaults, all of it as it is
+established; nothing grows afterwards. `tcpv4cla` warns at start-up when `-L`
 such sessions could take more than the node's `wmSize`, since a shortage
-otherwise shows only later: a session that cannot have its acquisition window
-ends with "Resource exhaustion" and is redialled into the same shortage. On a
+otherwise shows only as sessions come up: one that cannot have its
+acquisition windows is turned down with "Resource exhaustion" and redialled
+into the same shortage. On a
 node with ION's default 5 MB, set `-L` to the sessions it really needs, or
 lower `-X` and the `-M` window.
 
@@ -494,7 +496,7 @@ on `PATH`.
   peer (`peer.py`) that speaks the protocol on a plaintext socket. The bp
   test tools can drive the happy path and no more: they cannot send a
   `MSG_REJECT`, refuse a transfer, stall part way through negotiation or
-  leave a connection unanswered. Ten phases, each asserting both what went
+  leave a connection unanswered. Eleven phases, each asserting both what went
   over the wire and what `tcpv4cla` wrote to `ion.log`: an inbound
   `MSG_REJECT` is reported and never reflected (§5.1.2) while one naming
   `XFER_SEGMENT` ends the session; a transfer refused as "Completed" counts
@@ -509,9 +511,11 @@ on `PATH`.
   Acceptable" without reaching BP — whose acquisition asserts on it and
   aborts the daemon — while the session goes on (§5.2.2); a transfer past the
   advertised Transfer MRU is refused — announced or not — and the session
-  carries the next one anyway (§4.6, §5.2.4); and a transfer cut short
+  carries the next one anyway (§4.6, §5.2.4); a transfer cut short
   mid-flight is abandoned rather than left holding what it had acquired,
-  which the session after it proves.
+  which the session after it proves; and a session whose acquisition
+  windows cannot be had is turned down with "Resource Exhaustion" as it is
+  negotiated, while the daemon carries on (§6.1).
 - `tests/tcpv4-bigbundle` — reception in bounded memory: a 4 MB bundle
   through a 64 KiB acquisition window (sixty-four windows, one acquisition)
   arrives byte for byte; a bundle past the peer's Transfer MRU never goes on

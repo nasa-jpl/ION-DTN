@@ -16,49 +16,23 @@
 								*/
 
 #include "tcpv4sessint.h"
-#include <string.h>
 
-/*	Grow the window to hold at least want octets, which is never more
- *	than the acquisition window: the transfer itself is not held, only
- *	the part of it that has yet to be handed over.  A session carrying
- *	small bundles therefore allocates only what those bundles need.	*/
+/*	Take a session's two acquisition windows - the one this thread
+ *	fills and the one the delivery thread hands to BP - each the whole
+ *	acquisition window, so that the memory a session receives in is
+ *	fixed from the start.  Called once the session is negotiated and
+ *	before it is established, so that a node short of working memory
+ *	turns the session down rather than failing it part way through a
+ *	transfer.  Returns 0, or -1 when either window cannot be had (the
+ *	session's teardown releases the other).				*/
 
-static int rxReserve(Tcpv4Conn *conn, int want)
+int tcpv4RxAllocWindows(Tcpv4Conn *conn)
 {
-	unsigned char *bigger;
-	int	       cap;
+	int size = conn->owner->cfg.acqWindow;
 
-	if (want <= conn->rxWinCap)
-	{
-		return 0;
-	}
-
-	cap = (conn->rxWinCap == 0 ? TCPV4_RXWIN_INITIAL : conn->rxWinCap);
-	while (cap < want)
-	{
-		cap <<= 1;
-	}
-
-	bigger = MTAKE(cap);
-	if (bigger == NULL)
-	{
-		putErrmsg("tcpv4cla: no memory for transfer reception.", NULL);
-		return -1;
-	}
-
-	if (conn->rxWinLen > 0)
-	{
-		memcpy(bigger, conn->rxWindow, conn->rxWinLen);
-	}
-
-	if (conn->rxWindow != NULL)
-	{
-		MRELEASE(conn->rxWindow);
-	}
-
-	conn->rxWindow = bigger;
-	conn->rxWinCap = cap;
-	return 0;
+	conn->rxWindow = MTAKE(size);
+	conn->dlvWindow = MTAKE(size);
+	return (conn->rxWindow == NULL || conn->dlvWindow == NULL) ? -1 : 0;
 }
 
 /*	Acknowledgments have to reach the peer in transfer order, and the
@@ -119,7 +93,6 @@ static int handOverWindow(Tcpv4Conn *conn, uint64_t transferId, uint8_t flags,
 		int last, int cancel)
 {
 	unsigned char *buf;
-	int	       cap;
 
 	pthread_mutex_lock(&conn->dlvMutex);
 	while (conn->dlvPending && !conn->dlvStopped && !conn->dlvFailed)
@@ -134,11 +107,8 @@ static int handOverWindow(Tcpv4Conn *conn, uint64_t transferId, uint8_t flags,
 	}
 
 	buf = conn->dlvWindow;
-	cap = conn->dlvCap;
 	conn->dlvWindow = conn->rxWindow;
-	conn->dlvCap = conn->rxWinCap;
 	conn->rxWindow = buf;
-	conn->rxWinCap = cap;
 	conn->dlvLen = cancel ? 0 : conn->rxWinLen;
 	conn->dlvId = transferId;
 	conn->dlvAckLen = conn->rxLen;
@@ -383,32 +353,19 @@ static int handleXferSegment(Tcpv4Conn *conn)
 			/*	RFC 9174 5.2.5.1: when the peer says how long
 			 *	the whole transfer is, an over-large one is
 			 *	refused here rather than part way through -
-			 *	before a single octet of it has been acquired
-			 *	- and the window can be sized once for a
-			 *	transfer smaller than it.		*/
+			 *	before a single octet of it has been
+			 *	acquired.				*/
 
 			uint64_t total = 0;
 
 			if (tcpv4MsgFindXferLength(seg.xferExt, seg.xferExtLen,
 					    &total)
-					== 1)
+					== 1
+					&& total > e->cfg.transferMru)
 			{
-				if (total > e->cfg.transferMru)
-				{
-					rxRefuse(conn);
-					oK(rxSendRefuse(conn,
-							TMSG_REFUSE_NO_RESOURCES,
-							seg.transferId));
-				}
-				else if (total < (uint64_t) e->cfg.acqWindow
-						&& rxReserve(conn, (int) total)
-							< 0)
-				{
-					oK(tcpv4SendSessTerm(conn,
-							TMSG_TERM_RESOURCE_EXHAUSTION,
-							0));
-					return -1;
-				}
+				rxRefuse(conn);
+				oK(rxSendRefuse(conn, TMSG_REFUSE_NO_RESOURCES,
+						seg.transferId));
 			}
 		}
 	}
@@ -471,20 +428,9 @@ static int handleXferSegment(Tcpv4Conn *conn)
 
 		while (taken < dataLen)
 		{
-			int room;
+			int room = e->cfg.acqWindow - conn->rxWinLen;
 			int piece;
 
-			if (rxReserve(conn, conn->rxWinLen + 1) < 0)
-			{
-				oK(tcpv4SendSessTerm(conn,
-						TMSG_TERM_RESOURCE_EXHAUSTION,
-						0));
-				return -1;
-			}
-
-			room = (conn->rxWinCap < e->cfg.acqWindow
-					? conn->rxWinCap : e->cfg.acqWindow)
-					- conn->rxWinLen;
 			if (room <= 0)
 			{
 				if (rxFlush(conn, seg.transferId, seg.flags, 0)
@@ -500,14 +446,6 @@ static int handleXferSegment(Tcpv4Conn *conn)
 			if (piece > room)
 			{
 				piece = room;
-			}
-
-			if (rxReserve(conn, conn->rxWinLen + piece) < 0)
-			{
-				oK(tcpv4SendSessTerm(conn,
-						TMSG_TERM_RESOURCE_EXHAUSTION,
-						0));
-				return -1;
 			}
 
 			if (tcpv4ConnRecv(conn, conn->rxWindow + conn->rxWinLen,
