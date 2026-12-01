@@ -422,7 +422,11 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 	if (session->pipeline == NULL)
 	{
 		putErrmsg("tcpcli can't create pipeline list.", NULL);
-		closesocket(newSocket);
+		if (newSocket >= 0)
+		{
+			closesocket(newSocket);
+		}
+
 		session->sock = -1;
 		return -1;
 	}
@@ -435,7 +439,11 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 		lyst_destroy(session->pipeline);
 		session->pipeline = NULL;
 		putErrmsg("tcpcli can't open pipeline.", NULL);
-		closesocket(newSocket);
+		if (newSocket >= 0)
+		{
+			closesocket(newSocket);
+		}
+
 		session->sock = -1;
 		return -1;
 	}
@@ -482,7 +490,11 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 		lyst_destroy(session->pipeline);
 		session->pipeline = NULL;
 		putErrmsg("tcpcli can't allocate new receiver parms.", NULL);
-		closesocket(newSocket);
+		if (newSocket >= 0)
+		{
+			closesocket(newSocket);
+		}
+
 		session->sock = -1;
 		return -1;
 	}
@@ -522,7 +534,11 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 		lyst_destroy(session->pipeline);
 		session->pipeline = NULL;
 		putSysErrmsg("tcpcli can't create new receiver thread", NULL);
-		closesocket(newSocket);
+		if (newSocket >= 0)
+		{
+			closesocket(newSocket);
+		}
+
 		session->sock = -1;
 		return -1;
 	}
