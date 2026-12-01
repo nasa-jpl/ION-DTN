@@ -3318,6 +3318,13 @@ int	itcp_connect_dualstack(char *socketSpec, unsigned short defaultPort,
 				iciTcpConnectionOK = 0;
 			}
 		}
+		else if (errno == EINTR)
+		{
+			/*	Interrupted by a signal: cancelled.	*/
+
+			writeMemoNote("[i] TCP socket connect cancelled",
+					addrStr);
+		}
 		else
 		{
 			if (iciTcpConnectionOK == 1)
