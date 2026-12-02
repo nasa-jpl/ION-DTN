@@ -596,6 +596,7 @@ bpinspect
 bpcrash_hard
 cbor_oob_test
 reversibility_correctness_test
+sdr_logmode_test
 robust_lock_recovery_test
 psm_robust_recovery_test
 ipc_lock_recovery_test
