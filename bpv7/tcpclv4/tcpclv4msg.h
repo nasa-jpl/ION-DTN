@@ -2,21 +2,21 @@
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
 /*
-	tcpclv4msg.h:	TCPCLv4 (RFC 9174) wire-message codec.
-
-	Pure encode/decode of the TCPCLv4 contact header and session
-	messages.  All fields are raw big-endian (no CBOR - CBOR applies to
-	the bundles carried, not to the CL messages); after the contact
-	header every message begins with a one-octet Message Type.  This
-	unit depends only on <stdint.h> / <stddef.h> so it can be exercised
-	in isolation.
-
-	Decoders return the number of octets consumed (> 0), 0 if more input
-	is needed to complete the message, or -1 on a malformed message.
-	Encoders return the number of octets written, or -1 if the buffer is
-	too small.  Decoded variable-length fields (Node ID, extension items)
-	point into the caller's input buffer; copy if retained.
-									*/
+ * tcpclv4msg.h: TCPCLv4 (RFC 9174) wire-message codec.
+ *
+ * Pure encode/decode of the TCPCLv4 contact header and session
+ * messages.  All fields are raw big-endian (no CBOR - CBOR applies to
+ * the bundles carried, not to the CL messages); after the contact
+ * header every message begins with a one-octet Message Type.  This
+ * unit depends only on <stdint.h> / <stddef.h> so it can be exercised
+ * in isolation.
+ *
+ * Decoders return the number of octets consumed (> 0), 0 if more input
+ * is needed to complete the message, or -1 on a malformed message.
+ * Encoders return the number of octets written, or -1 if the buffer is
+ * too small.  Decoded variable-length fields (Node ID, extension items)
+ * point into the caller's input buffer; copy if retained.
+ */
 
 #ifndef TCPCLV4MSG_H
 #define TCPCLV4MSG_H
@@ -28,65 +28,71 @@
 extern "C" {
 #endif
 
-/*	Contact header (RFC 9174 4.2): magic "dtn!", version, flags.	*/
-#define TMSG_MAGIC		  "dtn!"
-#define TMSG_MAGIC_LEN		  4
-#define TMSG_VERSION		  4
-#define TMSG_CONTACT_LEN	  (TMSG_MAGIC_LEN + 2)
+/* Contact header (RFC 9174 4.2): magic "dtn!", version, flags. */
+#define TMSG_MAGIC		      "dtn!"
+#define TMSG_MAGIC_LEN		      4
+#define TMSG_VERSION		      4
+#define TMSG_CONTACT_LEN	      (TMSG_MAGIC_LEN + 2)
 
-/*	Contact header flags (RFC 9174 Table 1).			*/
-#define TMSG_CONTACT_CAN_TLS	  0x01
+/* Contact header flags (RFC 9174 Table 1). */
+#define TMSG_CONTACT_CAN_TLS	      0x01
 
-/*	Message Type codes (RFC 9174 Table 2).  Note that these differ
- *	from the QUICCL draft's codes; do not assume they match.	*/
-#define TMSG_XFER_SEGMENT	  0x01
-#define TMSG_XFER_ACK		  0x02
-#define TMSG_XFER_REFUSE	  0x03
-#define TMSG_KEEPALIVE		  0x04
-#define TMSG_SESS_TERM		  0x05
-#define TMSG_MSG_REJECT		  0x06
-#define TMSG_SESS_INIT		  0x07
+/*
+ * Message Type codes (RFC 9174 Table 2).  Note that these differ
+ * from the QUICCL draft's codes; do not assume they match.
+ */
+#define TMSG_XFER_SEGMENT	      0x01
+#define TMSG_XFER_ACK		      0x02
+#define TMSG_XFER_REFUSE	      0x03
+#define TMSG_KEEPALIVE		      0x04
+#define TMSG_SESS_TERM		      0x05
+#define TMSG_MSG_REJECT		      0x06
+#define TMSG_SESS_INIT		      0x07
 
-/*	XFER_SEGMENT / XFER_ACK message flags (RFC 9174 Table 5).	*/
-#define TMSG_FLAG_END		  0x01
-#define TMSG_FLAG_START		  0x02
+/* XFER_SEGMENT / XFER_ACK message flags (RFC 9174 Table 5). */
+#define TMSG_FLAG_END		      0x01
+#define TMSG_FLAG_START		      0x02
 
-/*	XFER_REFUSE reason codes (RFC 9174 Table 6).			*/
-#define TMSG_REFUSE_UNKNOWN	  0x00
-#define TMSG_REFUSE_COMPLETED	  0x01
-#define TMSG_REFUSE_NO_RESOURCES  0x02
-#define TMSG_REFUSE_RETRANSMIT	  0x03
-#define TMSG_REFUSE_NOT_ACCEPTABLE 0x04
-#define TMSG_REFUSE_EXT_FAILURE	  0x05
-#define TMSG_REFUSE_SESS_TERM	  0x06
+/* XFER_REFUSE reason codes (RFC 9174 Table 6). */
+#define TMSG_REFUSE_UNKNOWN	      0x00
+#define TMSG_REFUSE_COMPLETED	      0x01
+#define TMSG_REFUSE_NO_RESOURCES      0x02
+#define TMSG_REFUSE_RETRANSMIT	      0x03
+#define TMSG_REFUSE_NOT_ACCEPTABLE    0x04
+#define TMSG_REFUSE_EXT_FAILURE	      0x05
+#define TMSG_REFUSE_SESS_TERM	      0x06
 
-/*	MSG_REJECT reason codes (RFC 9174 Table 4).			*/
-#define TMSG_REJECT_TYPE_UNKNOWN  0x01
-#define TMSG_REJECT_UNSUPPORTED	  0x02
-#define TMSG_REJECT_UNEXPECTED	  0x03
+/* MSG_REJECT reason codes (RFC 9174 Table 4). */
+#define TMSG_REJECT_TYPE_UNKNOWN      0x01
+#define TMSG_REJECT_UNSUPPORTED	      0x02
+#define TMSG_REJECT_UNEXPECTED	      0x03
 
-/*	SESS_TERM message flags and reason codes (RFC 9174 Tables 8, 9).	*/
-#define TMSG_TERM_FLAG_REPLY	  0x01
-#define TMSG_TERM_UNKNOWN	  0x00
-#define TMSG_TERM_IDLE_TIMEOUT	  0x01
-#define TMSG_TERM_VERSION_MISMATCH 0x02
-#define TMSG_TERM_BUSY		  0x03
-#define TMSG_TERM_CONTACT_FAILURE 0x04
+/* SESS_TERM message flags and reason codes (RFC 9174 Tables 8, 9). */
+#define TMSG_TERM_FLAG_REPLY	      0x01
+#define TMSG_TERM_UNKNOWN	      0x00
+#define TMSG_TERM_IDLE_TIMEOUT	      0x01
+#define TMSG_TERM_VERSION_MISMATCH    0x02
+#define TMSG_TERM_BUSY		      0x03
+#define TMSG_TERM_CONTACT_FAILURE     0x04
 #define TMSG_TERM_RESOURCE_EXHAUSTION 0x05
 
-/*	Extension item flags (RFC 9174 Table 3, shared by session and
- *	transfer extension items).					*/
-#define TMSG_EXT_CRITICAL	  0x01
+/*
+ * Extension item flags (RFC 9174 Table 3, shared by session and
+ * transfer extension items).
+ */
+#define TMSG_EXT_CRITICAL	      0x01
 
-/*	Transfer extension item types (RFC 9174 Table 7).  Transfer Length
- *	carries the total length of the transfer, which lets the receiver
- *	size its reassembly buffer once and refuse an over-large transfer
- *	at its first segment instead of part way through.		*/
-#define TMSG_XFEREXT_LENGTH	  0x0001
+/*
+ * Transfer extension item types (RFC 9174 Table 7).  Transfer Length
+ * carries the total length of the transfer, which lets the receiver
+ * size its reassembly buffer once and refuse an over-large transfer
+ * at its first segment instead of part way through.
+ */
+#define TMSG_XFEREXT_LENGTH	      0x0001
 
-/*	One encoded extension item: flags, type, length, value.		*/
-#define TMSG_EXT_HDR_LEN	  5
-#define TMSG_XFEREXT_LENGTH_LEN	  (TMSG_EXT_HDR_LEN + 8)
+/* One encoded extension item: flags, type, length, value. */
+#define TMSG_EXT_HDR_LEN	      5
+#define TMSG_XFEREXT_LENGTH_LEN	      (TMSG_EXT_HDR_LEN + 8)
 
 typedef struct
 {
@@ -96,12 +102,12 @@ typedef struct
 
 typedef struct
 {
-	uint16_t       keepalive;   /* seconds; 0 disables.		*/
-	uint64_t       segmentMru;  /* max XFER_SEGMENT payload.	*/
-	uint64_t       transferMru; /* max bundle size.			*/
-	const uint8_t *nodeId;	    /* URI, not NUL-terminated.		*/
+	uint16_t       keepalive;   /* seconds; 0 disables. */
+	uint64_t       segmentMru;  /* max XFER_SEGMENT payload. */
+	uint64_t       transferMru; /* max bundle size. */
+	const uint8_t *nodeId;	    /* URI, not NUL-terminated. */
 	uint16_t       nodeIdLen;
-	const uint8_t *sessExt;	    /* session extension items (opaque).	*/
+	const uint8_t *sessExt;	    /* session extension items (opaque). */
 	uint32_t       sessExtLen;
 } Tcpclv4SessInit;
 
@@ -109,9 +115,9 @@ typedef struct
 {
 	uint8_t	       flags;
 	uint64_t       transferId;
-	const uint8_t *xferExt;	   /* transfer ext items, START only.	*/
-	uint32_t       xferExtLen; /* START only.			*/
-	uint64_t       dataLength; /* data octets that follow header.	*/
+	const uint8_t *xferExt;	   /* transfer ext items, START only. */
+	uint32_t       xferExtLen; /* START only. */
+	uint64_t       dataLength; /* data octets that follow header. */
 } Tcpclv4XferSegment;
 
 typedef struct
@@ -136,10 +142,10 @@ typedef struct
 typedef struct
 {
 	uint8_t reason;
-	uint8_t rejectedType; /* copy of the rejected Message Header.	*/
+	uint8_t rejectedType; /* copy of the rejected Message Header. */
 } Tcpclv4MsgReject;
 
-/*	One extension item in its TLV container (RFC 9174 4.8 / 5.2.5).	*/
+/* One extension item in its TLV container (RFC 9174 4.8 / 5.2.5). */
 typedef struct
 {
 	uint8_t	       flags;
@@ -148,7 +154,7 @@ typedef struct
 	const uint8_t *value;
 } Tcpclv4ExtItem;
 
-/*	Return the message type (buf[0]), or -1 if len == 0.		*/
+/* Return the message type (buf[0]), or -1 if len == 0. */
 int tcpclv4MsgType(const uint8_t *buf, size_t len);
 
 int tcpclv4MsgEncodeContact(uint8_t *buf, size_t cap, const Tcpclv4Contact *m);
@@ -157,9 +163,11 @@ int tcpclv4MsgDecodeContact(const uint8_t *buf, size_t len, Tcpclv4Contact *m);
 int tcpclv4MsgEncodeSessInit(uint8_t *buf, size_t cap, const Tcpclv4SessInit *m);
 int tcpclv4MsgDecodeSessInit(const uint8_t *buf, size_t len, Tcpclv4SessInit *m);
 
-/*	Encodes/decodes the XFER_SEGMENT header only (through Data
- *	length).  The return value is the header length; dataLength data
- *	octets follow at that offset and are handled by the caller.	*/
+/*
+ * Encodes/decodes the XFER_SEGMENT header only (through Data
+ * length).  The return value is the header length; dataLength data
+ * octets follow at that offset and are handled by the caller.
+ */
 int tcpclv4MsgEncodeXferSegmentHdr(uint8_t *buf, size_t cap,
 		const Tcpclv4XferSegment *m);
 int tcpclv4MsgDecodeXferSegmentHdr(const uint8_t *buf, size_t len,
@@ -178,25 +186,33 @@ int tcpclv4MsgEncodeKeepalive(uint8_t *buf, size_t cap);
 int tcpclv4MsgEncodeSessTerm(uint8_t *buf, size_t cap, const Tcpclv4SessTerm *m);
 int tcpclv4MsgDecodeSessTerm(const uint8_t *buf, size_t len, Tcpclv4SessTerm *m);
 
-int tcpclv4MsgEncodeMsgReject(uint8_t *buf, size_t cap, const Tcpclv4MsgReject *m);
-int tcpclv4MsgDecodeMsgReject(const uint8_t *buf, size_t len, Tcpclv4MsgReject *m);
+int tcpclv4MsgEncodeMsgReject(uint8_t *buf, size_t cap,
+		const Tcpclv4MsgReject *m);
+int tcpclv4MsgDecodeMsgReject(const uint8_t *buf, size_t len,
+		Tcpclv4MsgReject *m);
 
-/*	Encode a Transfer Length transfer extension item (RFC 9174 5.2.5.1)
- *	into buf, for use as the xferExt of a START segment.  The item is
- *	not marked CRITICAL: a peer that does not implement it loses only
- *	the hint.  Returns the number of octets written, or -1.		*/
+/*
+ * Encode a Transfer Length transfer extension item (RFC 9174 5.2.5.1)
+ * into buf, for use as the xferExt of a START segment.  The item is
+ * not marked CRITICAL: a peer that does not implement it loses only
+ * the hint.  Returns the number of octets written, or -1.
+ */
 int tcpclv4MsgEncodeXferLengthExt(uint8_t *buf, size_t cap, uint64_t length);
 
-/*	Find the Transfer Length item in a START segment's extension list.
- *	Returns 1 and sets *length when present, 0 when absent, -1 when the
- *	list is malformed.						*/
+/*
+ * Find the Transfer Length item in a START segment's extension list.
+ * Returns 1 and sets *length when present, 0 when absent, -1 when the
+ * list is malformed.
+ */
 int tcpclv4MsgFindXferLength(const uint8_t *buf, size_t len, uint64_t *length);
 
-/*	Walk an extension item list.  *off is the offset of the next item
- *	within buf and is advanced past the item that is returned.
- *	Returns 1 when an item was decoded, 0 at the end of the list, or
- *	-1 when the list disagrees with its declared length (which RFC 9174
- *	4.8 / 5.2.5 make a reception failure).				*/
+/*
+ * Walk an extension item list.  *off is the offset of the next item
+ * within buf and is advanced past the item that is returned.
+ * Returns 1 when an item was decoded, 0 at the end of the list, or
+ * -1 when the list disagrees with its declared length (which RFC 9174
+ * 4.8 / 5.2.5 make a reception failure).
+ */
 int tcpclv4MsgNextExtItem(const uint8_t *buf, size_t len, size_t *off,
 		Tcpclv4ExtItem *item);
 

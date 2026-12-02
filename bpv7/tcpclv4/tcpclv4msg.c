@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
-/*
-	tcpclv4msg.c:	TCPCLv4 wire-message codec (see tcpclv4msg.h).
-									*/
+/* tcpclv4msg.c: TCPCLv4 wire-message codec (see tcpclv4msg.h). */
 
 #include "tcpclv4msg.h"
 #include <string.h>
 
-/*	*	*	Big-endian writer	*	*	*	*/
+/* Big-endian writer */
 
 typedef struct
 {
@@ -70,14 +68,14 @@ static void wBytes(Writer *w, const uint8_t *p, size_t n)
 	}
 }
 
-/*	*	*	Big-endian reader	*	*	*	*/
+/* Big-endian reader */
 
 typedef struct
 {
 	const uint8_t *buf;
 	size_t	       len;
 	size_t	       off;
-	int	       ok; /* 0 once an underflow occurs (need more).	*/
+	int	       ok; /* 0 once an underflow occurs (need more). */
 } Reader;
 
 static void rInit(Reader *r, const uint8_t *buf, size_t len)
@@ -120,8 +118,10 @@ static uint64_t rU64(Reader *r)
 	return (hi << 32) | rU32(r);
 }
 
-/*	Reference len octets at the current offset without copying.
- *	Returns NULL (and marks underflow) if fewer than len remain.	*/
+/*
+ * Reference len octets at the current offset without copying.
+ * Returns NULL (and marks underflow) if fewer than len remain.
+ */
 static const uint8_t *rBytes(Reader *r, size_t len)
 {
 	const uint8_t *p;
@@ -137,14 +137,14 @@ static const uint8_t *rBytes(Reader *r, size_t len)
 	return p;
 }
 
-/*	*	*	Common	*	*	*	*	*	*/
+/* Common */
 
 int tcpclv4MsgType(const uint8_t *buf, size_t len)
 {
 	return len == 0 ? -1 : buf[0];
 }
 
-/*	*	*	Contact header	*	*	*	*	*/
+/* Contact header */
 
 int tcpclv4MsgEncodeContact(uint8_t *buf, size_t cap, const Tcpclv4Contact *m)
 {
@@ -166,7 +166,7 @@ int tcpclv4MsgDecodeContact(const uint8_t *buf, size_t len, Tcpclv4Contact *m)
 	magic = rBytes(&r, TMSG_MAGIC_LEN);
 	if (magic != NULL && memcmp(magic, TMSG_MAGIC, TMSG_MAGIC_LEN) != 0)
 	{
-		return -1; /* Not TCPCL at all; close the connection.	*/
+		return -1; /* Not TCPCL at all; close the connection. */
 	}
 
 	memset(m, 0, sizeof(*m));
@@ -175,7 +175,7 @@ int tcpclv4MsgDecodeContact(const uint8_t *buf, size_t len, Tcpclv4Contact *m)
 	return r.ok ? (int) r.off : 0;
 }
 
-/*	*	*	SESS_INIT	*	*	*	*	*/
+/* SESS_INIT */
 
 int tcpclv4MsgEncodeSessInit(uint8_t *buf, size_t cap, const Tcpclv4SessInit *m)
 {
@@ -213,13 +213,13 @@ int tcpclv4MsgDecodeSessInit(const uint8_t *buf, size_t len, Tcpclv4SessInit *m)
 	m->sessExt = rBytes(&r, m->sessExtLen);
 	if (!r.ok)
 	{
-		return 0; /* Need more octets.				*/
+		return 0; /* Need more octets. */
 	}
 
 	return (int) r.off;
 }
 
-/*	*	*	XFER_SEGMENT (header only)	*	*	*/
+/* *       *       XFER_SEGMENT (header only)      *       * */
 
 int tcpclv4MsgEncodeXferSegmentHdr(uint8_t *buf, size_t cap,
 		const Tcpclv4XferSegment *m)
@@ -269,7 +269,7 @@ int tcpclv4MsgDecodeXferSegmentHdr(const uint8_t *buf, size_t len,
 	return (int) r.off;
 }
 
-/*	*	*	XFER_ACK	*	*	*	*	*/
+/* XFER_ACK */
 
 int tcpclv4MsgEncodeXferAck(uint8_t *buf, size_t cap, const Tcpclv4XferAck *m)
 {
@@ -300,9 +300,10 @@ int tcpclv4MsgDecodeXferAck(const uint8_t *buf, size_t len, Tcpclv4XferAck *m)
 	return r.ok ? (int) r.off : 0;
 }
 
-/*	*	*	XFER_REFUSE	*	*	*	*	*/
+/* XFER_REFUSE */
 
-int tcpclv4MsgEncodeXferRefuse(uint8_t *buf, size_t cap, const Tcpclv4XferRefuse *m)
+int tcpclv4MsgEncodeXferRefuse(uint8_t *buf, size_t cap,
+		const Tcpclv4XferRefuse *m)
 {
 	Writer w;
 
@@ -313,7 +314,8 @@ int tcpclv4MsgEncodeXferRefuse(uint8_t *buf, size_t cap, const Tcpclv4XferRefuse
 	return w.ok ? (int) w.len : -1;
 }
 
-int tcpclv4MsgDecodeXferRefuse(const uint8_t *buf, size_t len, Tcpclv4XferRefuse *m)
+int tcpclv4MsgDecodeXferRefuse(const uint8_t *buf, size_t len,
+		Tcpclv4XferRefuse *m)
 {
 	Reader r;
 
@@ -329,7 +331,7 @@ int tcpclv4MsgDecodeXferRefuse(const uint8_t *buf, size_t len, Tcpclv4XferRefuse
 	return r.ok ? (int) r.off : 0;
 }
 
-/*	*	*	KEEPALIVE	*	*	*	*	*/
+/* KEEPALIVE */
 
 int tcpclv4MsgEncodeKeepalive(uint8_t *buf, size_t cap)
 {
@@ -340,7 +342,7 @@ int tcpclv4MsgEncodeKeepalive(uint8_t *buf, size_t cap)
 	return w.ok ? (int) w.len : -1;
 }
 
-/*	*	*	SESS_TERM	*	*	*	*	*/
+/* SESS_TERM */
 
 int tcpclv4MsgEncodeSessTerm(uint8_t *buf, size_t cap, const Tcpclv4SessTerm *m)
 {
@@ -369,7 +371,7 @@ int tcpclv4MsgDecodeSessTerm(const uint8_t *buf, size_t len, Tcpclv4SessTerm *m)
 	return r.ok ? (int) r.off : 0;
 }
 
-/*	*	*	MSG_REJECT	*	*	*	*	*/
+/* MSG_REJECT */
 
 int tcpclv4MsgEncodeMsgReject(uint8_t *buf, size_t cap, const Tcpclv4MsgReject *m)
 {
@@ -398,14 +400,14 @@ int tcpclv4MsgDecodeMsgReject(const uint8_t *buf, size_t len, Tcpclv4MsgReject *
 	return r.ok ? (int) r.off : 0;
 }
 
-/*	*	*	Extension items	*	*	*	*	*/
+/* Extension items */
 
 int tcpclv4MsgEncodeXferLengthExt(uint8_t *buf, size_t cap, uint64_t length)
 {
 	Writer w;
 
 	wInit(&w, buf, cap);
-	wU8(&w, 0); /* Not CRITICAL: the item is only a hint.		*/
+	wU8(&w, 0); /* Not CRITICAL: the item is only a hint. */
 	wU16(&w, TMSG_XFEREXT_LENGTH);
 	wU16(&w, 8);
 	wU64(&w, length);
@@ -415,8 +417,8 @@ int tcpclv4MsgEncodeXferLengthExt(uint8_t *buf, size_t cap, uint64_t length)
 int tcpclv4MsgFindXferLength(const uint8_t *buf, size_t len, uint64_t *length)
 {
 	Tcpclv4ExtItem item;
-	size_t	     off = 0;
-	int	     rc;
+	size_t	       off = 0;
+	int	       rc;
 
 	while ((rc = tcpclv4MsgNextExtItem(buf, len, &off, &item)) == 1)
 	{
@@ -441,7 +443,7 @@ int tcpclv4MsgFindXferLength(const uint8_t *buf, size_t len, uint64_t *length)
 		return 1;
 	}
 
-	return rc; /* 0 at the end of the list, -1 when malformed.	*/
+	return rc; /* 0 at the end of the list, -1 when malformed. */
 }
 
 int tcpclv4MsgNextExtItem(const uint8_t *buf, size_t len, size_t *off,
@@ -451,7 +453,7 @@ int tcpclv4MsgNextExtItem(const uint8_t *buf, size_t len, size_t *off,
 
 	if (*off == len)
 	{
-		return 0; /* End of the list, exactly as declared.	*/
+		return 0; /* End of the list, exactly as declared. */
 	}
 
 	rInit(&r, buf, len);
@@ -463,8 +465,10 @@ int tcpclv4MsgNextExtItem(const uint8_t *buf, size_t len, size_t *off,
 	item->value = rBytes(&r, item->length);
 	if (!r.ok)
 	{
-		/*	The last item runs past the declared list length;
-		 *	RFC 9174 4.8 makes that a reception failure.	*/
+		/*
+		 * The last item runs past the declared list length;
+		 * RFC 9174 4.8 makes that a reception failure.
+		 */
 
 		return -1;
 	}

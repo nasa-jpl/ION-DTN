@@ -2,38 +2,42 @@
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
 /*
-	tcpclv4tx.c:	the send path of the TCPCLv4 session engine.
+ * tcpclv4tx.c: the send path of the TCPCLv4 session engine.
+ *
+ * Two threads meet here.  A caller's sender thread
+ * finds or opens a session to the destination node and
+ * leaves the bundle on that session's queue, which is
+ * all tcpclv4EngineSendTo does; it does not wait for the
+ * bundle to be written, let alone acknowledged.  The
+ * session's own transmit thread then writes the queued
+ * transfers one at a time, streaming each out of its
+ * bundle rather than holding it in memory.
+ *
+ * RFC 9174 5.2.2 forbids interleaving the segments of
+ * two transfers within a session, which is why only
+ * the transmit thread writes XFER_SEGMENTs.  It does
+ * not forbid beginning a transfer before the previous
+ * one has been acknowledged, and not waiting is what
+ * keeps a link with any real round-trip time busy: the
+ * window here is what stands between one bundle per
+ * round trip and a full pipe.
+ *
+ * A transfer sits on the queue from before its first
+ * octet is written until its outcome has been
+ * reported, so a session that fails reports every
+ * bundle it was carrying rather than losing it.
+ */
 
-			Two threads meet here.  A caller's sender thread
-			finds or opens a session to the destination node and
-			leaves the bundle on that session's queue, which is
-			all tcpclv4EngineSendTo does; it does not wait for the
-			bundle to be written, let alone acknowledged.  The
-			session's own transmit thread then writes the queued
-			transfers one at a time, streaming each out of its
-			bundle rather than holding it in memory.
+// clang-format off
+#include "platform.h" /* First: its feature-test macros. */
+// clang-format on
 
-			RFC 9174 5.2.2 forbids interleaving the segments of
-			two transfers within a session, which is why only
-			the transmit thread writes XFER_SEGMENTs.  It does
-			not forbid beginning a transfer before the previous
-			one has been acknowledged, and not waiting is what
-			keeps a link with any real round-trip time busy: the
-			window here is what stands between one bundle per
-			round trip and a full pipe.
-
-			A transfer sits on the queue from before its first
-			octet is written until its outcome has been
-			reported, so a session that fails reports every
-			bundle it was carrying rather than losing it.
-								*/
-
-#include "tcpclv4sessint.h"
 #include <errno.h>
 #include <string.h>
 #include <time.h>
+#include "tcpclv4sessint.h"
 
-/*	*	*	Transfer lists	*	*	*	*	*/
+/* Transfer lists */
 
 static void txAppend(Tcpclv4Xfer **head, Tcpclv4Xfer **tail, Tcpclv4Xfer *x)
 {
@@ -83,9 +87,11 @@ Tcpclv4Xfer *tcpclv4TxFinished(Tcpclv4Conn *conn, Tcpclv4Xfer *x)
 		return NULL;
 	}
 
-	/*	Only the oldest outstanding transfer is ever acknowledged,
-	 *	so the running acknowledgment length belongs to the head and
-	 *	restarts when the head is retired.			*/
+	/*
+	 * Only the oldest outstanding transfer is ever acknowledged,
+	 * so the running acknowledgment length belongs to the head and
+	 * restarts when the head is retired.
+	 */
 
 	if (conn->txWindow == x)
 	{
@@ -128,8 +134,10 @@ void tcpclv4TxDrain(Tcpclv4Conn *conn)
 		return;
 	}
 
-	/*	Both lists are spliced out under the lock and reported
-	 *	afterwards, because reporting reaches into BP.		*/
+	/*
+	 * Both lists are spliced out under the lock and reported
+	 * afterwards, because reporting reaches into BP.
+	 */
 
 	pthread_mutex_lock(&conn->txMutex);
 	conn->txStopped = 1;
@@ -159,20 +167,24 @@ void tcpclv4TxDrain(Tcpclv4Conn *conn)
 		x = dead;
 		dead = x->next;
 
-		/*	A transfer the peer had already completed counts as
-		 *	sent even though the session did not outlive it.	*/
+		/*
+		 * A transfer the peer had already completed counts as
+		 * sent even though the session did not outlive it.
+		 */
 
 		e->tx.done(e->tx.user, x->bundle, TCPCLV4_XFER_SUCCEEDED(x));
 		MRELEASE(x);
 	}
 }
 
-/*	*	*	Writing a transfer	*	*	*	*/
+/* Writing a transfer */
 
-/*	Cut one bufferful into Segment MTU sized XFER_SEGMENTs and hand as
- *	many of them to the kernel per write as one iovec holds.  off is
- *	where this bufferful starts within the transfer, whose whole length
- *	is total.  Returns 0, or -1 when the session failed.		*/
+/*
+ * Cut one bufferful into Segment MTU sized XFER_SEGMENTs and hand as
+ * many of them to the kernel per write as one iovec holds.  off is
+ * where this bufferful starts within the transfer, whose whole length
+ * is total.  Returns 0, or -1 when the session failed.
+ */
 
 static int sendSegments(Tcpclv4Conn *conn, Tcpclv4Xfer *x, const char *data,
 		int len, vast off, vast total)
@@ -186,9 +198,9 @@ static int sendSegments(Tcpclv4Conn *conn, Tcpclv4Xfer *x, const char *data,
 	while (consumed < len)
 	{
 		Tcpclv4XferSegment seg;
-		uint8_t		 ext[TMSG_XFEREXT_LENGTH_LEN];
-		int		 chunk = len - consumed;
-		int		 hdrLen;
+		uint8_t		   ext[TMSG_XFEREXT_LENGTH_LEN];
+		int		   chunk = len - consumed;
+		int		   hdrLen;
 
 		if ((uint64_t) chunk > conn->segmentMtu)
 		{
@@ -202,11 +214,13 @@ static int sendSegments(Tcpclv4Conn *conn, Tcpclv4Xfer *x, const char *data,
 		{
 			seg.flags |= TMSG_FLAG_START;
 
-			/*	RFC 9174 5.2.5.1: telling the peer how long
-			 *	the whole transfer is lets it size its
-			 *	reassembly once and refuse an over-large
-			 *	transfer at this first segment rather than
-			 *	part way through.			*/
+			/*
+			 * RFC 9174 5.2.5.1: telling the peer how long
+			 * the whole transfer is lets it size its
+			 * reassembly once and refuse an over-large
+			 * transfer at this first segment rather than
+			 * part way through.
+			 */
 
 			hdrLen = tcpclv4MsgEncodeXferLengthExt(ext, sizeof(ext),
 					(uint64_t) total);
@@ -244,9 +258,11 @@ static int sendSegments(Tcpclv4Conn *conn, Tcpclv4Xfer *x, const char *data,
 		{
 			int result;
 
-			/*	RFC 9174 5.2.4: a message cannot be
-			 *	preempted part way through, so the whole
-			 *	run goes out under one hold of the mutex.	*/
+			/*
+			 * RFC 9174 5.2.4: a message cannot be
+			 * preempted part way through, so the whole
+			 * run goes out under one hold of the mutex.
+			 */
 
 			pthread_mutex_lock(&conn->sendMutex);
 			result = tcpclv4ConnSendIov(conn, iov, used);
@@ -265,16 +281,18 @@ static int sendSegments(Tcpclv4Conn *conn, Tcpclv4Xfer *x, const char *data,
 	return 0;
 }
 
-/*	Write one transfer, reading its bundle a bufferful at a time.
- *	Returns 0 when the transfer was written or abandoned because the
- *	peer refused it, -1 when the session failed.			*/
+/*
+ * Write one transfer, reading its bundle a bufferful at a time.
+ * Returns 0 when the transfer was written or abandoned because the
+ * peer refused it, -1 when the session failed.
+ */
 
 static int sendTransfer(Tcpclv4Conn *conn, Tcpclv4Xfer *x, char *buffer)
 {
 	Tcpclv4Engine *e = conn->owner;
-	void	    *cursor = NULL;
-	vast	     off = 0;
-	int	     result = 0;
+	void	      *cursor = NULL;
+	vast	       off = 0;
+	int	       result = 0;
 
 	if (e->tx.open(e->tx.user, x->bundle, &cursor) < 0)
 	{
@@ -311,8 +329,10 @@ static int sendTransfer(Tcpclv4Conn *conn, Tcpclv4Xfer *x, char *buffer)
 
 		off += got;
 
-		/*	RFC 9174 5.2.4: once the peer has refused a
-		 *	transfer there is no point sending the rest of it.	*/
+		/*
+		 * RFC 9174 5.2.4: once the peer has refused a
+		 * transfer there is no point sending the rest of it.
+		 */
 
 		pthread_mutex_lock(&conn->txMutex);
 		refused = x->refused;
@@ -331,7 +351,7 @@ void *tcpclv4XmitThread(void *parm)
 {
 	Tcpclv4Conn   *conn = parm;
 	Tcpclv4Engine *e = conn->owner;
-	char	    *buffer;
+	char	      *buffer;
 
 	buffer = MTAKE(e->cfg.txBufSize);
 	if (buffer == NULL)
@@ -346,7 +366,7 @@ void *tcpclv4XmitThread(void *parm)
 	{
 		Tcpclv4Xfer *x;
 		Tcpclv4Xfer *done;
-		int	   failed;
+		int	     failed;
 
 		pthread_mutex_lock(&conn->txMutex);
 		while (conn->txQueue == NULL && !conn->txStopped)
@@ -355,7 +375,7 @@ void *tcpclv4XmitThread(void *parm)
 		}
 
 		x = conn->txQueue;
-		if (x == NULL) /*	Stopped, and nothing left.	*/
+		if (x == NULL) /* Stopped, and nothing left. */
 		{
 			pthread_mutex_unlock(&conn->txMutex);
 			break;
@@ -363,15 +383,19 @@ void *tcpclv4XmitThread(void *parm)
 
 		if (conn->txStopped)
 		{
-			/*	The session is going away; leave the queue
-			 *	for the drain to report.		*/
+			/*
+			 * The session is going away; leave the queue
+			 * for the drain to report.
+			 */
 
 			pthread_mutex_unlock(&conn->txMutex);
 			break;
 		}
 
-		/*	Move it to the window before writing a single
-		 *	octet of it, so that it is never on neither list.	*/
+		/*
+		 * Move it to the window before writing a single
+		 * octet of it, so that it is never on neither list.
+		 */
 
 		oK(txUnlink(&conn->txQueue, &conn->txQueueTail, x));
 		x->transferId = conn->nextTxId++;
@@ -381,9 +405,11 @@ void *tcpclv4XmitThread(void *parm)
 
 		failed = (sendTransfer(conn, x, buffer) < 0);
 
-		/*	Let go of the transfer.  From here the receiver
-		 *	thread may retire it, so it must not be touched
-		 *	again outside the lock.				*/
+		/*
+		 * Let go of the transfer.  From here the receiver
+		 * thread may retire it, so it must not be touched
+		 * again outside the lock.
+		 */
 
 		pthread_mutex_lock(&conn->txMutex);
 		x->inFlight = 0;
@@ -414,21 +440,23 @@ void *tcpclv4XmitThread(void *parm)
 	return NULL;
 }
 
-/*	*	*	Handing a bundle to a session	*	*	*/
+/* Handing a bundle to a session */
 
-/*	Find an established session that may carry bundles to the node
- *	named by nodeId.  *exists reports whether any session to that node
- *	is alive, so the caller can wait for one that is still negotiating
- *	instead of opening a second connection.  Called with e->mutex held.
+/*
+ * Find an established session that may carry bundles to the node
+ * named by nodeId.  *exists reports whether any session to that node
+ * is alive, so the caller can wait for one that is still negotiating
+ * instead of opening a second connection.  Called with e->mutex held.
  *
- *	Two nodes that dial each other at the same time end up with two
- *	established sessions between them, which RFC 9174 neither forbids
- *	nor tells either end how to resolve.  Rather than tear one down -
- *	a decision the peer has no way to agree to - the choice here is
- *	made deterministic: the oldest session wins, and an authenticated
- *	node ID beats an unauthenticated one.  Traffic then concentrates
- *	on one session and the other falls idle, where the idle timer of
- *	RFC 9174 6.2 (-t) can retire it.				*/
+ * Two nodes that dial each other at the same time end up with two
+ * established sessions between them, which RFC 9174 neither forbids
+ * nor tells either end how to resolve.  Rather than tear one down -
+ * a decision the peer has no way to agree to - the choice here is
+ * made deterministic: the oldest session wins, and an authenticated
+ * node ID beats an unauthenticated one.  Traffic then concentrates
+ * on one session and the other falls idle, where the idle timer of
+ * RFC 9174 6.2 (-t) can retire it.
+ */
 
 static Tcpclv4Conn *findConn(Tcpclv4Engine *e, const char *nodeId, int *exists)
 {
@@ -450,14 +478,16 @@ static Tcpclv4Conn *findConn(Tcpclv4Engine *e, const char *nodeId, int *exists)
 
 		if (conn->state == TCS_ENDING)
 		{
-			continue; /* RFC 9174 6.1: no new transfers.	*/
+			continue; /* RFC 9174 6.1: no new transfers. */
 		}
 
 		if (conn->state != TCS_ESTABLISHED)
 		{
-			/*	Still negotiating: it knows only the node it
-			 *	was dialled for, which is enough to keep the
-			 *	caller from opening a second connection.	*/
+			/*
+			 * Still negotiating: it knows only the node it
+			 * was dialled for, which is enough to keep the
+			 * caller from opening a second connection.
+			 */
 
 			if (tcpclv4NodeIdMatches(conn->dialNodeId, nodeId))
 			{
@@ -467,9 +497,11 @@ static Tcpclv4Conn *findConn(Tcpclv4Engine *e, const char *nodeId, int *exists)
 			continue;
 		}
 
-		/*	routeNodeId is left empty for any session whose peer
-		 *	identity is not established well enough to route on,
-		 *	and matches nothing (see applySessInit).	*/
+		/*
+		 * routeNodeId is left empty for any session whose peer
+		 * identity is not established well enough to route on,
+		 * and matches nothing (see applySessInit).
+		 */
 
 		if (!tcpclv4NodeIdMatches(conn->routeNodeId, nodeId))
 		{
@@ -478,12 +510,14 @@ static Tcpclv4Conn *findConn(Tcpclv4Engine *e, const char *nodeId, int *exists)
 
 		*exists = 1;
 
-		/*	The list runs newest first, so an equally good later
-		 *	match is the older session.			*/
+		/*
+		 * The list runs newest first, so an equally good later
+		 * match is the older session.
+		 */
 
-		if (best == NULL
-				|| conn->nodeIdAuthenticated
-						>= best->nodeIdAuthenticated)
+		if (best == NULL ||
+				conn->nodeIdAuthenticated >=
+						best->nodeIdAuthenticated)
 		{
 			best = conn;
 		}
@@ -491,9 +525,11 @@ static Tcpclv4Conn *findConn(Tcpclv4Engine *e, const char *nodeId, int *exists)
 
 	if (best != NULL)
 	{
-		/*	Hold the session for as long as this sender is
-		 *	using it, so that the clock thread cannot reap it
-		 *	out from under the queue insertion below.	*/
+		/*
+		 * Hold the session for as long as this sender is
+		 * using it, so that the clock thread cannot reap it
+		 * out from under the queue insertion below.
+		 */
 
 		best->txSenders++;
 	}
@@ -509,14 +545,16 @@ static void releaseConn(Tcpclv4Engine *e, Tcpclv4Conn *conn)
 	pthread_mutex_unlock(&e->mutex);
 }
 
-/*	Queue one transfer on a session, waiting for room in its window.
- *	Returns 0 when the session has taken the bundle, -1 otherwise.	*/
+/*
+ * Queue one transfer on a session, waiting for room in its window.
+ * Returns 0 when the session has taken the bundle, -1 otherwise.
+ */
 
 static int queueXfer(Tcpclv4Conn *conn, SdrObject bundle, vast length)
 {
 	int		window = conn->owner->cfg.txWindow;
 	vast		windowBytes = conn->owner->cfg.txWindowBytes;
-	Tcpclv4Xfer      *x;
+	Tcpclv4Xfer    *x;
 	struct timespec deadline;
 	int		result = 0;
 
@@ -543,18 +581,19 @@ static int queueXfer(Tcpclv4Conn *conn, SdrObject bundle, vast length)
 	deadline.tv_sec += TCPCLV4_XFER_TIMEOUT;
 	pthread_mutex_lock(&conn->txMutex);
 
-	/*	Wait for room, unless the window is empty - a bundle larger
-	 *	than the whole byte budget still has to go somewhere.	*/
+	/*
+	 * Wait for room, unless the window is empty - a bundle larger
+	 * than the whole byte budget still has to go somewhere.
+	 */
 
-	while (!conn->txStopped && conn->txCount > 0
-			&& ((window > 0 && conn->txCount >= window)
-				|| (windowBytes > 0
-					&& conn->txBytes + length
-							> windowBytes)))
+	while (!conn->txStopped && conn->txCount > 0 &&
+			((window > 0 && conn->txCount >= window) ||
+					(windowBytes > 0 &&
+							conn->txBytes + length >
+									windowBytes)))
 	{
 		if (pthread_cond_timedwait(&conn->txCond, &conn->txMutex,
-				    &deadline)
-				== ETIMEDOUT)
+				    &deadline) == ETIMEDOUT)
 		{
 			writeMemoNote("[?] tcpclv4 timed out waiting for"
 				      " transmission window room on",
@@ -591,7 +630,7 @@ static int queueXfer(Tcpclv4Conn *conn, SdrObject bundle, vast length)
 int tcpclv4EngineSendTo(Tcpclv4Engine *e, const char *nodeId,
 		const char *ductName, SdrObject bundle, vast length)
 {
-	Tcpclv4Conn      *conn;
+	Tcpclv4Conn    *conn;
 	struct timespec deadline;
 	int		exists;
 	int		dialed = 0;
@@ -616,14 +655,15 @@ int tcpclv4EngineSendTo(Tcpclv4Engine *e, const char *nodeId,
 
 		if (exists)
 		{
-			/*	A session to this node is coming up; wait
-			 *	for it rather than opening a second one.
-			 *	Establishment and session failure both
-			 *	broadcast on e->cond.			*/
+			/*
+			 * A session to this node is coming up; wait
+			 * for it rather than opening a second one.
+			 * Establishment and session failure both
+			 * broadcast on e->cond.
+			 */
 
 			if (pthread_cond_timedwait(&e->cond, &e->mutex,
-					    &deadline)
-					== ETIMEDOUT)
+					    &deadline) == ETIMEDOUT)
 			{
 				pthread_mutex_unlock(&e->mutex);
 				writeMemoNote("[?] tcpclv4 timed out waiting"
@@ -635,16 +675,18 @@ int tcpclv4EngineSendTo(Tcpclv4Engine *e, const char *nodeId,
 			continue;
 		}
 
-		if (dialed) /*	Dialled once already, and it is gone.	*/
+		if (dialed) /* Dialled once already, and it is gone. */
 		{
 			pthread_mutex_unlock(&e->mutex);
 			return -1;
 		}
 
-		/*	No session at all: dial one.  tcpclv4OpenSession takes
-		 *	e->mutex itself, and the session it starts appears in
-		 *	the list before it returns, so the next pass round
-		 *	sees it and waits for it to establish.		*/
+		/*
+		 * No session at all: dial one.  tcpclv4OpenSession takes
+		 * e->mutex itself, and the session it starts appears in
+		 * the list before it returns, so the next pass round
+		 * sees it and waits for it to establish.
+		 */
 
 		pthread_mutex_unlock(&e->mutex);
 		if (tcpclv4OpenSession(e, nodeId, ductName) < 0)

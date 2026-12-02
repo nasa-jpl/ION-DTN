@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
 /*
-	tcpclv4-unit-nodeid:	unit tests for node ID comparison.
-				Built by `make buildcheck` (--enable-tcpclv4).
-
-	A TCPCLv4 session is keyed on the peer's node ID (RFC 9174 4.6), so
-	getting this comparison wrong either sends a node's traffic to
-	somebody else or refuses to send it at all.
-									*/
+ * tcpclv4-unit-nodeid:    unit tests for node ID comparison.
+ *                         Built by `make buildcheck` (--enable-tcpclv4).
+ *
+ * A TCPCLv4 session is keyed on the peer's node ID (RFC 9174 4.6), so
+ * getting this comparison wrong either sends a node's traffic to
+ * somebody else or refuses to send it at all.
+ */
 
 #include <assert.h>
 #include <string.h>
@@ -19,9 +19,11 @@ static void test_ipn_parsing(void)
 	uint64_t allocator;
 	uint64_t node;
 
-	/*	RFC 9758: "ipn:5" and "ipn:5.0" are the same node, and the
-	 *	three-element form names the allocator explicitly.  The
-	 *	service number is no part of a node's identity.		*/
+	/*
+	 * RFC 9758: "ipn:5" and "ipn:5.0" are the same node, and the
+	 * three-element form names the allocator explicitly.  The
+	 * service number is no part of a node's identity.
+	 */
 
 	assert(tcpclv4NodeIdIpn("ipn:5", &allocator, &node) == 1);
 	assert(allocator == 0 && node == 5);
@@ -35,13 +37,15 @@ static void test_ipn_parsing(void)
 	assert(tcpclv4NodeIdIpn("ipn:7.5.0", &allocator, &node) == 1);
 	assert(allocator == 7 && node == 5);
 
-	/*	The scheme name of a URI is case insensitive.		*/
+	/* The scheme name of a URI is case insensitive. */
 
 	assert(tcpclv4NodeIdIpn("IPN:5.0", &allocator, &node) == 1);
 	assert(allocator == 0 && node == 5);
 
-	/*	Anything that is not an ipn node ID is simply not one; it
-	 *	is not an error, and it is not a match either.		*/
+	/*
+	 * Anything that is not an ipn node ID is simply not one; it
+	 * is not an error, and it is not a match either.
+	 */
 
 	assert(tcpclv4NodeIdIpn("dtn://node/", &allocator, &node) == 0);
 	assert(tcpclv4NodeIdIpn("ipn:", &allocator, &node) == 0);
@@ -52,19 +56,22 @@ static void test_ipn_parsing(void)
 	assert(tcpclv4NodeIdIpn(NULL, &allocator, &node) == 0);
 	assert(tcpclv4NodeIdIpn("", &allocator, &node) == 0);
 
-	/*	A component too large to hold is not a component we can
-	 *	compare, so it is malformed rather than truncated.	*/
+	/*
+	 * A component too large to hold is not a component we can
+	 * compare, so it is malformed rather than truncated.
+	 */
 
 	assert(tcpclv4NodeIdIpn("ipn:99999999999999999999999.0", &allocator,
-				&node)
-			== 0);
+			       &node) == 0);
 }
 
 static void test_ipn_matching(void)
 {
-	/*	The same node, spelled every way ION and its peers spell
-	 *	it, has to compare equal: an egress plan says "ipn:5.0"
-	 *	while the peer's SESS_INIT may say "ipn:5".		*/
+	/*
+	 * The same node, spelled every way ION and its peers spell
+	 * it, has to compare equal: an egress plan says "ipn:5.0"
+	 * while the peer's SESS_INIT may say "ipn:5".
+	 */
 
 	assert(tcpclv4NodeIdMatches("ipn:5", "ipn:5.0"));
 	assert(tcpclv4NodeIdMatches("ipn:5.0", "ipn:0.5.0"));
@@ -77,15 +84,19 @@ static void test_ipn_matching(void)
 
 static void test_other_schemes(void)
 {
-	/*	No scheme-specific rule to apply outside ipn, so two node
-	 *	IDs are the same node only if they are spelled the same.	*/
+	/*
+	 * No scheme-specific rule to apply outside ipn, so two node
+	 * IDs are the same node only if they are spelled the same.
+	 */
 
 	assert(tcpclv4NodeIdMatches("dtn://node/", "dtn://node/"));
 	assert(!tcpclv4NodeIdMatches("dtn://node/", "dtn://other/"));
 
-	/*	An ipn node ID and a dtn one are never the same node, and
-	 *	the malformed spelling of an ipn EID is not silently taken
-	 *	for a literal string that happens to match.		*/
+	/*
+	 * An ipn node ID and a dtn one are never the same node, and
+	 * the malformed spelling of an ipn EID is not silently taken
+	 * for a literal string that happens to match.
+	 */
 
 	assert(!tcpclv4NodeIdMatches("ipn:5.0", "dtn://node/"));
 	assert(tcpclv4NodeIdMatches("ipn:bogus", "ipn:bogus"));
@@ -94,10 +105,12 @@ static void test_other_schemes(void)
 
 static void test_unset(void)
 {
-	/*	An unset node ID names no node, so it matches nothing -
-	 *	itself included.  That is what keeps a session whose peer
-	 *	could not be identified (RFC 9174 7.9) from being selected
-	 *	to carry anybody's traffic.				*/
+	/*
+	 * An unset node ID names no node, so it matches nothing -
+	 * itself included.  That is what keeps a session whose peer
+	 * could not be identified (RFC 9174 7.9) from being selected
+	 * to carry anybody's traffic.
+	 */
 
 	assert(!tcpclv4NodeIdIsSet(NULL));
 	assert(!tcpclv4NodeIdIsSet(""));
@@ -110,8 +123,10 @@ static void test_unset(void)
 	assert(!tcpclv4NodeIdMatches("ipn:5.0", NULL));
 }
 
-/*	The node ID a peer sends in SESS_INIT, as the octets came off the
- *	wire - not NUL-terminated, so the length is what counts.	*/
+/*
+ * The node ID a peer sends in SESS_INIT, as the octets came off the
+ * wire - not NUL-terminated, so the length is what counts.
+ */
 
 static int wellFormed(const char *s, size_t len)
 {
@@ -126,7 +141,7 @@ static void test_well_formed(void)
 	assert(wellFormed("dtn:none", 8));
 	assert(wellFormed("x-y.z+1:%41", 11));
 
-	/*	No scheme, an empty one, or one that starts with a digit.	*/
+	/* No scheme, an empty one, or one that starts with a digit. */
 
 	assert(!wellFormed("5.0", 3));
 	assert(!wellFormed(":5.0", 4));
@@ -135,9 +150,11 @@ static void test_well_formed(void)
 	assert(!wellFormed("", 0));
 	assert(!wellFormed(NULL, 0));
 
-	/*	A NUL would shorten the node ID to "ipn:5.0" once it is a
-	 *	C string; a newline or other control character would reach
-	 *	the log as it stands; a space or non-ASCII is not a URI.	*/
+	/*
+	 * A NUL would shorten the node ID to "ipn:5.0" once it is a
+	 * C string; a newline or other control character would reach
+	 * the log as it stands; a space or non-ASCII is not a URI.
+	 */
 
 	assert(!wellFormed("ipn:5.0\0junk", 12));
 	assert(!wellFormed("ipn:5.0\nforged", 14));

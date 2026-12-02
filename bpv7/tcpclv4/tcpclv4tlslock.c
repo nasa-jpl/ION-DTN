@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
 /*
-	tcpclv4tlslock.c:	a lock that serves its waiters in turn; see
-			tcpclv4tlslock.h.
-								*/
+ * tcpclv4tlslock.c: a lock that serves its waiters in turn; see
+ * tcpclv4tlslock.h.
+ */
 
 #include "tcpclv4tlslock.h"
 

@@ -2,16 +2,18 @@
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
 /*
-	tcpclv4x509.c:	certificate decoding shared by the TLS backends.
-			See tcpclv4x509.h.
-								*/
+ * tcpclv4x509.c: certificate decoding shared by the TLS backends.
+ * See tcpclv4x509.h.
+ */
 
 #include "tcpclv4x509.h"
 #include <string.h>
 
-/*	Read one DER tag-length-value of the expected tag at *off.  On
- *	success *off is left at the first content octet and *vlen holds the
- *	content length.  Returns 0 on success, -1 otherwise.		*/
+/*
+ * Read one DER tag-length-value of the expected tag at *off.  On
+ * success *off is left at the first content octet and *vlen holds the
+ * content length.  Returns 0 on success, -1 otherwise.
+ */
 
 static int derTlv(const unsigned char *der, size_t len, size_t *off,
 		unsigned char tag, size_t *vlen)
@@ -71,14 +73,14 @@ int tcpclv4X509BundleEid(const unsigned char *der, size_t len, char *into,
 
 	if (derTlv(der, len, &off, 0xA0, &vlen) == 0)
 	{
-		end = off + vlen; /* Descend into the [0] wrapper.	*/
+		end = off + vlen; /* Descend into the [0] wrapper. */
 	}
 	else
 	{
 		off = 0;
 	}
 
-	if (derTlv(der, end, &off, 0x16, &vlen) < 0) /* IA5String.	*/
+	if (derTlv(der, end, &off, 0x16, &vlen) < 0) /* IA5String. */
 	{
 		return -1;
 	}
@@ -91,8 +93,10 @@ int tcpclv4X509BundleEid(const unsigned char *der, size_t len, char *into,
 	memcpy(into, der + off, vlen);
 	into[vlen] = '\0';
 
-	/*	A node ID is text; an embedded NUL would make the URI we
-	 *	compare shorter than the one the certificate carries.	*/
+	/*
+	 * A node ID is text; an embedded NUL would make the URI we
+	 * compare shorter than the one the certificate carries.
+	 */
 
 	if (strlen(into) != vlen)
 	{
@@ -119,8 +123,8 @@ int tcpclv4X509IsNodeId(const char *uri)
 
 	if (strncmp(uri, "dtn:", 4) == 0)
 	{
-		return strcmp(uri, "dtn:none") == 0
-				|| (len > 6 && uri[len - 1] == '/');
+		return strcmp(uri, "dtn:none") == 0 ||
+				(len > 6 && uri[len - 1] == '/');
 	}
 
 	return 1;
@@ -137,12 +141,14 @@ int tcpclv4X509HasExtension(const unsigned char *der, size_t len,
 		return 0;
 	}
 
-	/*	Extensions ::= SEQUENCE OF Extension, and a backend hands
-	 *	back whichever of the two its library kept: the SEQUENCE
-	 *	with its header, or the entries alone.  The two are told
-	 *	apart by what comes first inside - an Extension begins with
-	 *	its OID, the SEQUENCE with another SEQUENCE - so a caller
-	 *	need not know which it has.				*/
+	/*
+	 * Extensions ::= SEQUENCE OF Extension, and a backend hands
+	 * back whichever of the two its library kept: the SEQUENCE
+	 * with its header, or the entries alone.  The two are told
+	 * apart by what comes first inside - an Extension begins with
+	 * its OID, the SEQUENCE with another SEQUENCE - so a caller
+	 * need not know which it has.
+	 */
 
 	if (derTlv(der, len, &off, 0x30, &vlen) == 0 && off + vlen == len)
 	{
@@ -158,10 +164,12 @@ int tcpclv4X509HasExtension(const unsigned char *der, size_t len,
 
 	off = 0;
 
-	/*	Extension ::= SEQUENCE { extnID OBJECT IDENTIFIER,
-	 *	critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }
-	 *	(RFC 5280 4.1).  Only the OID is of interest here, so each
-	 *	entry is entered far enough to read it and then skipped.	*/
+	/*
+	 * Extension ::= SEQUENCE { extnID OBJECT IDENTIFIER,
+	 * critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }
+	 * (RFC 5280 4.1).  Only the OID is of interest here, so each
+	 * entry is entered far enough to read it and then skipped.
+	 */
 
 	while (off < len)
 	{
@@ -171,7 +179,7 @@ int tcpclv4X509HasExtension(const unsigned char *der, size_t len,
 
 		if (derTlv(der, len, &off, 0x30, &seqLen) < 0)
 		{
-			return 0; /* Not a list this code can walk.	*/
+			return 0; /* Not a list this code can walk. */
 		}
 
 		seqEnd = off + seqLen;

@@ -2,24 +2,27 @@
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
 /*
-	tcpclv4io.c:	message-level I/O for the TCPCLv4 session engine.
+ * tcpclv4io.c: message-level I/O for the TCPCLv4 session engine.
+ *
+ * Everything that puts octets on a session, or takes
+ * them off, without interpreting them: the framing
+ * reads and writes (plain socket or TLS record), the
+ * socket options a TCPCL connection wants, and the
+ * encoders for the short session messages whose whole
+ * content is known at the call site.
+ *
+ * RFC 9174 5.2.4 makes a TCPCL message indivisible, so
+ * every writer here takes the session's sendMutex for
+ * the duration of one message.  Reads are the other
+ * way round - a message is taken apart a field at a
+ * time - so an established session reads through a
+ * buffer that one stream read fills.
+ */
 
-			Everything that puts octets on a session, or takes
-			them off, without interpreting them: the framing
-			reads and writes (plain socket or TLS record), the
-			socket options a TCPCL connection wants, and the
-			encoders for the short session messages whose whole
-			content is known at the call site.
+// clang-format off
+#include "platform.h" /* First: its feature-test macros. */
+// clang-format on
 
-			RFC 9174 5.2.4 makes a TCPCL message indivisible, so
-			every writer here takes the session's sendMutex for
-			the duration of one message.  Reads are the other
-			way round - a message is taken apart a field at a
-			time - so an established session reads through a
-			buffer that one stream read fills.
-								*/
-
-#include "tcpclv4sessint.h"
 #include <errno.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -28,9 +31,12 @@
 #include <sys/types.h>
 #include <sys/uio.h>
 #include "ion_network.h"
+#include "tcpclv4sessint.h"
 
-/*	Read exactly len octets off the stream itself, bypassing the
- *	buffer.  Returns len, 0 at end of stream, or -1 on failure.	*/
+/*
+ * Read exactly len octets off the stream itself, bypassing the
+ * buffer.  Returns len, 0 at end of stream, or -1 on failure.
+ */
 
 static int connRecvExactly(Tcpclv4Conn *conn, void *into, int len)
 {
@@ -41,7 +47,8 @@ static int connRecvExactly(Tcpclv4Conn *conn, void *into, int len)
 	{
 		while (got < len)
 		{
-			int n = tcpclv4TlsRecv(conn->tls, cursor + got, len - got);
+			int n = tcpclv4TlsRecv(conn->tls, cursor + got,
+					len - got);
 
 			if (n <= 0)
 			{
@@ -57,10 +64,12 @@ static int connRecvExactly(Tcpclv4Conn *conn, void *into, int len)
 	return itcp_recv(&conn->sock, cursor, len);
 }
 
-/*	One read on the stream, returning however much the peer has ready:
- *	the count, 0 at end of stream, or -1 on failure.  The error mapping
- *	follows itcp_recv, which reports an interrupted or reset socket as
- *	an orderly end of stream rather than as a failure.		*/
+/*
+ * One read on the stream, returning however much the peer has ready:
+ * the count, 0 at end of stream, or -1 on failure.  The error mapping
+ * follows itcp_recv, which reports an interrupted or reset socket as
+ * an orderly end of stream rather than as a failure.
+ */
 
 static int connRecvSome(Tcpclv4Conn *conn, void *into, int cap)
 {
@@ -71,7 +80,7 @@ static int connRecvSome(Tcpclv4Conn *conn, void *into, int cap)
 		return tcpclv4TlsRecv(conn->tls, into, cap);
 	}
 
-	if (conn->sock == -1) /*	Socket has been closed.		*/
+	if (conn->sock == -1) /* Socket has been closed. */
 	{
 		return 0;
 	}
@@ -81,7 +90,7 @@ static int connRecvSome(Tcpclv4Conn *conn, void *into, int cap)
 	{
 		switch (errno)
 		{
-		case EINTR: /*	Shutdown.				*/
+		case EINTR: /* Shutdown. */
 		case EBADF:
 		case ECONNRESET:
 			return 0;
@@ -96,10 +105,12 @@ static int connRecvSome(Tcpclv4Conn *conn, void *into, int cap)
 	return n;
 }
 
-/*	Turn on read-ahead for this session.  This is safe only once the
- *	session is established: up to that point the stream may hand off to
- *	the TLS layer immediately after the contact header, and an octet
- *	read ahead into this buffer is an octet GnuTLS never sees.	*/
+/*
+ * Turn on read-ahead for this session.  This is safe only once the
+ * session is established: up to that point the stream may hand off to
+ * the TLS layer immediately after the contact header, and an octet
+ * read ahead into this buffer is an octet GnuTLS never sees.
+ */
 
 void tcpclv4ConnStartBuffering(Tcpclv4Conn *conn)
 {
@@ -111,8 +122,10 @@ void tcpclv4ConnStartBuffering(Tcpclv4Conn *conn)
 	conn->rxBuf = MTAKE(TCPCLV4_RXBUF_SIZE);
 	if (conn->rxBuf == NULL)
 	{
-		/*	Not fatal: the session goes on reading a protocol
-		 *	field at a time, just more expensively.		*/
+		/*
+		 * Not fatal: the session goes on reading a protocol
+		 * field at a time, just more expensively.
+		 */
 
 		writeMemoNote("[?] tcpclv4: no memory for a receive buffer;"
 			      " reading unbuffered from",
@@ -124,14 +137,16 @@ void tcpclv4ConnStartBuffering(Tcpclv4Conn *conn)
 	conn->rxBufOff = 0;
 }
 
-/*	Receive exactly len octets.  Returns len, 0 if the peer closed the
- *	connection, or -1 on failure.  Only the receiver thread reads.
+/*
+ * Receive exactly len octets.  Returns len, 0 if the peer closed the
+ * connection, or -1 on failure.  Only the receiver thread reads.
  *
- *	A TCPCL message is read out a field at a time - an XFER_SEGMENT
- *	header alone costs five calls - so once the session is established
- *	the reads are served from a buffer that one stream read fills.
- *	That also picks up whatever followed the message in the same
- *	segment, which is where pipelined acknowledgments arrive.	*/
+ * A TCPCL message is read out a field at a time - an XFER_SEGMENT
+ * header alone costs five calls - so once the session is established
+ * the reads are served from a buffer that one stream read fills.
+ * That also picks up whatever followed the message in the same
+ * segment, which is where pipelined acknowledgments arrive.
+ */
 
 int tcpclv4ConnRecv(Tcpclv4Conn *conn, void *into, int len)
 {
@@ -139,7 +154,7 @@ int tcpclv4ConnRecv(Tcpclv4Conn *conn, void *into, int len)
 	int   got = 0;
 	int   avail;
 
-	if (conn->rxBuf == NULL) /*	Not buffered (yet).		*/
+	if (conn->rxBuf == NULL) /* Not buffered (yet). */
 	{
 		return connRecvExactly(conn, into, len);
 	}
@@ -156,8 +171,10 @@ int tcpclv4ConnRecv(Tcpclv4Conn *conn, void *into, int len)
 		}
 	}
 
-	/*	A bulk remainder - a segment payload - is read straight
-	 *	into the caller's memory instead of being copied twice.	*/
+	/*
+	 * A bulk remainder - a segment payload - is read straight
+	 * into the caller's memory instead of being copied twice.
+	 */
 
 	if (len - got >= TCPCLV4_RXBUF_DIRECT)
 	{
@@ -168,9 +185,11 @@ int tcpclv4ConnRecv(Tcpclv4Conn *conn, void *into, int len)
 			return len;
 		}
 
-		/*	A stream that ends part way through a message
-		 *	truncated it; that is a failure, not a clean
-		 *	close.						*/
+		/*
+		 * A stream that ends part way through a message
+		 * truncated it; that is a failure, not a clean
+		 * close.
+		 */
 
 		return (got > 0 && n == 0) ? -1 : n;
 	}
@@ -195,10 +214,12 @@ int tcpclv4ConnRecv(Tcpclv4Conn *conn, void *into, int len)
 	return len;
 }
 
-/*	Send len octets as one indivisible unit.  RFC 9174 5.2.4 notes that
- *	a TCPCL message cannot be cut short or preempted by another, so
- *	every writer takes sendMutex for the whole message.  Returns 0 on
- *	success, -1 on failure.						*/
+/*
+ * Send len octets as one indivisible unit.  RFC 9174 5.2.4 notes that
+ * a TCPCL message cannot be cut short or preempted by another, so
+ * every writer takes sendMutex for the whole message.  Returns 0 on
+ * success, -1 on failure.
+ */
 
 static int connSendLocked(Tcpclv4Conn *conn, const void *data, int len)
 {
@@ -207,7 +228,9 @@ static int connSendLocked(Tcpclv4Conn *conn, const void *data, int len)
 		return tcpclv4TlsSend(conn->tls, data, len) == len ? 0 : -1;
 	}
 
-	return itcp_send(&conn->sock, (char *) (uintptr_t) data, len) == len ? 0 : -1;
+	return itcp_send(&conn->sock, (char *) (uintptr_t) data, len) == len ?
+			0 :
+			-1;
 }
 
 int tcpclv4ConnSend(Tcpclv4Conn *conn, const void *data, int len)
@@ -225,12 +248,14 @@ int tcpclv4ConnSend(Tcpclv4Conn *conn, const void *data, int len)
 	return result;
 }
 
-/*	Send a sequence of buffers as one write.  Handing a segment's header
- *	and its payload to the kernel separately is what makes a TCPCL
- *	sender pay Nagle's small-write penalty on every segment: the header
- *	goes out alone and the payload then waits for its acknowledgment.
- *	A single writev - or, under TLS, a single corked record - keeps a
- *	run of segments in one write.  Caller holds sendMutex.		*/
+/*
+ * Send a sequence of buffers as one write.  Handing a segment's header
+ * and its payload to the kernel separately is what makes a TCPCL
+ * sender pay Nagle's small-write penalty on every segment: the header
+ * goes out alone and the payload then waits for its acknowledgment.
+ * A single writev - or, under TLS, a single corked record - keeps a
+ * run of segments in one write.  Caller holds sendMutex.
+ */
 
 int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
 {
@@ -255,8 +280,8 @@ int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
 			}
 
 			if (tcpclv4TlsSend(conn->tls, iov[i].iov_base,
-					    (int) iov[i].iov_len)
-					!= (int) iov[i].iov_len)
+					    (int) iov[i].iov_len) !=
+					(int) iov[i].iov_len)
 			{
 				result = -1;
 				break;
@@ -296,8 +321,10 @@ int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
 			return 0;
 		}
 
-		/*	A partial write: drop the octets already sent and
-		 *	go round again with what is left.		*/
+		/*
+		 * A partial write: drop the octets already sent and
+		 * go round again with what is left.
+		 */
 
 		while (sent > 0 && (size_t) sent >= iov[0].iov_len)
 		{
@@ -312,9 +339,8 @@ int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
 
 		if (sent > 0)
 		{
-			iov[0].iov_base
-					= (void *) ((char *) iov[0].iov_base
-							+ sent);
+			iov[0].iov_base = (void *) ((char *) iov[0].iov_base +
+					sent);
 			iov[0].iov_len -= (size_t) sent;
 		}
 	}
@@ -322,10 +348,12 @@ int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
 	return 0;
 }
 
-/*	Settings every TCPCL socket wants: TCP_NODELAY, because a TCPCL
- *	sender alternates a small header with a large payload and Nagle
- *	would hold each header until the previous write was acknowledged,
- *	and the operator's socket buffer sizes when they asked for them.	*/
+/*
+ * Settings every TCPCL socket wants: TCP_NODELAY, because a TCPCL
+ * sender alternates a small header with a large payload and Nagle
+ * would hold each header until the previous write was acknowledged,
+ * and the operator's socket buffer sizes when they asked for them.
+ */
 
 void tcpclv4TuneSocket(const Tcpclv4Config *cfg, int sock)
 {
@@ -350,9 +378,11 @@ void tcpclv4TuneSocket(const Tcpclv4Config *cfg, int sock)
 	}
 }
 
-/*	Mark a session dead and wake everybody waiting on it.  The socket is
- *	shut down rather than closed so that a blocked reader returns while
- *	the descriptor stays valid until the session is reaped.		*/
+/*
+ * Mark a session dead and wake everybody waiting on it.  The socket is
+ * shut down rather than closed so that a blocked reader returns while
+ * the descriptor stays valid until the session is reaped.
+ */
 
 void tcpclv4ConnFail(Tcpclv4Conn *conn)
 {
@@ -368,10 +398,12 @@ void tcpclv4ConnFail(Tcpclv4Conn *conn)
 	}
 }
 
-/*	*	*	Message reception	*	*	*	*/
+/* Message reception */
 
-/*	Names for the log, so that a rejection or a refusal says what it
- *	was rather than a bare number.					*/
+/*
+ * Names for the log, so that a rejection or a refusal says what it
+ * was rather than a bare number.
+ */
 
 static const char *rejectReasonName(uint8_t reason)
 {
@@ -448,19 +480,21 @@ const char *tcpclv4MsgTypeName(uint8_t type)
 	}
 }
 
-/*	Read the rest of an inbound MSG_REJECT, whose type octet the caller
- *	has already taken off the stream, and say what it was.
+/*
+ * Read the rest of an inbound MSG_REJECT, whose type octet the caller
+ * has already taken off the stream, and say what it was.
  *
- *	RFC 9174 5.1.2 forbids answering a MSG_REJECT with a MSG_REJECT -
- *	two implementations that did so would reject each other for as
- *	long as the connection lasted - so this only reports.  Returns 0
- *	with *rejectedType set, or -1 when the message could not be read.	*/
+ * RFC 9174 5.1.2 forbids answering a MSG_REJECT with a MSG_REJECT -
+ * two implementations that did so would reject each other for as
+ * long as the connection lasted - so this only reports.  Returns 0
+ * with *rejectedType set, or -1 when the message could not be read.
+ */
 
 int tcpclv4RecvMsgReject(Tcpclv4Conn *conn, uint8_t *rejectedType)
 {
 	Tcpclv4MsgReject rej;
-	uint8_t	       buf[3];
-	char	       txt[512];
+	uint8_t		 buf[3];
+	char		 txt[512];
 
 	buf[0] = TMSG_MSG_REJECT;
 	if (tcpclv4ConnRecv(conn, buf + 1, 2) != 2)
@@ -483,7 +517,7 @@ int tcpclv4RecvMsgReject(Tcpclv4Conn *conn, uint8_t *rejectedType)
 	return 0;
 }
 
-/*	*	*	Message transmission	*	*	*	*/
+/* Message transmission */
 
 int tcpclv4SendKeepalive(Tcpclv4Conn *conn)
 {
@@ -496,8 +530,8 @@ int tcpclv4SendKeepalive(Tcpclv4Conn *conn)
 int tcpclv4SendSessTerm(Tcpclv4Conn *conn, uint8_t reason, int reply)
 {
 	Tcpclv4SessTerm term;
-	uint8_t	      buf[3];
-	int	      len;
+	uint8_t		buf[3];
+	int		len;
 
 	memset(&term, 0, sizeof(term));
 	term.flags = reply ? TMSG_TERM_FLAG_REPLY : 0;
@@ -515,8 +549,8 @@ int tcpclv4SendSessTerm(Tcpclv4Conn *conn, uint8_t reason, int reply)
 int tcpclv4SendMsgReject(Tcpclv4Conn *conn, uint8_t reason, uint8_t rejectedType)
 {
 	Tcpclv4MsgReject rej;
-	uint8_t	       buf[3];
-	int	       len;
+	uint8_t		 buf[3];
+	int		 len;
 
 	memset(&rej, 0, sizeof(rej));
 	rej.reason = reason;
@@ -535,11 +569,11 @@ int tcpclv4SendXferAck(Tcpclv4Conn *conn, uint8_t flags, uint64_t transferId,
 		uint64_t ackLength)
 {
 	Tcpclv4XferAck ack;
-	uint8_t	     buf[18];
-	int	     len;
+	uint8_t	       buf[18];
+	int	       len;
 
 	memset(&ack, 0, sizeof(ack));
-	ack.flags = flags; /* RFC 9174 5.2.3: echo the segment's flags.	*/
+	ack.flags = flags; /* RFC 9174 5.2.3: echo the segment's flags. */
 	ack.transferId = transferId;
 	ack.ackLength = ackLength;
 	len = tcpclv4MsgEncodeXferAck(buf, sizeof(buf), &ack);
@@ -549,8 +583,8 @@ int tcpclv4SendXferAck(Tcpclv4Conn *conn, uint8_t flags, uint64_t transferId,
 int tcpclv4SendXferRefuse(Tcpclv4Conn *conn, uint8_t reason, uint64_t transferId)
 {
 	Tcpclv4XferRefuse refuse;
-	uint8_t		buf[10];
-	int		len;
+	uint8_t		  buf[10];
+	int		  len;
 
 	memset(&refuse, 0, sizeof(refuse));
 	refuse.reason = reason;

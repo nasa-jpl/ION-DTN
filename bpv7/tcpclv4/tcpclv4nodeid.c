@@ -2,17 +2,19 @@
 // SPDX-FileCopyrightText: 2026 Sebastian Jennen
 
 /*
-	tcpclv4nodeid.c:	node ID handling for the TCPCLv4 convergence layer.
-			See tcpclv4nodeid.h.
-								*/
+ * tcpclv4nodeid.c: node ID handling for the TCPCLv4 convergence layer.
+ * See tcpclv4nodeid.h.
+ */
 
 #include "tcpclv4nodeid.h"
 #include <string.h>
-#include <strings.h>	/* strncasecmp			*/
+#include <strings.h> /* strncasecmp */
 
-/*	Read one unsigned decimal component, stopping at '.' or at the end
- *	of the string.  Returns the character after the component, or NULL
- *	when there is no well-formed component there.			*/
+/*
+ * Read one unsigned decimal component, stopping at '.' or at the end
+ * of the string.  Returns the character after the component, or NULL
+ * when there is no well-formed component there.
+ */
 
 static const char *readComponent(const char *cursor, uint64_t *value)
 {
@@ -21,8 +23,10 @@ static const char *readComponent(const char *cursor, uint64_t *value)
 
 	while (*cursor >= '0' && *cursor <= '9')
 	{
-		/*	A component that would overflow is not a component
-		 *	we can compare, so treat it as malformed.	*/
+		/*
+		 * A component that would overflow is not a component
+		 * we can compare, so treat it as malformed.
+		 */
 
 		if (n > (UINT64_MAX - (uint64_t) (*cursor - '0')) / 10)
 		{
@@ -54,7 +58,7 @@ int tcpclv4NodeIdIpn(const char *nodeId, uint64_t *allocator, uint64_t *node)
 		return 0;
 	}
 
-	/*	The scheme name of a URI is case insensitive.		*/
+	/* The scheme name of a URI is case insensitive. */
 
 	if (strncasecmp(nodeId, "ipn:", 4) != 0)
 	{
@@ -79,15 +83,17 @@ int tcpclv4NodeIdIpn(const char *nodeId, uint64_t *allocator, uint64_t *node)
 		cursor++;
 	}
 
-	if (*cursor != '\0') /*	Trailing rubbish, or a fourth component.	*/
+	if (*cursor != '\0') /* Trailing rubbish, or a fourth component. */
 	{
 		return 0;
 	}
 
-	/*	RFC 9758: the two-element form is the default allocator,
-	 *	and a bare node number has no service number either.  The
-	 *	last component of a fully spelled EID is the service, which
-	 *	is no part of the node's identity.			*/
+	/*
+	 * RFC 9758: the two-element form is the default allocator,
+	 * and a bare node number has no service number either.  The
+	 * last component of a fully spelled EID is the service, which
+	 * is no part of the node's identity.
+	 */
 
 	switch (count)
 	{
@@ -136,14 +142,16 @@ int tcpclv4NodeIdMatches(const char *a, const char *b)
 		return allocA == allocB && nodeA == nodeB;
 	}
 
-	if (ipnA != ipnB) /*	One is ipn and the other is not.	*/
+	if (ipnA != ipnB) /* One is ipn and the other is not. */
 	{
 		return 0;
 	}
 
-	/*	Not an ipn node ID: no scheme-specific rule to apply, so
-	 *	the two are the same node only if they are spelled the
-	 *	same way.						*/
+	/*
+	 * Not an ipn node ID: no scheme-specific rule to apply, so
+	 * the two are the same node only if they are spelled the
+	 * same way.
+	 */
 
 	return strcmp(a, b) == 0;
 }
@@ -157,14 +165,20 @@ int tcpclv4NodeIdIsWellFormed(const uint8_t *nodeId, size_t len)
 		return 0;
 	}
 
-	/*	RFC 3986 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" /
-	 *	"." ), ended by the colon.				*/
+	/*
+	 * RFC 3986 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" /
+	 * "." ), ended by the colon.
+	 */
 
-	while (i < len && ((nodeId[i] >= 'A' && nodeId[i] <= 'Z')
-			|| (nodeId[i] >= 'a' && nodeId[i] <= 'z')
-			|| (i > 0 && ((nodeId[i] >= '0' && nodeId[i] <= '9')
-				|| nodeId[i] == '+' || nodeId[i] == '-'
-				|| nodeId[i] == '.'))))
+	while (i < len &&
+			((nodeId[i] >= 'A' && nodeId[i] <= 'Z') ||
+					(nodeId[i] >= 'a' && nodeId[i] <= 'z') ||
+					(i > 0 &&
+							((nodeId[i] >= '0' &&
+									 nodeId[i] <= '9') ||
+									nodeId[i] == '+' ||
+									nodeId[i] == '-' ||
+									nodeId[i] == '.'))))
 	{
 		i++;
 	}
@@ -174,8 +188,10 @@ int tcpclv4NodeIdIsWellFormed(const uint8_t *nodeId, size_t len)
 		return 0;
 	}
 
-	/*	The rest is the scheme-specific part.  A URI is spelled in
-	 *	printable US-ASCII; anything else is percent-encoded.	*/
+	/*
+	 * The rest is the scheme-specific part.  A URI is spelled in
+	 * printable US-ASCII; anything else is percent-encoded.
+	 */
 
 	for (i++; i < len; i++)
 	{
