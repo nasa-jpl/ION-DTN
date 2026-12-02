@@ -389,6 +389,9 @@ bpv7/tcpv4/tcpv4tls_gnutls.c   GnuTLS backend (TLS 1.3)
 bpv7/tcpv4/tcpv4tls_mbedtls.c  Mbed TLS backend (TLS 1.3)
 bpv7/tcpv4/tcpv4x509.{c,h}     certificate decoding shared by the backends
                                (dependency-free)
+bpv7/tcpv4/tcpv4tlslock.{c,h}  a lock that serves its takers in turn, for
+                               the backends whose library takes one thread
+                               at a time
 bpv7/tcpv4/tcpv4session.h      session engine interface (start/send/stop)
 bpv7/tcpv4/tcpv4sessint.h      session engine internals, shared by the units
                                below
@@ -448,6 +451,19 @@ Every socket write is serialised per session, since RFC 9174 §5.2.4 forbids
 interleaving a message with another. Each session has its own acquisition work
 area and attendant, so one session blocking on ZCO space does not disturb
 another.
+
+Writes are not serialised against the receiver, and over TLS that is up to the
+library. GnuTLS lets one thread receive while another sends on the same
+session. Mbed TLS allows one thread at a time on a connection, and this is not
+a formality: a record that fails its integrity check is answered with an alert
+from inside the read, through the same output buffer and cipher state the
+sender is using. That backend therefore makes every call on a connection under
+a lock of its own. The lock is never held across a wait: the socket is read and
+written without blocking, and a thread that finds it not ready releases the
+lock and polls. It also serves its takers in turn (`tcpv4tlslock.c`). A plain
+mutex would let a receiver reading a large segment record after record keep
+this node's own transfers, acknowledgements and keepalives waiting for as long
+as the peer kept sending.
 
 The hand-off to the delivery thread holds exactly one transfer. That bound is
 deliberate: `bpContinueAcq` is given the attendant so that it *blocks* when ZCO

@@ -1812,9 +1812,11 @@ endif # ENABLE_TCPCLV4_EXTERNAL
 #
 # The TLS backend is chosen by configure (--with-tcpv4-tls).  The
 # certificate decoding neither library does for us (tcpv4x509.c) is
-# shared rather than written twice.  The session engine is split by layer:
-# message I/O, negotiation, the receive path, the send path, and the
-# engine itself (session list and threads).
+# shared rather than written twice, and so is the lock a backend needs
+# where its library takes one thread at a time on a connection
+# (tcpv4tlslock.c).  The session engine is split by layer: message I/O,
+# negotiation, the receive path, the send path, and the engine itself
+# (session list and threads).
 
 tcpv4headers = \
 	bpv7/tcpv4/tcpv4cla.h \
@@ -1823,10 +1825,12 @@ tcpv4headers = \
 	bpv7/tcpv4/tcpv4session.h \
 	bpv7/tcpv4/tcpv4sessint.h \
 	bpv7/tcpv4/tcpv4tls.h \
+	bpv7/tcpv4/tcpv4tlslock.h \
 	bpv7/tcpv4/tcpv4x509.h
 
 if TCPV4_TLS_MBEDTLS
-tcpv4tlssources = bpv7/tcpv4/tcpv4tls_mbedtls.c bpv7/tcpv4/tcpv4x509.c
+tcpv4tlssources = bpv7/tcpv4/tcpv4tls_mbedtls.c bpv7/tcpv4/tcpv4x509.c \
+	bpv7/tcpv4/tcpv4tlslock.c
 else
 tcpv4tlssources = bpv7/tcpv4/tcpv4tls_gnutls.c bpv7/tcpv4/tcpv4x509.c
 endif

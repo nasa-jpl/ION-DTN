@@ -8,6 +8,7 @@
 
 #include "tcpv4tls.h"
 #include "tcpv4x509.h"
+#include "tcpv4tlslock.h"
 #include <errno.h>
 #include <poll.h>
 #include <stdlib.h>
@@ -64,6 +65,18 @@ static const char *systemTrustFiles[] = {
  *	slot and its threads for as long as it liked (RFC 9174 7.10).	*/
 
 #define TCPV4_TLS_HANDSHAKE_SEC	40
+
+/*	How long a close_notify may wait for room on the socket.  It is a
+ *	courtesy to a peer whose session has already ended cleanly, and is
+ *	not worth holding the session's teardown for any longer.	*/
+
+#define TCPV4_TLS_CLOSE_SEC	5
+
+#ifdef MSG_NOSIGNAL
+#define TCPV4_SEND_FLAGS	(MSG_DONTWAIT | MSG_NOSIGNAL)
+#else
+#define TCPV4_SEND_FLAGS	MSG_DONTWAIT
+#endif
 
 /*	Corked sends are gathered here and written as one record, so that a
  *	segment's header and its payload do not go out as two.  One record's
@@ -124,10 +137,10 @@ struct Tcpv4TlsCreds
 struct Tcpv4TlsConn
 {
 	mbedtls_ssl_context ssl;
+	Tcpv4TlsLock	    lock;	/* Every call on ssl; see Records. */
 	int		    sock;
 	int		    peerAuthenticated;
 	int		    isServer;	/* We are the passive entity.	*/
-	time_t		    deadline;	/* Handshake only; 0 = none.	*/
 	int		    corked;
 	int		    corkLen;
 	unsigned char	    corkBuf[TCPV4_TLS_CORK_BUFSZ];
@@ -443,20 +456,18 @@ void tcpv4TlsCredsFree(Tcpv4TlsCreds *creds)
 
 /*	*	*	Transport	*	*	*	*	*/
 
-/*	Mbed TLS reads and writes the connection through these.  The socket
- *	is the session engine's, and blocking, so the only returns that
- *	matter are the ones an interrupted call makes.			*/
+/*	Mbed TLS reads and writes the session engine's socket through these.
+ *	The socket is blocking, and stays so for the engine's sake; each
+ *	call here asks for that one call not to block instead, and one that
+ *	would have blocked says so, so that its caller can wait without
+ *	holding the connection's lock (see Records).			*/
 
 static int connSend(void *ctx, const unsigned char *from, size_t len)
 {
 	Tcpv4TlsConn *conn = (Tcpv4TlsConn *) ctx;
 	ssize_t	      n;
 
-#ifdef MSG_NOSIGNAL
-	n = send(conn->sock, from, len, MSG_NOSIGNAL);
-#else
-	n = send(conn->sock, from, len, 0);
-#endif
+	n = send(conn->sock, from, len, TCPV4_SEND_FLAGS);
 	if (n >= 0)
 	{
 		return (int) n;
@@ -482,42 +493,7 @@ static int connRecv(void *ctx, unsigned char *into, size_t len)
 
 	for (;;)
 	{
-		if (conn->deadline != 0)
-		{
-			/*	Handshake in progress: a peer that stops
-			 *	talking part way through one must not hold
-			 *	the session's threads for ever.		*/
-
-			struct pollfd pfd;
-			time_t	      now = time(NULL);
-			int	      rc;
-
-			if (now >= conn->deadline)
-			{
-				return MBEDTLS_ERR_SSL_TIMEOUT;
-			}
-
-			pfd.fd = conn->sock;
-			pfd.events = POLLIN;
-			pfd.revents = 0;
-			rc = poll(&pfd, 1, (int) (conn->deadline - now) * 1000);
-			if (rc == 0)
-			{
-				return MBEDTLS_ERR_SSL_TIMEOUT;
-			}
-
-			if (rc < 0)
-			{
-				if (errno == EINTR)
-				{
-					continue;
-				}
-
-				return MBEDTLS_ERR_NET_RECV_FAILED;
-			}
-		}
-
-		n = recv(conn->sock, into, len, 0);
+		n = recv(conn->sock, into, len, MSG_DONTWAIT);
 		if (n >= 0)
 		{
 			return (int) n; /* 0 == end of stream.		*/
@@ -540,6 +516,42 @@ static int connRecv(void *ctx, unsigned char *into, size_t len)
 
 		return MBEDTLS_ERR_NET_RECV_FAILED;
 	}
+}
+
+/*	Wait up to timeoutMs (-1: for ever) for the socket to be ready for
+ *	events.  Returns 0 when it is - or has failed, which the next call
+ *	on it reports - and -1 on timeout.				*/
+
+static int waitFor(int sock, short events, int timeoutMs)
+{
+	struct pollfd pfd;
+	int	      rc;
+
+	pfd.fd = sock;
+	pfd.events = events;
+	pfd.revents = 0;
+	do
+	{
+		rc = poll(&pfd, 1, timeoutMs);
+	} while (rc < 0 && errno == EINTR);
+
+	return rc > 0 ? 0 : -1;
+}
+
+static time_t monotonicSec(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return now.tv_sec;
+}
+
+/*	The waiting a call that could not proceed asks for: the socket to
+ *	have something to read, or room to write.			*/
+
+static short eventsFor(int rc)
+{
+	return rc == MBEDTLS_ERR_SSL_WANT_WRITE ? POLLOUT : POLLIN;
 }
 
 /*	*	*	Handshake	*	*	*	*	*/
@@ -576,7 +588,8 @@ static void reportVerdict(uint32_t flags, const char *hostName)
 	if (flags & MBEDTLS_X509_BADCERT_REVOKED)
 	{
 		writeMemoNote("[?] tcpv4cla: peer's certificate has been"
-			      " revoked by its issuer;", (char *) (uintptr_t) hostName);
+			      " revoked by its issuer;",
+			      (char *) (uintptr_t) hostName);
 	}
 
 	if (mbedtls_x509_crt_verify_info(info, sizeof info, "", flags) < 1)
@@ -639,12 +652,20 @@ static int checkPeer(Tcpv4TlsConn *conn, const char *hostName)
 	return -1;
 }
 
+static void connFree(Tcpv4TlsConn *conn)
+{
+	mbedtls_ssl_free(&conn->ssl);
+	tcpv4TlsLockDestroy(&conn->lock);
+	free(conn);
+}
+
 Tcpv4TlsConn *tcpv4TlsHandshake(const Tcpv4ClaConfig *cfg,
 		Tcpv4TlsCreds *creds, int sock, int isServer,
 		const char *hostName)
 {
 	Tcpv4TlsConn *conn;
 	char	      err[192];
+	time_t	      deadline;
 	int	      rc;
 
 	conn = malloc(sizeof(Tcpv4TlsConn));
@@ -657,15 +678,20 @@ Tcpv4TlsConn *tcpv4TlsHandshake(const Tcpv4ClaConfig *cfg,
 	memset(conn, 0, sizeof(*conn));
 	conn->sock = sock;
 	conn->isServer = isServer;
-	conn->deadline = time(NULL) + TCPV4_TLS_HANDSHAKE_SEC;
+	if (tcpv4TlsLockInit(&conn->lock) < 0)
+	{
+		putErrmsg("tcpv4cla: can't init TLS session lock.", NULL);
+		free(conn);
+		return NULL;
+	}
+
 	mbedtls_ssl_init(&conn->ssl);
 	rc = mbedtls_ssl_setup(&conn->ssl, &creds->conf);
 	if (rc != 0)
 	{
 		putErrmsg("tcpv4cla: can't init TLS session.",
 				tlsErr(rc, err, sizeof err));
-		mbedtls_ssl_free(&conn->ssl);
-		free(conn);
+		connFree(conn);
 		return NULL;
 	}
 
@@ -685,19 +711,38 @@ Tcpv4TlsConn *tcpv4TlsHandshake(const Tcpv4ClaConfig *cfg,
 		{
 			putErrmsg("tcpv4cla: can't set TLS server name.",
 					tlsErr(rc, err, sizeof err));
-			mbedtls_ssl_free(&conn->ssl);
-			free(conn);
+			connFree(conn);
 			return NULL;
 		}
 	}
 
 	mbedtls_ssl_set_bio(&conn->ssl, conn, connSend, connRecv, NULL);
 
-	do
+	/*	The handshake is this connection's only user until it
+	 *	returns, so it takes no lock; a peer that stops talking part
+	 *	way through one must not hold the session's threads for
+	 *	ever.							*/
+
+	deadline = monotonicSec() + TCPV4_TLS_HANDSHAKE_SEC;
+	for (;;)
 	{
+		time_t left;
+
 		rc = mbedtls_ssl_handshake(&conn->ssl);
-	} while (rc == MBEDTLS_ERR_SSL_WANT_READ
-			|| rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+		if (rc != MBEDTLS_ERR_SSL_WANT_READ
+				&& rc != MBEDTLS_ERR_SSL_WANT_WRITE)
+		{
+			break;
+		}
+
+		left = deadline - monotonicSec();
+		if (left <= 0 || waitFor(sock, eventsFor(rc),
+				(int) left * 1000) < 0)
+		{
+			rc = MBEDTLS_ERR_SSL_TIMEOUT;
+			break;
+		}
+	}
 
 	if (rc != 0)
 	{
@@ -717,12 +762,9 @@ Tcpv4TlsConn *tcpv4TlsHandshake(const Tcpv4ClaConfig *cfg,
 
 		putErrmsg("tcpv4cla: TLS handshake failed.",
 				tlsErr(rc, err, sizeof err));
-		mbedtls_ssl_free(&conn->ssl);
-		free(conn);
+		connFree(conn);
 		return NULL;
 	}
-
-	conn->deadline = 0;	/*	Established; reads may block.	*/
 
 	/*	Verification ran alongside the handshake rather than
 	 *	stopping it, so the verdict is passed here.		*/
@@ -732,8 +774,7 @@ Tcpv4TlsConn *tcpv4TlsHandshake(const Tcpv4ClaConfig *cfg,
 	{
 		if (checkPeer(conn, hostName) < 0)
 		{
-			mbedtls_ssl_free(&conn->ssl);
-			free(conn);
+			connFree(conn);
 			return NULL;
 		}
 
@@ -745,14 +786,30 @@ Tcpv4TlsConn *tcpv4TlsHandshake(const Tcpv4ClaConfig *cfg,
 
 /*	*	*	Records		*	*	*	*	*/
 
+/*	A session reads on one thread while its senders write on others (see
+ *	tcpv4io.c), and Mbed TLS asks that a context be used by one thread
+ *	at a time.  Reading and writing mostly keep to fields of their own,
+ *	but not always: mbedtls_ssl_read answers a record that fails its
+ *	integrity check with an alert, written through the same output
+ *	buffer, record counter and cipher state that mbedtls_ssl_write is
+ *	using.  So every call on the context is made under the connection's
+ *	lock, and the lock is never held across a wait: a thread that finds
+ *	the socket not ready lets go of it and polls, and a sender stuck on
+ *	a full socket cannot keep the receiver from reading.  The lock
+ *	serves its takers in turn (tcpv4tlslock.h), so neither can a
+ *	receiver reading record after record keep the senders out.	*/
+
 static int writeAll(Tcpv4TlsConn *conn, const unsigned char *from, int len)
 {
 	int sent = 0;
 
 	while (sent < len)
 	{
-		int n = mbedtls_ssl_write(&conn->ssl, from + sent, len - sent);
+		int n;
 
+		tcpv4TlsLockTake(&conn->lock);
+		n = mbedtls_ssl_write(&conn->ssl, from + sent, len - sent);
+		tcpv4TlsLockGive(&conn->lock);
 		if (n > 0)
 		{
 			sent += n;
@@ -762,9 +819,24 @@ static int writeAll(Tcpv4TlsConn *conn, const unsigned char *from, int len)
 		/*	A write that could not proceed is retried with the
 		 *	same octets, which is what Mbed TLS requires.	*/
 
-		if (n == MBEDTLS_ERR_SSL_WANT_READ
-				|| n == MBEDTLS_ERR_SSL_WANT_WRITE)
+		if (n == MBEDTLS_ERR_SSL_WANT_WRITE)
 		{
+			if (waitFor(conn->sock, POLLOUT, -1) < 0)
+			{
+				return -1;
+			}
+
+			continue;
+		}
+
+		if (n == MBEDTLS_ERR_SSL_WANT_READ)
+		{
+			/*	Not something a TLS 1.3 write after the
+			 *	handshake asks for.  Whatever arrives is the
+			 *	receiver's to read, so this only gives it
+			 *	the chance to.				*/
+
+			oK(waitFor(conn->sock, POLLIN, 50));
 			continue;
 		}
 
@@ -852,9 +924,12 @@ int tcpv4TlsRecv(Tcpv4TlsConn *conn, void *into, int len)
 {
 	for (;;)
 	{
-		int n = mbedtls_ssl_read(&conn->ssl, (unsigned char *) into,
-				(size_t) len);
+		int n;
 
+		tcpv4TlsLockTake(&conn->lock);
+		n = mbedtls_ssl_read(&conn->ssl, (unsigned char *) into,
+				(size_t) len);
+		tcpv4TlsLockGive(&conn->lock);
 		if (n >= 0)
 		{
 			return n;
@@ -863,6 +938,11 @@ int tcpv4TlsRecv(Tcpv4TlsConn *conn, void *into, int len)
 		if (n == MBEDTLS_ERR_SSL_WANT_READ
 				|| n == MBEDTLS_ERR_SSL_WANT_WRITE)
 		{
+			if (waitFor(conn->sock, eventsFor(n), -1) < 0)
+			{
+				return -1;
+			}
+
 			continue;
 		}
 
@@ -1116,6 +1196,9 @@ int tcpv4TlsMatchNodeId(Tcpv4TlsConn *conn, const char *nodeId)
 	return found ? TCPV4_NODEID_FAILURE : TCPV4_NODEID_ABSENT;
 }
 
+/*	The session's threads have been joined by the time it is closed
+ *	(see freeConn in tcpv4session.c), so the lock is not taken here.	*/
+
 void tcpv4TlsClose(Tcpv4TlsConn *conn, int graceful)
 {
 	if (conn == NULL)
@@ -1125,15 +1208,27 @@ void tcpv4TlsClose(Tcpv4TlsConn *conn, int graceful)
 
 	if (graceful)
 	{
-		int rc;
+		time_t deadline = monotonicSec() + TCPV4_TLS_CLOSE_SEC;
 
-		do
+		for (;;)
 		{
-			rc = mbedtls_ssl_close_notify(&conn->ssl);
-		} while (rc == MBEDTLS_ERR_SSL_WANT_READ
-				|| rc == MBEDTLS_ERR_SSL_WANT_WRITE);
+			int    rc = mbedtls_ssl_close_notify(&conn->ssl);
+			time_t left;
+
+			if (rc != MBEDTLS_ERR_SSL_WANT_READ
+					&& rc != MBEDTLS_ERR_SSL_WANT_WRITE)
+			{
+				break;	/*	Sent, or not to be.	*/
+			}
+
+			left = deadline - monotonicSec();
+			if (left <= 0 || waitFor(conn->sock, eventsFor(rc),
+					(int) left * 1000) < 0)
+			{
+				break;
+			}
+		}
 	}
 
-	mbedtls_ssl_free(&conn->ssl);
-	free(conn);
+	connFree(conn);
 }
