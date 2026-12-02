@@ -1,0 +1,140 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) Dual-Stack (IPv6) Test
+#
+# Exercises tcpclv4 across address families.  The duct name is the only address
+# the CL carries, so the family is chosen entirely by it: node 3 listens on the
+# IPv6 loopback [::1], and node 2 dials it over IPv6, while node 2's own induct
+# stays on IPv4 -- one daemon speaking both.  The companion tcpclv4-twonodes
+# test covers the IPv4 path.
+#
+#   Node 2 (ipn:2, v4 listener)  --tcpclv4/IPv6-->  Node 3 (ipn:3, [::1])
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: deliver a bundle over an IPv6 (::1) tcpclv4 session."
+echo
+echo "########################################"
+
+fail=0
+
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+
+# IPv6 loopback must be usable, or the family under test is absent.
+if ! ping6 -c1 -W1 ::1 >/dev/null 2>&1 && ! ping -6 -c1 -W1 ::1 >/dev/null 2>&1
+then
+    echo "IPv6 loopback (::1) not available. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+bundle_count()
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+echo "Starting node 3 (receiver, [::1])..."
+cd 3.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 3 not started: aborting"; exit 1; }
+
+echo "Starting node 2 (sender)..."
+cd ../2.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 2 not started: aborting"; exit 1; }
+
+cd ../2.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+cd ../3.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+sleep 1
+
+echo "Waiting for tcpclv4 on both nodes..."
+if waitForLog "tcpclv4 is running" ../3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" ../2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on both nodes."
+else
+    echo "ERROR: tcpclv4 did not start on both nodes."
+    tail -20 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    tail -20 ../3.ipn.tcpclv4/ion.log 2>/dev/null
+    exit 1
+fi
+sleep 1
+
+# Regression guard: node 3 inducts on the specific address [::1], not the IPv6
+# wildcard.  The engine rebuilds the induct endpoint from its parsed host and
+# port; if it drops the brackets, "::1" becomes the bare "::1:4553" -- itself a
+# valid IPv6 literal -- so the port is lost, the wrong address is bound, and the
+# daemon above never comes up.
+if grep -qiE "can't (resolve its induct|create server socket)" \
+        ../3.ipn.tcpclv4/ion.log
+then
+    echo "ERROR: node 3 failed to bind its [::1] induct."
+    grep -iE "can't (resolve|create)" ../3.ipn.tcpclv4/ion.log | tail -3
+    exit 1
+fi
+
+echo
+echo "=== bundle over IPv6 ==="
+cd ../3.ipn.tcpclv4 || exit 1
+bpsink ipn:3.1 > testfile1 &
+bpsink_pid=$!
+sleep 1
+
+cd ../2.ipn.tcpclv4 || exit 1
+echo "Sending bundle from node 2 to ipn:3.1 over [::1]..."
+bpsource ipn:3.1 "Hello over IPv6 via tcpclv4"
+
+cd ../3.ipn.tcpclv4 || exit 1
+if waitForFileContent "Hello over IPv6 via tcpclv4" testfile1 15000
+then
+    echo "SUCCESS: bundle delivered over IPv6."
+else
+    echo "ERROR: bundle not received over IPv6."
+    echo "--- node 3 ion.log ---"; tail -30 ion.log 2>/dev/null
+    echo "--- node 2 ion.log ---"; tail -30 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    fail=1
+fi
+
+kill $bpsink_pid 2>/dev/null
+wait $bpsink_pid 2>/dev/null
+
+if [ $fail -eq 0 ]
+then
+    cd ../2.ipn.tcpclv4 || exit 1
+    sleep 2
+    count=$(bundle_count)
+    if [ "$count" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: source SDR clear after IPv6 transfer."
+    else
+        echo "ERROR: source SDR still holds ${count} bundle(s)."
+        bplist count
+        fail=1
+    fi
+fi
+
+echo
+echo "tcpclv4 dual-stack (IPv6) test completed (FAIL=$fail)."
+exit $fail

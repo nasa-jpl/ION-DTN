@@ -1,0 +1,191 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) Three-Node Relay Test  (A -> B -> C)
+#
+#   Node 2 (ipn:2)  --tcpclv4-->  Node 3 (ipn:3)  --tcpclv4-->  Node 5 (ipn:5)
+#
+# The relay node 3 runs one tcpclv4 that both accepts node 2's session
+# (reception) and dials node 5 (its egress outduct), so a bundle sourced at node
+# 2 for ipn:5.1 TRANSITS node 3 (tcpclv4 -> bptransit -> tcpclv4) and is
+# delivered at node 5.  A static egress plan at each hop names the next hop's
+# host:port.  Verifies:
+#   - a small bundle crosses two CL hops and is delivered at node 5
+#   - a 200KB file crosses both hops intact (MD5)
+#   - node 2's source SDR drains (end-to-end acknowledgment back to origin)
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: a bundle from node 2 transits node 3 and reaches node 5."
+echo
+echo "########################################"
+
+fail=0
+
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+bundle_count()
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+start_node()   # <nodedir>
+{
+    cd "$1" || exit 1
+    ./ionstart
+    ../../../system_up -i "p 30" -b "p 30"
+    rc=$?
+    cd .. || exit 1
+    [ "$rc" -eq 2 ]
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+# Start the far receiver first, then the relay, then the sender.
+echo "Starting node 5 (receiver)..."
+start_node 5.ipn.tcpclv4 || { echo "Node 5 not started: aborting"; exit 1; }
+echo "Starting node 3 (relay)..."
+start_node 3.ipn.tcpclv4 || { echo "Node 3 not started: aborting"; exit 1; }
+echo "Starting node 2 (sender)..."
+start_node 2.ipn.tcpclv4 || { echo "Node 2 not started: aborting"; exit 1; }
+
+for n in 2 3 5
+do
+    cd ${n}.ipn.tcpclv4 || exit 1
+    ionadmin ../global.ionrc
+    cd .. || exit 1
+done
+sleep 1
+
+echo "Waiting for tcpclv4 on all three nodes..."
+if waitForLog "tcpclv4 is running" 5.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" 3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" 2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on all three nodes."
+else
+    echo "ERROR: tcpclv4 did not start on all nodes."
+    for n in 2 3 5
+    do
+        echo "--- node $n ---"
+        tail -15 ${n}.ipn.tcpclv4/ion.log
+    done
+    exit 1
+fi
+sleep 1
+
+# small bundle, 2 -> 3 -> 5
+echo
+echo "=== small bundle transits node 3 ==="
+cd 5.ipn.tcpclv4 || exit 1
+bpsink ipn:5.1 > testfile1 &
+bpsink_pid=$!
+cd .. || exit 1
+sleep 1
+
+cd 2.ipn.tcpclv4 || exit 1
+bpsource ipn:5.1 "relayed from node 2 to node 5"
+cd .. || exit 1
+
+if waitForFileContent "relayed from node 2 to node 5" \
+    5.ipn.tcpclv4/testfile1 20000
+then
+    echo "SUCCESS: bundle delivered at node 5 (transited node 3)."
+else
+    echo "ERROR: bundle not delivered at node 5."
+    for n in 2 3 5
+    do
+        echo "--- node $n ion.log ---"
+        tail -20 ${n}.ipn.tcpclv4/ion.log
+    done
+    fail=1
+fi
+
+kill $bpsink_pid 2>/dev/null
+wait $bpsink_pid 2>/dev/null
+
+# 200KB file across both hops
+if [ $fail -eq 0 ]
+then
+    echo
+    echo "=== 200KB file across both hops ==="
+    cd 2.ipn.tcpclv4 || exit 1
+    dd if=/dev/urandom of=sendfile bs=1024 count=200 2>/dev/null
+    sent_size=$(wc -c < sendfile)
+    sent_md5=$(md5sum sendfile | awk '{print $1}')
+    cd .. || exit 1
+
+    cd 5.ipn.tcpclv4 || exit 1
+    rm -f testfile[0-9]*
+    bprecvfile ipn:5.1 1 &
+    bprecvfile_pid=$!
+    cd .. || exit 1
+    sleep 2
+
+    cd 2.ipn.tcpclv4 || exit 1
+    bpsendfile ipn:2.1 ipn:5.1 sendfile
+    cd .. || exit 1
+
+    ok=0
+    for _ in $(seq 1 90)
+    do
+        if [ -f 5.ipn.tcpclv4/testfile1 ] \
+        && [ "$(wc -c < 5.ipn.tcpclv4/testfile1 2>/dev/null)" -eq "$sent_size" ]
+        then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+
+    kill $bprecvfile_pid 2>/dev/null
+    wait $bprecvfile_pid 2>/dev/null
+
+    if [ "$ok" -eq 1 ] \
+    && [ "$(md5sum 5.ipn.tcpclv4/testfile1 | awk '{print $1}')" = "$sent_md5" ]
+    then
+        echo "SUCCESS: file delivered intact across two hops (MD5 match)."
+    else
+        echo "ERROR: relayed file missing or corrupted."
+        ls -l 5.ipn.tcpclv4/testfile1 2>/dev/null
+        fail=1
+    fi
+fi
+
+# origin SDR drain
+if [ $fail -eq 0 ]
+then
+    echo
+    echo "=== origin SDR drain ==="
+    sleep 3
+    cd 2.ipn.tcpclv4 || exit 1
+    count=$(bundle_count)
+    cd .. || exit 1
+    if [ "$count" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: node 2 source SDR clear."
+    else
+        echo "ERROR: node 2 source SDR still holds ${count} bundle(s)."
+        fail=1
+    fi
+fi
+
+echo
+echo "tcpclv4 three-node relay test completed (FAIL=$fail)."
+exit $fail

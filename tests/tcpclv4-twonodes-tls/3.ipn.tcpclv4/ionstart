@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+# Start ION node 3 (TLS); amroc_runtime.bprc is written by dotest with the
+# generated certificate paths substituted in.
+ionadmin	amroc.ionrc
+sleep 1
+ionsecadmin	amroc.ionsecrc
+sleep 1
+bpadmin		amroc_runtime.bprc
+sleep 1

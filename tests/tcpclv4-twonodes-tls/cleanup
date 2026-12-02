@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+# Clean up old ION state and test artifacts.
+# runtests invokes this before each run (and after a pass); it must stop any
+# lingering ION daemons and tcpclv4 processes, then remove artifacts.
+echo "Cleaning up old ION..."
+export ION_NODE_LIST_DIR="$PWD"
+
+# tcpclv4 is spawned by bpadmin and stopped by killm, but sweep it in case a
+# node did not shut down cleanly on a prior failure.
+pkill -9 -x tcpclv4 2>/dev/null
+pkill -9 -x lt-tcpclv4 2>/dev/null
+
+killm f
+
+rm -f ion_nodes
+rm -f ion.log ion-system.log
+rm -f 2.ipn.tcpclv4/ion.log 2.ipn.tcpclv4/testfile*
+rm -f 3.ipn.tcpclv4/ion.log 3.ipn.tcpclv4/testfile*
+rm -f 2.ipn.tcpclv4/amroc_runtime.bprc 3.ipn.tcpclv4/amroc_runtime.bprc
+rm -f 2.ipn.tcpclv4/*.sdr 3.ipn.tcpclv4/*.sdr
+rm -rf "${TMPDIR:-/tmp}"/tcpclv4-tls-*

@@ -1,0 +1,201 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) Two-Node TLS Test
+#
+# Bundles flow between two ION nodes over a TLS 1.3 TCPCLv4 session.  Each node
+# has its own EC certificate carrying its node ID as an id-on-bundleEID NODE-ID
+# (RFC 9174 4.4.4.3 / otherName 1.3.6.1.5.5.7.8.11); the two self-signed
+# certificates are concatenated into a trust file that both nodes load with -C,
+# so each authenticates the other.  Verifies:
+#   1. a bundle is delivered over TLS (not a plaintext fallback)
+#   2. TLS was actually negotiated (the session is not reported "no TLS")
+#   3. the peer's node ID is authenticated from its certificate
+#   4. the source SDR drains
+#
+# The certificate paths are generated at run time into a short directory and
+# substituted into each node's induct command (ION caps the induct command at a
+# 255-char SDR string).  This covers the positive TLS path; negative certificate
+# cases (missing / untrusted / expired / revoked) are out of scope.
+
+certdir="${TMPDIR:-/tmp}/tcpclv4-tls-$$"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: deliver a bundle over a mutually-authenticated TLS session."
+echo
+echo "########################################"
+
+fail=0
+
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+if ! command -v openssl >/dev/null 2>&1
+then
+    echo "openssl not found. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+bundle_count()
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+# Generate one EC certificate per node, each carrying its node ID.
+gen_cert()   # <nodeid> <crt> <key>
+{
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$3" -out "$2" -days 1 -nodes -subj "/CN=$1" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,\
+otherName:1.3.6.1.5.5.7.8.11;IA5:$1" \
+        -addext "extendedKeyUsage=serverAuth,clientAuth,1.3.6.1.5.5.7.3.35" \
+        >/dev/null 2>&1
+    [ -f "$2" ] && [ -f "$3" ]
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+rm -rf "$certdir"
+mkdir -p "$certdir" || { echo "SKIP: cannot create $certdir."; exit 2; }
+echo "Generating node certificates with NODE-IDs..."
+if ! gen_cert "ipn:2.0" "$certdir/n2.crt" "$certdir/n2.key" \
+|| ! gen_cert "ipn:3.0" "$certdir/n3.crt" "$certdir/n3.key"
+then
+    echo "SKIP: could not generate certificates (openssl 1.1.1+ needed)."
+    exit 2
+fi
+if ! openssl x509 -in "$certdir/n2.crt" -outform DER 2>/dev/null \
+        | od -An -v -tx1 | tr -d ' \n' | grep -q '06082b0601050507080b'
+then
+    echo "SKIP: openssl did not encode the id-on-bundleEID otherName."
+    exit 2
+fi
+cat "$certdir/n2.crt" "$certdir/n3.crt" > "$certdir/ca.pem"
+
+# Substitute each node's cert paths into a runtime bprc.
+subst_bprc()   # <nodedir> <crt> <key>
+{
+    sed -e "s#@CERT@#$2#g" -e "s#@KEY@#$3#g" -e "s#@CAFILE@#$certdir/ca.pem#g" \
+        "$1/amroc.bprc" > "$1/amroc_runtime.bprc"
+}
+subst_bprc 2.ipn.tcpclv4 "$certdir/n2.crt" "$certdir/n2.key"
+subst_bprc 3.ipn.tcpclv4 "$certdir/n3.crt" "$certdir/n3.key"
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+echo "Starting node 3 (receiver)..."
+cd 3.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 3 not started: aborting"; exit 1; }
+
+echo "Starting node 2 (sender)..."
+cd ../2.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 2 not started: aborting"; exit 1; }
+
+cd ../2.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+cd ../3.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+sleep 1
+
+echo "Waiting for tcpclv4 on both nodes..."
+if waitForLog "tcpclv4 is running" ../3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" ../2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on both nodes."
+else
+    echo "ERROR: tcpclv4 did not start on both nodes."
+    tail -20 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    tail -20 ../3.ipn.tcpclv4/ion.log 2>/dev/null
+    exit 1
+fi
+sleep 1
+
+echo
+echo "=== bundle over TLS ==="
+cd ../3.ipn.tcpclv4 || exit 1
+bpsink ipn:3.1 > testfile1 &
+bpsink_pid=$!
+sleep 1
+
+cd ../2.ipn.tcpclv4 || exit 1
+bpsource ipn:3.1 "Hello over TLS via tcpclv4"
+
+cd ../3.ipn.tcpclv4 || exit 1
+if waitForFileContent "Hello over TLS via tcpclv4" testfile1 15000
+then
+    echo "SUCCESS: bundle delivered over the session."
+else
+    echo "ERROR: bundle not delivered."
+    echo "--- node 3 ion.log ---"; tail -30 ion.log 2>/dev/null
+    echo "--- node 2 ion.log ---"; tail -30 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    fail=1
+fi
+
+kill $bpsink_pid 2>/dev/null
+wait $bpsink_pid 2>/dev/null
+cd .. || exit 1   # back to the test root for the log checks
+
+# TLS must actually have been negotiated, not a plaintext fallback.
+if [ $fail -eq 0 ]
+then
+    if grep -qE "tcpclv4 session established" 3.ipn.tcpclv4/ion.log \
+    && ! grep "tcpclv4 session established" 3.ipn.tcpclv4/ion.log \
+         | grep -q "no TLS"
+    then
+        echo "SUCCESS: session negotiated TLS (not a plaintext fallback)."
+    else
+        echo "ERROR: session did not negotiate TLS."
+        grep "tcpclv4 session established" 3.ipn.tcpclv4/ion.log | tail -3
+        fail=1
+    fi
+fi
+
+# The peer's node ID must be authenticated from its certificate.
+if [ $fail -eq 0 ]
+then
+    if grep -qiE "node id authenticated|authenticated from the certificate" \
+        3.ipn.tcpclv4/ion.log
+    then
+        echo "SUCCESS: peer node ID authenticated from certificate."
+    else
+        echo "ERROR: peer node ID was not authenticated."
+        grep -iE "node id|authenticat|certificate" 3.ipn.tcpclv4/ion.log \
+            | tail -5
+        fail=1
+    fi
+fi
+
+if [ $fail -eq 0 ]
+then
+    cd 2.ipn.tcpclv4 || exit 1
+    sleep 2
+    count=$(bundle_count)
+    if [ "$count" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: source SDR clear after TLS transfer."
+    else
+        echo "ERROR: source SDR still holds ${count} bundle(s)."
+        fail=1
+    fi
+fi
+
+echo
+echo "tcpclv4 two-node TLS test completed (FAIL=$fail)."
+exit $fail

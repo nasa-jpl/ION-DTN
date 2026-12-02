@@ -1,0 +1,162 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) Keepalive / Idle-Timeout Test
+#
+# Both nodes run with a short keepalive (-K 5) and idle timeout (-t 10).  Per
+# RFC 9174 6.2 an idle session -- one carrying nothing but KEEPALIVEs -- is
+# terminated after the idle timeout, so this verifies the liveness design the
+# way tcpclv4 implements it:
+#
+#   Phase A: a bundle is delivered (session up).
+#   Phase B: the session sits idle past the idle timeout and tcpclv4 tears it
+#            down (logs "terminating idle session").
+#   Phase C: a second bundle re-establishes the session and is delivered -- the
+#            sender re-dials after an idle teardown.
+#
+#   Node 2 (ipn:2)  --tcpclv4-->  Node 3 (ipn:3)
+
+keepalive=5
+idle=10
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: idle session torn down after ${idle}s, then a new bundle"
+echo "    re-establishes the session and is delivered."
+echo
+echo "########################################"
+
+fail=0
+
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+bundle_count()
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+echo "Starting node 3..."
+cd 3.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 3 not started: aborting"; exit 1; }
+
+echo "Starting node 2..."
+cd ../2.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 2 not started: aborting"; exit 1; }
+
+cd ../2.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+cd ../3.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+sleep 1
+
+echo "Waiting for tcpclv4 on both nodes..."
+if waitForLog "tcpclv4 is running" ../3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" ../2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on both nodes."
+else
+    echo "ERROR: tcpclv4 did not start on both nodes."
+    tail -20 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    tail -20 ../3.ipn.tcpclv4/ion.log 2>/dev/null
+    exit 1
+fi
+sleep 1
+
+# Phase A: first bundle establishes the session
+echo
+echo "=== Phase A: establish session ==="
+cd ../3.ipn.tcpclv4 || exit 1
+bpsink ipn:3.1 > testfile1 &
+bpsink_pid=$!
+sleep 1
+
+cd ../2.ipn.tcpclv4 || exit 1
+bpsource ipn:3.1 "keepalive phase A"
+cd ../3.ipn.tcpclv4 || exit 1
+if waitForFileContent "keepalive phase A" testfile1 15000
+then
+    echo "SUCCESS: session established, first bundle delivered."
+else
+    echo "ERROR: first bundle not delivered."
+    fail=1
+fi
+
+# Phase B: idle past the timeout, expect teardown
+if [ $fail -eq 0 ]
+then
+    echo
+    echo "=== Phase B: idle for > ${idle}s, expect idle teardown ==="
+    # Wait the idle timeout plus a keepalive interval of margin.
+    if waitForLog "terminating idle session" ../3.ipn.tcpclv4/ion.log \
+            $(( (idle + keepalive + 10) * 1000 )) \
+    || waitForLog "terminating idle session" ../2.ipn.tcpclv4/ion.log 1000
+    then
+        echo "SUCCESS: idle session torn down by the idle timeout."
+    else
+        echo "ERROR: idle session was not torn down within the timeout."
+        echo "--- node 3 ion.log (tail) ---"
+        grep -iE "tcpclv4|idle|session" ../3.ipn.tcpclv4/ion.log | tail -10
+        fail=1
+    fi
+fi
+
+# Phase C: new bundle must reconnect and deliver
+if [ $fail -eq 0 ]
+then
+    echo
+    echo "=== Phase C: reconnect on new traffic ==="
+    cd ../2.ipn.tcpclv4 || exit 1
+    bpsource ipn:3.1 "keepalive phase C"
+    cd ../3.ipn.tcpclv4 || exit 1
+    if waitForFileContent "keepalive phase C" testfile1 15000
+    then
+        echo "SUCCESS: session re-established, second bundle delivered."
+    else
+        echo "ERROR: second bundle not delivered after idle teardown."
+        echo "--- node 2 ion.log (tail) ---"; tail -20 ../2.ipn.tcpclv4/ion.log
+        fail=1
+    fi
+fi
+
+kill $bpsink_pid 2>/dev/null
+wait $bpsink_pid 2>/dev/null
+
+if [ $fail -eq 0 ]
+then
+    cd ../2.ipn.tcpclv4 || exit 1
+    sleep 2
+    count=$(bundle_count)
+    if [ "$count" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: source SDR clear."
+    else
+        echo "ERROR: source SDR still holds ${count} bundle(s)."
+        fail=1
+    fi
+fi
+
+echo
+echo "tcpclv4 keepalive/idle-timeout test completed (FAIL=$fail)."
+exit $fail

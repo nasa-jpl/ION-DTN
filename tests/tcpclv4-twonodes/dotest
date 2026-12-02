@@ -1,0 +1,246 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) Two-Node End-to-End Test
+#
+# Bundles flow between two separate ION nodes over a TCPCLv4 session carried by
+# the in-tree tcpclv4 convergence layer:
+#
+#   Node 2 (ipn:2)  --tcpclv4-->  Node 3 (ipn:3)
+#
+# Each node's induct launches one tcpclv4 listening on its own host:port; node
+# 2's egress plan cites node 3's host:port as a tcpclv4 outduct, so node 2's
+# daemon dials node 3 and reuses that one bidirectional session.  Unlike the
+# tcp4 prototype there is no bridge process: tcpclv4 is an ordinary ION CL
+# spawned by bpadmin.
+#
+# Verifies:
+#   1. A small bundle is delivered (bpsource -> bpsink).
+#   2. A 200KB bundle is delivered intact over several XFER_SEGMENTs (bpsendfile
+#      -> bprecvfile, MD5 match).
+#   3. The source SDR drains after each transfer (XFER_ACK -> BP
+#      transmit-success -> bundle released).
+
+configfiles=" \
+./global.ionrc \
+./2.ipn.tcpclv4/amroc.ionrc \
+./2.ipn.tcpclv4/amroc.ionconfig \
+./2.ipn.tcpclv4/amroc.bprc \
+./3.ipn.tcpclv4/amroc.ionrc \
+./3.ipn.tcpclv4/amroc.ionconfig \
+./3.ipn.tcpclv4/amroc.bprc \
+"
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Deliver bundles between two ION nodes over tcpclv4 (TCPCLv4)."
+echo
+echo "CONFIG: Two-node configuration:"
+echo
+for n in $configfiles
+do
+    echo "$n:"
+    cat "$n"
+    echo "# EOF"
+    echo
+done
+echo "OUTPUT: Two test cases: a small text bundle and a 200KB file."
+echo
+echo "########################################"
+
+fail=0
+
+# Dependency check (exit 2 = skip): tcpclv4 is built only with --enable-tcpclv4.
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+# Report count of bundles still queued in the node's SDR.
+bundle_count()
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+# Start node 3 (receiver) first so its listener is up before node 2 dials.
+echo "Starting node 3 (receiver)..."
+cd 3.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+if [ "$?" -ne 2 ]
+then
+    echo "Node 3 not started: aborting test"
+    exit 1
+fi
+echo "Node 3 started."
+
+echo "Starting node 2 (sender)..."
+cd ../2.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+if [ "$?" -ne 2 ]
+then
+    echo "Node 2 not started: aborting test"
+    exit 1
+fi
+echo "Node 2 started."
+
+# Apply the shared contact/range topology to both nodes.
+cd ../2.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+cd ../3.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+sleep 1
+
+# Both inducts must have spawned a tcpclv4.
+echo "Waiting for tcpclv4 on both nodes..."
+if waitForLog "tcpclv4 is running" ../3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" ../2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on both nodes."
+else
+    echo "ERROR: tcpclv4 did not start on both nodes."
+    echo "--- node 2 ion.log ---"; tail -20 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    echo "--- node 3 ion.log ---"; tail -20 ../3.ipn.tcpclv4/ion.log 2>/dev/null
+    exit 1
+fi
+sleep 1
+
+# Test case 1: small bundle
+echo
+echo "=== Test case 1: small bundle ==="
+cd ../3.ipn.tcpclv4 || exit 1
+bpsink ipn:3.1 > testfile1 &
+bpsink_pid=$!
+sleep 1
+
+cd ../2.ipn.tcpclv4 || exit 1
+echo "Sending small bundle from node 2 to ipn:3.1..."
+bpsource ipn:3.1 "Hello from node 2 via tcpclv4"
+
+cd ../3.ipn.tcpclv4 || exit 1
+if waitForFileContent "Hello from node 2 via tcpclv4" testfile1 10000
+then
+    echo "SUCCESS: small bundle delivered."
+else
+    echo "ERROR: small bundle not received."
+    echo "--- node 3 ion.log ---"; tail -30 ion.log 2>/dev/null
+    echo "--- node 2 ion.log ---"; tail -30 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    fail=1
+fi
+
+kill $bpsink_pid 2>/dev/null
+wait $bpsink_pid 2>/dev/null
+
+if [ $fail -eq 0 ]
+then
+    cd ../2.ipn.tcpclv4 || exit 1
+    sleep 2
+    count=$(bundle_count)
+    if [ "$count" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: source SDR clear after small bundle."
+    else
+        echo "ERROR: source SDR still holds ${count} bundle(s)."
+        bplist count
+        fail=1
+    fi
+fi
+
+# Test case 2: 200KB file over several segments
+if [ $fail -eq 0 ]
+then
+    echo
+    echo "=== Test case 2: 200KB file (multi-segment transfer) ==="
+    # A 200KB bundle exceeds the default 64KB Segment MRU (-S), so it crosses as
+    # several XFER_SEGMENTs.  The bundle size itself is not capped here: the
+    # default acquisition window is 256KB but a transfer is never held whole,
+    # and the advertised Transfer MRU defaults to the node's reception budget.
+    cd ../2.ipn.tcpclv4 || exit 1
+    dd if=/dev/urandom of=testfile_200k bs=1024 count=200 2>/dev/null
+    sent_size=$(wc -c < testfile_200k)
+    sent_md5=$(md5sum testfile_200k | awk '{print $1}')
+    echo "Test file: ${sent_size} bytes, MD5=${sent_md5}"
+
+    cd ../3.ipn.tcpclv4 || exit 1
+    rm -f testfile[0-9]*
+    bprecvfile ipn:3.1 1 &
+    bprecvfile_pid=$!
+    sleep 2
+
+    cd ../2.ipn.tcpclv4 || exit 1
+    echo "Sending 200KB file from node 2 to ipn:3.1..."
+    bpsendfile ipn:2.1 ipn:3.1 testfile_200k
+
+    cd ../3.ipn.tcpclv4 || exit 1
+    recv_ok=0
+    for _ in $(seq 1 60)
+    do
+        if [ -f testfile1 ] \
+        && [ "$(wc -c < testfile1 2>/dev/null)" -eq "$sent_size" ]
+        then
+            recv_ok=1
+            break
+        fi
+        sleep 1
+    done
+
+    if [ "$recv_ok" -eq 1 ]
+    then
+        recv_md5=$(md5sum testfile1 | awk '{print $1}')
+        if [ "$recv_md5" = "$sent_md5" ]
+        then
+            echo "SUCCESS: 200KB file delivered intact (MD5 match)."
+        else
+            echo "ERROR: 200KB file checksum mismatch."
+            echo "  sent ${sent_md5}, received ${recv_md5}"
+            fail=1
+        fi
+    else
+        echo "ERROR: 200KB file not received."
+        ls -l testfile* 2>/dev/null
+        echo "--- node 3 ion.log ---"
+        tail -30 ion.log 2>/dev/null
+        echo "--- node 2 ion.log ---"
+        tail -30 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+        fail=1
+    fi
+
+    kill $bprecvfile_pid 2>/dev/null
+    wait $bprecvfile_pid 2>/dev/null
+
+    if [ $fail -eq 0 ]
+    then
+        cd ../2.ipn.tcpclv4 || exit 1
+        sleep 2
+        count=$(bundle_count)
+        if [ "$count" -eq 0 ] 2>/dev/null
+        then
+            echo "SUCCESS: source SDR clear after 200KB file."
+        else
+            echo "ERROR: source SDR still holds ${count} bundle(s)."
+            bplist count
+            fail=1
+        fi
+    fi
+fi
+
+# No teardown: runtests runs ./cleanup before each test and after a pass, but
+# leaves state after a failure for diagnosis.
+echo
+echo "tcpclv4 two-node test completed (FAIL=$fail)."
+exit $fail
