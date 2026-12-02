@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 pkill -9 -x tcpclv4 2>/dev/null
 pkill -9 -f "peer.py" 2>/dev/null
 ionstop >/dev/null 2>&1

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # SPDX-FileCopyrightText: 2026 Sebastian Jennen
 #
@@ -46,6 +46,8 @@
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
 trap 'killm f >/dev/null 2>&1' EXIT
 
 TCP_PORT="${TCPCLV4_PORT:-4759}"
@@ -70,10 +72,10 @@ fail() { echo "FAILURE: $1"; FAIL=1; }
 pass() { echo "  PASS: $1"; }
 
 for t in tcpclv4 bpsendfile python3; do
-	if ! command -v "$t" >/dev/null 2>&1; then
-		echo "SKIP: '$t' not found."
-		exit 2
-	fi
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
 done
 
 echo "Killing old ION..."
@@ -83,56 +85,56 @@ pkill -9 -x tcpclv4 2>/dev/null
 sleep 1
 rm -f ion.log peer.out sendfile testfile*
 
-head -c 1024 /dev/urandom | base64 | head -c 1024 > sendfile
+dd if=/dev/urandom of=sendfile bs=1024 count=1 2>/dev/null
 
 # Bring the node up with the given tcpclv4 command line.  ION caps an
 # induct command at 255 characters and 11 arguments, so the command lines
 # here stay short (see the loopback test, which checks those limits).
 start_node()
 {
-	sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|PEERDUCT|${PEERDUCT}|g" \
-		-e "s|CLICMD|$1|g" \
-		"${CONFIGDIR}/proto.bprc" > "${CONFIGDIR}/proto_runtime.bprc"
-	sed -e "s|PEERDUCT|${PEERDUCT}|g" \
-		"${CONFIGDIR}/proto.ipnrc" > "${CONFIGDIR}/proto_runtime.ipnrc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|PEERDUCT|${PEERDUCT}|g" \
+        -e "s|CLICMD|$1|g" \
+        "${CONFIGDIR}/proto.bprc" > "${CONFIGDIR}/proto_runtime.bprc"
+    sed -e "s|PEERDUCT|${PEERDUCT}|g" \
+        "${CONFIGDIR}/proto.ipnrc" > "${CONFIGDIR}/proto_runtime.ipnrc"
 
-	killm f >/dev/null 2>&1
-	sleep 1
-	: > ion.log
-	ionadmin "${CONFIGDIR}/proto.ionrc" >/dev/null 2>&1
-	sleep 1
-	bpadmin "${CONFIGDIR}/proto_runtime.bprc" >/dev/null 2>&1
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		pgrep -x tcpclv4 >/dev/null && break
-		sleep 1
-	done
-	sleep 2
-	if ! pgrep -x tcpclv4 >/dev/null; then
-		echo "ERROR: daemon did not start."
-		tail -20 ion.log 2>/dev/null
-		return 1
-	fi
-	return 0
+    killm f >/dev/null 2>&1
+    sleep 1
+    : > ion.log
+    ionadmin "${CONFIGDIR}/proto.ionrc" >/dev/null 2>&1
+    sleep 1
+    bpadmin "${CONFIGDIR}/proto_runtime.bprc" >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x tcpclv4 >/dev/null && break
+        sleep 1
+    done
+    sleep 2
+    if ! pgrep -x tcpclv4 >/dev/null; then
+        echo "ERROR: daemon did not start."
+        tail -20 ion.log 2>/dev/null
+        return 1
+    fi
+    return 0
 }
 
 stop_node()
 {
-	pkill -9 -x tcpclv4 2>/dev/null
-	sleep 1
-	ionstop >/dev/null 2>&1
-	sleep 1
-	killm f >/dev/null 2>&1
+    pkill -9 -x tcpclv4 2>/dev/null
+    sleep 1
+    ionstop >/dev/null 2>&1
+    sleep 1
+    killm f >/dev/null 2>&1
 }
 
 # Run the peer, keeping its output for the assertions below.
 peer_run()
 {
-	python3 "$PEER" "$@" > peer.out 2>peer.err
-	PEER_RC=$?
-	sed 's/^/    peer: /' peer.out
-	if [ -s peer.err ]; then
-		sed 's/^/    peer: /' peer.err
-	fi
+    python3 "$PEER" "$@" > peer.out 2>peer.err
+    PEER_RC=$?
+    sed 's/^/    peer: /' peer.out
+    if [ -s peer.err ]; then
+        sed 's/^/    peer: /' peer.err
+    fi
 }
 
 peer_said() { grep -q "^RESULT: $1$" peer.out; }
@@ -144,29 +146,29 @@ start_node "tcpclv4 -T none -E none -L 2" || { stop_node; exit 1; }
 peer_run msgreject 127.0.0.1 "$TCP_PORT"
 
 if [ "$PEER_RC" != 0 ]; then
-	fail "the peer could not complete the MSG_REJECT exchange."
+    fail "the peer could not complete the MSG_REJECT exchange."
 fi
 if grep -q "got MSG_REJECT" ion.log; then
-	pass "the rejection was reported in the log."
+    pass "the rejection was reported in the log."
 else
-	fail "no MSG_REJECT was reported in the log."
+    fail "no MSG_REJECT was reported in the log."
 fi
 # RFC 9174 5.1.2: never answer a MSG_REJECT with a MSG_REJECT.
 if [ "$(peer_value harmless_reject_answer)" = "MSG_REJECT" ]; then
-	fail "a MSG_REJECT was answered with a MSG_REJECT."
+    fail "a MSG_REJECT was answered with a MSG_REJECT."
 else
-	pass "no MSG_REJECT came back ($(peer_value harmless_reject_answer))."
+    pass "no MSG_REJECT came back ($(peer_value harmless_reject_answer))."
 fi
 if [ "$(peer_value harmless_reject_answer)" = "none" ]; then
-	pass "a rejection of an unrelated message left the session up."
+    pass "a rejection of an unrelated message left the session up."
 else
-	fail "the session did not survive a harmless MSG_REJECT \
+    fail "the session did not survive a harmless MSG_REJECT \
 ($(peer_value harmless_reject_answer))."
 fi
 if [ "$(peer_value transfer_reject_answer)" = "SESS_TERM" ]; then
-	pass "a rejection of XFER_SEGMENT ended the session cleanly."
+    pass "a rejection of XFER_SEGMENT ended the session cleanly."
 else
-	fail "a rejected XFER_SEGMENT did not end the session \
+    fail "a rejected XFER_SEGMENT did not end the session \
 ($(peer_value transfer_reject_answer))."
 fi
 stop_node
@@ -185,24 +187,24 @@ bpsendfile ipn:1.1 ipn:2.1 sendfile >/dev/null 2>&1
 wait $PEER_JOB
 
 if peer_said "first_transfer=yes"; then
-	pass "the bundle reached the peer as a transfer."
+    pass "the bundle reached the peer as a transfer."
 else
-	fail "no transfer reached the peer."
+    fail "no transfer reached the peer."
 fi
 if peer_said "retried_after_plain_refusal=yes"; then
-	pass "an ordinary refusal left the bundle to be offered again."
+    pass "an ordinary refusal left the bundle to be offered again."
 else
-	fail "a refused bundle was not offered again."
+    fail "a refused bundle was not offered again."
 fi
 if peer_said "retried_after_completed=no"; then
-	pass "a Completed refusal ended the bundle's retransmission."
+    pass "a Completed refusal ended the bundle's retransmission."
 else
-	fail "a bundle refused as Completed was offered again."
+    fail "a bundle refused as Completed was offered again."
 fi
 if grep -q "already completed" ion.log; then
-	pass "the Completed refusal was reported in the log."
+    pass "the Completed refusal was reported in the log."
 else
-	fail "the Completed refusal was not reported in the log."
+    fail "the Completed refusal was not reported in the log."
 fi
 stop_node
 
@@ -212,23 +214,23 @@ start_node "tcpclv4 -T none -E none -L 2" || { stop_node; exit 1; }
 peer_run nodeid 127.0.0.1 "$TCP_PORT" dtn://peer-b/ 4
 
 if peer_said "established=yes"; then
-	pass "the session with a dtn node ID was established."
+    pass "the session with a dtn node ID was established."
 else
-	fail "a session with a dtn node ID could not be established."
+    fail "a session with a dtn node ID could not be established."
 fi
 if grep "session established" ion.log | grep -q "dtn://peer-b/"; then
-	pass "the dtn node ID was recorded for the session."
+    pass "the dtn node ID was recorded for the session."
 else
-	fail "the dtn node ID was not recorded ($(grep -o \
-		'session established.*' ion.log | tail -1))."
+    fail "the dtn node ID was not recorded ($(grep -o \
+        'session established.*' ion.log | tail -1))."
 fi
 # The point of keying on the node ID rather than on an ipn node number:
 # without it a dtn peer can never be selected to carry bundles out.
 if grep "session established" ion.log | grep "dtn://peer-b/" \
-		| grep -q "bidirectional"; then
-	pass "a dtn peer can carry bundles outward."
+        | grep -q "bidirectional"; then
+    pass "a dtn peer can carry bundles outward."
 else
-	fail "a dtn peer was marked inbound only."
+    fail "a dtn peer was marked inbound only."
 fi
 stop_node
 
@@ -238,16 +240,16 @@ start_node "tcpclv4 -T none -E none -L 8" || { stop_node; exit 1; }
 peer_run stall 127.0.0.1 "$TCP_PORT" 7
 
 if [ "$(peer_value refused)" -gt 0 ] 2>/dev/null; then
-	pass "connections past the cap were closed ($(peer_value refused) \
+    pass "connections past the cap were closed ($(peer_value refused) \
 of 7)."
 else
-	fail "no connection was refused; one address held \
+    fail "no connection was refused; one address held \
 $(peer_value held) negotiating sessions."
 fi
 if grep -q "too many sessions being negotiated" ion.log; then
-	pass "the refusal was reported in the log."
+    pass "the refusal was reported in the log."
 else
-	fail "the refusal was not reported in the log."
+    fail "the refusal was not reported in the log."
 fi
 stop_node
 
@@ -257,20 +259,20 @@ start_node "tcpclv4 -T none -E none -L 2" || { stop_node; exit 1; }
 peer_run busy 127.0.0.1 "$TCP_PORT" 2
 
 if [ "$(peer_value established)" = "2" ]; then
-	pass "the node took its two sessions."
+    pass "the node took its two sessions."
 else
-	fail "the node did not establish two sessions."
+    fail "the node did not establish two sessions."
 fi
 if [ "$(peer_value over_limit)" = "busy" ]; then
-	pass "the session past the limit got SESS_TERM 'Busy'."
+    pass "the session past the limit got SESS_TERM 'Busy'."
 else
-	fail "the session past the limit got '$(peer_value over_limit)' \
+    fail "the session past the limit got '$(peer_value over_limit)' \
 rather than SESS_TERM 'Busy'."
 fi
 if grep -q "too many sessions open" ion.log; then
-	pass "the refusal was reported in the log."
+    pass "the refusal was reported in the log."
 else
-	fail "the refusal was not reported in the log."
+    fail "the refusal was not reported in the log."
 fi
 stop_node
 
@@ -294,22 +296,22 @@ sed 's/^/    peer: /' peer.out
 ATTEMPTS=$(peer_value attempts)
 GAP=$(peer_value largest_gap)
 if [ "${ATTEMPTS:-0}" -gt 0 ] 2>/dev/null; then
-	pass "the node dialled the peer ($ATTEMPTS times in 40 s)."
+    pass "the node dialled the peer ($ATTEMPTS times in 40 s)."
 else
-	fail "the node never dialled the peer."
+    fail "the node never dialled the peer."
 fi
 # Exponential backoff reaches gaps no fixed retry interval produces.
 if awk "BEGIN {exit !(${GAP:-0} >= 8)}"; then
-	pass "the delay grew between attempts (largest gap ${GAP}s)."
+    pass "the delay grew between attempts (largest gap ${GAP}s)."
 else
-	fail "the delay did not grow (largest gap ${GAP}s in $ATTEMPTS \
+    fail "the delay did not grow (largest gap ${GAP}s in $ATTEMPTS \
 attempts); the backoff is being reset by a connection that never \
 became a session."
 fi
 if [ "${ATTEMPTS:-99}" -le 10 ] 2>/dev/null; then
-	pass "the node did not spin on the unreachable peer."
+    pass "the node did not spin on the unreachable peer."
 else
-	fail "the node made $ATTEMPTS attempts in 40 s."
+    fail "the node made $ATTEMPTS attempts in 40 s."
 fi
 stop_node
 
@@ -324,29 +326,29 @@ start_node "tcpclv4 -T none -E none" || { stop_node; exit 1; }
 peer_run badnodeid 127.0.0.1 "$TCP_PORT"
 
 if [ "$PEER_RC" != 0 ]; then
-	fail "the peer could not complete the malformed node ID exchange."
+    fail "the peer could not complete the malformed node ID exchange."
 fi
 if [ "$(peer_value refused)" = "$(peer_value malformed)" ]; then
-	pass "all $(peer_value malformed) malformed node IDs were refused \
+    pass "all $(peer_value malformed) malformed node IDs were refused \
 with SESS_TERM \"Contact Failure\"."
 else
-	fail "only $(peer_value refused) of $(peer_value malformed) \
+    fail "only $(peer_value refused) of $(peer_value malformed) \
 malformed node IDs were refused."
 fi
 if [ "$(peer_value well_formed_after)" = "yes" ]; then
-	pass "a well-formed node ID established a session afterwards."
+    pass "a well-formed node ID established a session afterwards."
 else
-	fail "no session could be established after the refusals."
+    fail "no session could be established after the refusals."
 fi
 if grep -q "got a malformed node ID" ion.log; then
-	pass "the refusals were reported in the log."
+    pass "the refusals were reported in the log."
 else
-	fail "no malformed node ID was reported in the log."
+    fail "no malformed node ID was reported in the log."
 fi
 if grep -q "forged" ion.log; then
-	fail "a malformed node ID reached the log."
+    fail "a malformed node ID reached the log."
 else
-	pass "no malformed node ID reached the log."
+    pass "no malformed node ID reached the log."
 fi
 stop_node
 
@@ -362,40 +364,40 @@ peer_run empty 127.0.0.1 "$TCP_PORT"
 
 # XFER_REFUSE reason 4 is "Not Acceptable".
 if [ "$(peer_value single_empty)" = "refused-4" ]; then
-	pass "an empty first transfer was refused as Not Acceptable."
+    pass "an empty first transfer was refused as Not Acceptable."
 else
-	fail "an empty first transfer got '$(peer_value single_empty)'."
+    fail "an empty first transfer got '$(peer_value single_empty)'."
 fi
 if [ "$(peer_value split_empty)" = "refused-4" ]; then
-	pass "a transfer of empty segments was refused as Not Acceptable."
+    pass "a transfer of empty segments was refused as Not Acceptable."
 else
-	fail "a transfer of empty segments got '$(peer_value split_empty)'."
+    fail "a transfer of empty segments got '$(peer_value split_empty)'."
 fi
 if [ "$(peer_value after)" = "acked-32" ]; then
-	pass "the session took a transfer with data afterwards."
+    pass "the session took a transfer with data afterwards."
 else
-	fail "a transfer after the refusals got '$(peer_value after)'."
+    fail "a transfer after the refusals got '$(peer_value after)'."
 fi
 if [ "$(peer_value term_reply)" = "SESS_TERM" ]; then
-	pass "the session ended cleanly."
+    pass "the session ended cleanly."
 else
-	fail "the session did not end cleanly ($(peer_value term_reply))."
+    fail "the session did not end cleanly ($(peer_value term_reply))."
 fi
 if pgrep -x tcpclv4 >/dev/null; then
-	pass "the daemon survived."
+    pass "the daemon survived."
 else
-	fail "the daemon is gone."
-	tail -20 ion.log
+    fail "the daemon is gone."
+    tail -20 ion.log
 fi
 if grep -q "Assertion failed" ion.log; then
-	fail "an empty transfer reached BP."
+    fail "an empty transfer reached BP."
 else
-	pass "no empty transfer reached BP."
+    pass "no empty transfer reached BP."
 fi
 if grep -q "got an empty transfer" ion.log; then
-	pass "the refusals were reported in the log."
+    pass "the refusals were reported in the log."
 else
-	fail "no empty transfer was reported in the log."
+    fail "no empty transfer was reported in the log."
 fi
 stop_node
 
@@ -411,22 +413,22 @@ start_node "tcpclv4 -T none -E none -M 100000:16384" || { stop_node; exit 1; }
 peer_run oversize 127.0.0.1 "$TCP_PORT" ipn:2.0 100000
 
 if [ "$PEER_RC" != 0 ]; then
-	fail "the peer could not complete the oversize exchange."
+    fail "the peer could not complete the oversize exchange."
 fi
 if [ "$(peer_value announced_refused)" = "yes" ]; then
-	pass "a transfer announcing an over-large length was refused."
+    pass "a transfer announcing an over-large length was refused."
 else
-	fail "an over-large Transfer Length was not refused."
+    fail "an over-large Transfer Length was not refused."
 fi
 if [ "$(peer_value unannounced_refused)" = "yes" ]; then
-	pass "a transfer that ran past the MRU was refused part way."
+    pass "a transfer that ran past the MRU was refused part way."
 else
-	fail "a transfer past the MRU was not refused."
+    fail "a transfer past the MRU was not refused."
 fi
 if [ "$(peer_value session_usable_after_refusal)" = "yes" ]; then
-	pass "the session still carried a transfer within the MRU."
+    pass "the session still carried a transfer within the MRU."
 else
-	fail "the session did not survive the refusal."
+    fail "the session did not survive the refusal."
 fi
 stop_node
 
@@ -442,18 +444,18 @@ start_node "tcpclv4 -T none -E none -M 0:16384" || { stop_node; exit 1; }
 peer_run cutshort 127.0.0.1 "$TCP_PORT" ipn:2.0 65536
 
 if [ "$PEER_RC" != 0 ]; then
-	fail "the peer could not complete the cut-short exchange."
+    fail "the peer could not complete the cut-short exchange."
 fi
 if [ "$(peer_value session_after_cut_short)" = "yes" ]; then
-	pass "a later session carried a transfer to completion \
+    pass "a later session carried a transfer to completion \
 (cut short after $(peer_value cut_short_after) octets)."
 else
-	fail "the node did not recover from a transfer cut short."
+    fail "the node did not recover from a transfer cut short."
 fi
 if grep -q "can't acquire bundle" ion.log; then
-	fail "the abandoned acquisition was reported as an error."
+    fail "the abandoned acquisition was reported as an error."
 else
-	pass "the abandoned transfer was not reported as a failure."
+    pass "the abandoned transfer was not reported as a failure."
 fi
 stop_node
 
@@ -469,23 +471,23 @@ start_node "tcpclv4 -T none -E none -M 0:60000000" || { stop_node; exit 1; }
 peer_run exhausted 127.0.0.1 "$TCP_PORT"
 
 if [ "$PEER_RC" != 0 ]; then
-	fail "the peer could not complete the exchange."
+    fail "the peer could not complete the exchange."
 fi
 if [ "$(peer_value after_sess_init)" = "resource-exhaustion" ]; then
-	pass "the session was turned down with \"Resource Exhaustion\"."
+    pass "the session was turned down with \"Resource Exhaustion\"."
 else
-	fail "the session was not turned down with \"Resource Exhaustion\"\
+    fail "the session was not turned down with \"Resource Exhaustion\"\
  ($(peer_value after_sess_init))."
 fi
 if grep -q "no memory for a session's acquisition windows" ion.log; then
-	pass "the shortage was reported in the log."
+    pass "the shortage was reported in the log."
 else
-	fail "the shortage was not reported in the log."
+    fail "the shortage was not reported in the log."
 fi
 if pgrep -x tcpclv4 >/dev/null; then
-	pass "the daemon carried on."
+    pass "the daemon carried on."
 else
-	fail "the daemon did not survive the shortage."
+    fail "the daemon did not survive the shortage."
 fi
 stop_node
 

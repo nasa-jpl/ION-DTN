@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # SPDX-FileCopyrightText: 2026 Sebastian Jennen
 #
@@ -24,6 +24,8 @@
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
 trap 'killm f >/dev/null 2>&1' EXIT
 
 TCP_PORT="${TCPCLV4_PORT:-4758}"
@@ -56,25 +58,20 @@ fail() { echo "FAILURE: $1"; FAIL=1; }
 # out.
 await_file()
 {
-	local src="$1"
-	local cap="${2:-6}"
-	local marker="$3"
-	local i
+    _af_src="$1"
+    _af_marker="${3:-}"
+    waitForPredicate _af_done $((${2:-6} * 1000)) 100 2>/dev/null
+    [ -f testfile1 ] && cmp -s "$_af_src" testfile1
+}
 
-	for i in $(seq 1 $((cap * 10))); do
-		if [ -f testfile1 ] && cmp -s "$src" testfile1; then
-			return 0
-		fi
-
-		if [ -n "$marker" ] && grep -q "$marker" ion.log 2>/dev/null
-		then
-			return 1
-		fi
-
-		sleep 0.1
-	done
-
-	return 1
+# True once the copy is complete, or the marker says it is not coming.
+# It is called through waitForPredicate.
+# shellcheck disable=SC2317
+_af_done()
+{
+    { [ -f testfile1 ] && cmp -s "$_af_src" testfile1; } ||
+        { [ -n "$_af_marker" ] &&
+            grep -q "$_af_marker" ion.log 2>/dev/null; }
 }
 
 # The daemon is ready when it says so in the log, rather than after a
@@ -82,21 +79,14 @@ await_file()
 # check then reports.
 await_running()
 {
-	local i
-
-	for i in $(seq 1 50); do
-		grep -q "tcpclv4 is running" ion.log 2>/dev/null && return 0
-		sleep 0.1
-	done
-
-	return 1
+    waitForLog "tcpclv4 is running" ion.log 5000 2>/dev/null
 }
 
 for t in tcpclv4 openssl bpsendfile bprecvfile; do
-	if ! command -v "$t" >/dev/null 2>&1; then
-		echo "SKIP: '$t' not found."
-		exit 2
-	fi
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
 done
 
 echo "Killing old ION..."
@@ -112,50 +102,50 @@ mkdir -p "$CERTDIR" || { echo "SKIP: cannot create $CERTDIR."; exit 2; }
 # but says nothing about any node ID.
 echo "Generating a certificate with no NODE-ID..."
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-	-keyout "$KEY" -out "$CERT" -days 1 -nodes -subj "/CN=localhost" \
-	-addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
-	-addext "extendedKeyUsage=serverAuth,clientAuth,1.3.6.1.5.5.7.3.35" \
-	>/dev/null 2>&1
+    -keyout "$KEY" -out "$CERT" -days 1 -nodes -subj "/CN=localhost" \
+    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+    -addext "extendedKeyUsage=serverAuth,clientAuth,1.3.6.1.5.5.7.3.35" \
+    >/dev/null 2>&1
 if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
-	echo "SKIP: could not generate a certificate."
-	exit 2
+    echo "SKIP: could not generate a certificate."
+    exit 2
 fi
-if openssl x509 -in "$CERT" -outform DER 2>/dev/null | xxd -p | tr -d '\n' \
-		| grep -q '06082b0601050507080b'; then
-	echo "SKIP: certificate unexpectedly carries a NODE-ID."
-	exit 2
+if openssl x509 -in "$CERT" -outform DER 2>/dev/null |
+        od -A n -t x1 | tr -d ' \n' | grep -q '06082b0601050507080b'; then
+    echo "SKIP: certificate unexpectedly carries a NODE-ID."
+    exit 2
 fi
 
-head -c 512 /dev/urandom | base64 | head -c 512 > sendfile
+dd if=/dev/urandom of=sendfile bs=512 count=1 2>/dev/null
 
 # Bring the node up with the given tcpclv4 command line.
 start_node()
 {
-	sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|CLICMD|$1|g" \
-		-e "s|config/loopback.ipnrc|config/loopback_runtime.ipnrc|g" \
-		"${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
-	sed -e "s|TCPDUCT|${TCPDUCT}|g" \
-		"${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|CLICMD|$1|g" \
+        -e "s|config/loopback.ipnrc|config/loopback_runtime.ipnrc|g" \
+        "${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+        "${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
 
-	killm f >/dev/null 2>&1
-	sleep 1
-	ionadmin "${CONFIGDIR}/loopback.ionrc" >/dev/null 2>&1
-	sleep 1
-	bpadmin "${CONFIGDIR}/loopback_runtime.bprc" >/dev/null 2>&1
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		pgrep -x tcpclv4 >/dev/null && break
-		sleep 1
-	done
-	oK=$(await_running; echo $?)
+    killm f >/dev/null 2>&1
+    sleep 1
+    ionadmin "${CONFIGDIR}/loopback.ionrc" >/dev/null 2>&1
+    sleep 1
+    bpadmin "${CONFIGDIR}/loopback_runtime.bprc" >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x tcpclv4 >/dev/null && break
+        sleep 1
+    done
+    await_running
 }
 
 stop_node()
 {
-	pkill -9 -x tcpclv4 2>/dev/null
-	sleep 1
-	ionstop >/dev/null 2>&1
-	sleep 1
-	killm f >/dev/null 2>&1
+    pkill -9 -x tcpclv4 2>/dev/null
+    sleep 1
+    ionstop >/dev/null 2>&1
+    sleep 1
+    killm f >/dev/null 2>&1
 }
 
 # --- Phase 1: -E require refuses a peer with no NODE-ID ----------------
@@ -164,10 +154,10 @@ echo "Phase 1: -E require refuses a certificate with no NODE-ID..."
 start_node "tcpclv4 -c $CERT -k $KEY -C $CERT -E require"
 
 if ! pgrep -x tcpclv4 >/dev/null; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 rm -f testfile*
@@ -178,19 +168,19 @@ await_file sendfile 6 "carries no NODE-ID and policy requires one"
 kill $RP 2>/dev/null; wait $RP 2>/dev/null
 
 if grep -q "carries no NODE-ID and policy requires one" ion.log; then
-	echo "  PASS: session refused for want of a NODE-ID."
+    echo "  PASS: session refused for want of a NODE-ID."
 else
-	fail "session was not refused under -E require."
+    fail "session was not refused under -E require."
 fi
 if grep -q "session established" ion.log; then
-	fail "a session was established despite -E require."
+    fail "a session was established despite -E require."
 else
-	echo "  PASS: no session established."
+    echo "  PASS: no session established."
 fi
 if [ -f testfile1 ]; then
-	fail "a bundle was delivered over a refused session."
+    fail "a bundle was delivered over a refused session."
 else
-	echo "  PASS: no bundle delivered."
+    echo "  PASS: no bundle delivered."
 fi
 stop_node
 
@@ -200,10 +190,10 @@ echo "Phase 2: -E prefer allows the session, inbound only when accepted..."
 start_node "tcpclv4 -c $CERT -k $KEY -C $CERT -E prefer"
 
 if ! pgrep -x tcpclv4 >/dev/null; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 rm -f testfile*
@@ -215,23 +205,23 @@ kill $RP 2>/dev/null; wait $RP 2>/dev/null
 
 if grep "session established" ion.log | grep -q "node ID not authenticated"
 then
-	echo "  PASS: node ID reported as unauthenticated."
+    echo "  PASS: node ID reported as unauthenticated."
 else
-	fail "node ID was not reported as unauthenticated."
+    fail "node ID was not reported as unauthenticated."
 fi
 
 # The accepted side must not be selectable for egress; the side this node
 # opened may be, because its node ID came from the egress plan.
 if grep "session established" ion.log | grep -q "inbound only"; then
-	echo "  PASS: accepted session marked inbound only."
+    echo "  PASS: accepted session marked inbound only."
 else
-	fail "no session was marked inbound only ($(grep -o \
-		'session established.*' ion.log | tail -1))."
+    fail "no session was marked inbound only ($(grep -o \
+        'session established.*' ion.log | tail -1))."
 fi
 if [ -f testfile1 ] && cmp -s sendfile testfile1; then
-	echo "  PASS: egress still works over the session this node opened."
+    echo "  PASS: egress still works over the session this node opened."
 else
-	fail "bundle not delivered under -E prefer."
+    fail "bundle not delivered under -E prefer."
 fi
 stop_node
 

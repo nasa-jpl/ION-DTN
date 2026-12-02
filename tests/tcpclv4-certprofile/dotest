@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # SPDX-FileCopyrightText: 2026 Sebastian Jennen
 #
@@ -49,6 +49,8 @@
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
 trap 'killm f >/dev/null 2>&1' EXIT
 
 TCP_PORT="${TCPCLV4_PORT:-4761}"
@@ -80,25 +82,20 @@ pass() { echo "  PASS: $1"; }
 # out.
 await_file()
 {
-	local src="$1"
-	local cap="${2:-6}"
-	local marker="$3"
-	local i
+    _af_src="$1"
+    _af_marker="${3:-}"
+    waitForPredicate _af_done $((${2:-6} * 1000)) 100 2>/dev/null
+    [ -f testfile1 ] && cmp -s "$_af_src" testfile1
+}
 
-	for i in $(seq 1 $((cap * 10))); do
-		if [ -f testfile1 ] && cmp -s "$src" testfile1; then
-			return 0
-		fi
-
-		if [ -n "$marker" ] && grep -q "$marker" ion.log 2>/dev/null
-		then
-			return 1
-		fi
-
-		sleep 0.1
-	done
-
-	return 1
+# True once the copy is complete, or the marker says it is not coming.
+# It is called through waitForPredicate.
+# shellcheck disable=SC2317
+_af_done()
+{
+    { [ -f testfile1 ] && cmp -s "$_af_src" testfile1; } ||
+        { [ -n "$_af_marker" ] &&
+            grep -q "$_af_marker" ion.log 2>/dev/null; }
 }
 
 # The daemon is ready when it says so in the log, rather than after a
@@ -106,21 +103,14 @@ await_file()
 # check then reports.
 await_running()
 {
-	local i
-
-	for i in $(seq 1 50); do
-		grep -q "tcpclv4 is running" ion.log 2>/dev/null && return 0
-		sleep 0.1
-	done
-
-	return 1
+    waitForLog "tcpclv4 is running" ion.log 5000 2>/dev/null
 }
 
 for t in tcpclv4 openssl bpsendfile bprecvfile; do
-	if ! command -v "$t" >/dev/null 2>&1; then
-		echo "SKIP: '$t' not found."
-		exit 2
-	fi
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
 done
 
 echo "Killing old ION..."
@@ -132,7 +122,7 @@ rm -f ion.log testfile* sendfile
 rm -rf "$CERTDIR"
 mkdir -p "$CERTDIR" || { echo "SKIP: cannot create $CERTDIR."; exit 2; }
 
-head -c 512 /dev/urandom | base64 | head -c 512 > sendfile
+dd if=/dev/urandom of=sendfile bs=512 count=1 2>/dev/null
 
 # A self-signed, self-trusted certificate identifying this host and node,
 # differing between phases only in its key usage extensions.  $1 names
@@ -140,27 +130,27 @@ head -c 512 /dev/urandom | base64 | head -c 512 > sendfile
 # given, is the keyUsage value.
 make_cert()
 {
-	local name="$1"
-	local eku="$2"
-	local ku="$3"
-	local args=()
+    _mc_name="$1"
+    _mc_eku="${2:-}"
+    _mc_ku="${3:-}"
 
-	if [ -n "$eku" ]; then
-		args=(-addext "extendedKeyUsage=$eku")
-	fi
+    set --
+    if [ -n "$_mc_eku" ]; then
+        set -- "$@" -addext "extendedKeyUsage=$_mc_eku"
+    fi
 
-	if [ -n "$ku" ]; then
-		args+=(-addext "keyUsage=$ku")
-	fi
+    if [ -n "$_mc_ku" ]; then
+        set -- "$@" -addext "keyUsage=$_mc_ku"
+    fi
 
-	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
-		-keyout "$CERTDIR/$name.key" -out "$CERTDIR/$name.pem" \
-		-days 1 -nodes -subj "/CN=localhost" \
-		-addext "subjectAltName=DNS:localhost,IP:127.0.0.1,\
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$CERTDIR/$_mc_name.key" -out "$CERTDIR/$_mc_name.pem" \
+        -days 1 -nodes -subj "/CN=localhost" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,\
 otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:1.0" \
-		"${args[@]}" >/dev/null 2>&1
+        "$@" >/dev/null 2>&1
 
-	[ -f "$CERTDIR/$name.pem" ] && [ -f "$CERTDIR/$name.key" ]
+    [ -f "$CERTDIR/$_mc_name.pem" ] && [ -f "$CERTDIR/$_mc_name.key" ]
 }
 
 # Bring the node up using the named certificate.  $2 is any extra option
@@ -170,39 +160,40 @@ otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:1.0" \
 # there is room for exactly one such option and no more.
 start_node()
 {
-	local name="$1"
-	local extra="${2:--E none}"
-	local cert="$CERTDIR/$name.pem"
-	local key="$CERTDIR/$name.key"
+    _sn_name="$1"
+    _sn_extra="${2:--E none}"
+    _sn_cert="$CERTDIR/$_sn_name.pem"
+    _sn_key="$CERTDIR/$_sn_name.key"
+    _sn_cmd="tcpclv4 -c $_sn_cert -k $_sn_key -C $_sn_cert $_sn_extra"
 
-	sed -e "s|TCPDUCT|${TCPDUCT}|g" \
-		-e "s|CLICMD|tcpclv4 -c $cert -k $key -C $cert $extra|g" \
-		-e "s|config/loopback.ipnrc|config/loopback_runtime.ipnrc|g" \
-		"${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
-	sed -e "s|TCPDUCT|${TCPDUCT}|g" \
-		"${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+        -e "s|CLICMD|$_sn_cmd|g" \
+        -e "s|config/loopback.ipnrc|config/loopback_runtime.ipnrc|g" \
+        "${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+        "${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
 
-	killm f >/dev/null 2>&1
-	sleep 1
-	: > ion.log
-	ionadmin "${CONFIGDIR}/loopback.ionrc" >/dev/null 2>&1
-	sleep 1
-	bpadmin "${CONFIGDIR}/loopback_runtime.bprc" >/dev/null 2>&1
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		pgrep -x tcpclv4 >/dev/null && break
-		sleep 1
-	done
-	oK=$(await_running; echo $?)
-	pgrep -x tcpclv4 >/dev/null
+    killm f >/dev/null 2>&1
+    sleep 1
+    : > ion.log
+    ionadmin "${CONFIGDIR}/loopback.ionrc" >/dev/null 2>&1
+    sleep 1
+    bpadmin "${CONFIGDIR}/loopback_runtime.bprc" >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x tcpclv4 >/dev/null && break
+        sleep 1
+    done
+    await_running
+    pgrep -x tcpclv4 >/dev/null
 }
 
 stop_node()
 {
-	pkill -9 -x tcpclv4 2>/dev/null
-	sleep 1
-	ionstop >/dev/null 2>&1
-	sleep 1
-	killm f >/dev/null 2>&1
+    pkill -9 -x tcpclv4 2>/dev/null
+    sleep 1
+    ionstop >/dev/null 2>&1
+    sleep 1
+    killm f >/dev/null 2>&1
 }
 
 # Send one bundle over the loopback session and say whether it arrived.
@@ -210,15 +201,13 @@ stop_node()
 # coming, so a phase expecting a refusal returns as soon as it appears.
 send_bundle()
 {
-	local result
-
-	rm -f testfile*
-	bprecvfile ipn:1.2 & RP=$!
-	sleep 1
-	bpsendfile ipn:1.1 ipn:1.2 sendfile >/dev/null 2>&1
-	await_file sendfile 6 "$1" && result=0 || result=1
-	kill $RP 2>/dev/null; wait $RP 2>/dev/null
-	return $result
+    rm -f testfile*
+    bprecvfile ipn:1.2 & RP=$!
+    sleep 1
+    bpsendfile ipn:1.1 ipn:1.2 sendfile >/dev/null 2>&1
+    await_file sendfile 6 "${1:-}" && _sb_result=0 || _sb_result=1
+    kill $RP 2>/dev/null; wait $RP 2>/dev/null
+    return "$_sb_result"
 }
 
 # Non-zero unless the TLS backend insists that this node's *own*
@@ -232,22 +221,22 @@ send_bundle()
 # See bpv7/tcpclv4/README.md, "TLS backends".
 own_cert_needs_tls_purpose()
 {
-	grep -q "TLS backend: Mbed TLS" ion.log 2>/dev/null
+    grep -q "TLS backend: Mbed TLS" ion.log 2>/dev/null
 }
 
 # --- Phase 1: the profile RFC 9174 4.4.2 asks for ---------------------
 echo "Phase 1: serverAuth,clientAuth is accepted..."
 if ! make_cert conformant "serverAuth,clientAuth"; then
-	echo "SKIP: could not generate a certificate (openssl 1.1.1+ needed"
-	echo "      for -addext)."
-	exit 2
+    echo "SKIP: could not generate a certificate (openssl 1.1.1+ needed"
+    echo "      for -addext)."
+    exit 2
 fi
 
 if ! start_node conformant; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 # A session is opened on demand, so the traffic comes first and the log
@@ -255,74 +244,74 @@ fi
 send_bundle && DELIVERED=1 || DELIVERED=0
 
 if grep -q "session established" ion.log; then
-	pass "a certificate carrying both purposes established a session."
+    pass "a certificate carrying both purposes established a session."
 else
-	fail "a conformant certificate did not establish a session."
+    fail "a conformant certificate did not establish a session."
 fi
 if grep -q "not valid for this role" ion.log; then
-	fail "a conformant certificate was rejected."
+    fail "a conformant certificate was rejected."
 else
-	pass "no complaint about the certificate's key usage."
+    pass "no complaint about the certificate's key usage."
 fi
 if [ "$DELIVERED" = 1 ]; then
-	pass "bundle delivered."
+    pass "bundle delivered."
 else
-	fail "no bundle delivered over a conformant certificate."
+    fail "no bundle delivered over a conformant certificate."
 fi
 stop_node
 
 # --- Phase 2: a certificate issued for something else -----------------
 echo "Phase 2: emailProtection alone is refused..."
 if ! make_cert wrongpurpose "emailProtection"; then
-	echo "SKIP: could not generate a certificate."
-	exit 2
+    echo "SKIP: could not generate a certificate."
+    exit 2
 fi
 
 if ! start_node wrongpurpose; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 if own_cert_needs_tls_purpose; then
-	MARKER="TLS handshake failed"
+    MARKER="TLS handshake failed"
 else
-	MARKER="not valid for this role"
+    MARKER="not valid for this role"
 fi
 
 send_bundle "$MARKER" && DELIVERED=1 || DELIVERED=0
 
 if grep -q "$MARKER" ion.log; then
-	pass "the certificate was refused for want of the right purpose."
+    pass "the certificate was refused for want of the right purpose."
 else
-	fail "a certificate restricted to emailProtection was not refused."
+    fail "a certificate restricted to emailProtection was not refused."
 fi
 if grep -q "session established" ion.log; then
-	fail "a session was established on a certificate issued for \
+    fail "a session was established on a certificate issued for \
 another purpose."
 else
-	pass "no session established."
+    pass "no session established."
 fi
 if [ "$DELIVERED" = 1 ]; then
-	fail "a bundle was delivered over a refused session."
+    fail "a bundle was delivered over a refused session."
 else
-	pass "no bundle delivered."
+    pass "no bundle delivered."
 fi
 stop_node
 
 # --- Phase 3: no extended key usage at all ----------------------------
 echo "Phase 3: a certificate with no extended key usage is usable..."
 if ! make_cert unrestricted ""; then
-	echo "SKIP: could not generate a certificate."
-	exit 2
+    echo "SKIP: could not generate a certificate."
+    exit 2
 fi
 
 if ! start_node unrestricted; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 # RFC 5280 4.2.1.12: no extension means no restriction, so refusing here
@@ -331,19 +320,19 @@ fi
 send_bundle && DELIVERED=1 || DELIVERED=0
 
 if grep -q "session established" ion.log; then
-	pass "an unrestricted certificate established a session."
+    pass "an unrestricted certificate established a session."
 else
-	fail "an unrestricted certificate was refused."
+    fail "an unrestricted certificate was refused."
 fi
 if grep -q "carries no extended key usage" ion.log; then
-	pass "the deviation from the profile was logged."
+    pass "the deviation from the profile was logged."
 else
-	fail "the missing extended key usage was not logged."
+    fail "the missing extended key usage was not logged."
 fi
 if [ "$DELIVERED" = 1 ]; then
-	pass "bundle delivered."
+    pass "bundle delivered."
 else
-	fail "no bundle delivered over an unrestricted certificate."
+    fail "no bundle delivered over an unrestricted certificate."
 fi
 stop_node
 
@@ -353,59 +342,63 @@ stop_node
 # refuse exactly the certificate the RFC advises issuing.
 echo "Phase 4: id-kp-bundleSecurity alone is accepted..."
 if ! make_cert bundleonly "1.3.6.1.5.5.7.3.35"; then
-	echo "SKIP: could not generate a certificate."
-	exit 2
+    echo "SKIP: could not generate a certificate."
+    exit 2
 fi
 
 if ! start_node bundleonly; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 if own_cert_needs_tls_purpose; then
-	# The CLA would accept this peer certificate; the backend will
-	# not offer it as its own, so no session is possible either way.
-	echo "  SKIP: this TLS backend offers no server certificate that"
-	echo "        names no TLS purpose (see the note above)."
+    # The CLA would accept this peer certificate; the backend will
+    # not offer it as its own, so no session is possible either way.
+    echo "  SKIP: this TLS backend offers no server certificate that"
+    echo "        names no TLS purpose (see the note above)."
 else
-	send_bundle && DELIVERED=1 || DELIVERED=0
+    send_bundle && DELIVERED=1 || DELIVERED=0
 
-	if grep -q "not valid for this role" ion.log; then
-		fail "the profile RFC 9174 4.4.5 recommends was refused."
-	else
-		pass "a certificate for TCPCL alone was accepted."
-	fi
-	if [ "$DELIVERED" = 1 ]; then
-		pass "bundle delivered."
-	else
-		fail "no bundle delivered over an id-kp-bundleSecurity \
+    if grep -q "not valid for this role" ion.log; then
+        fail "the profile RFC 9174 4.4.5 recommends was refused."
+    else
+        pass "a certificate for TCPCL alone was accepted."
+    fi
+    if [ "$DELIVERED" = 1 ]; then
+        pass "bundle delivered."
+    else
+        fail "no bundle delivered over an id-kp-bundleSecurity \
 certificate."
-	fi
+    fi
 fi
 stop_node
 
 # --- Phase 5: -B require ----------------------------------------------
 echo "Phase 5: -B require refuses a certificate that omits it..."
 if ! start_node conformant "-B require"; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
-send_bundle "no id-kp-bundleSecurity and policy requires one" && DELIVERED=1 || DELIVERED=0
+if send_bundle "no id-kp-bundleSecurity and policy requires one"; then
+    DELIVERED=1
+else
+    DELIVERED=0
+fi
 
 if grep -q "no id-kp-bundleSecurity and policy requires one" ion.log; then
-	pass "the certificate was refused under -B require."
+    pass "the certificate was refused under -B require."
 else
-	fail "-B require did not refuse a certificate without it."
+    fail "-B require did not refuse a certificate without it."
 fi
 if [ "$DELIVERED" = 1 ]; then
-	fail "a bundle was delivered under -B require."
+    fail "a bundle was delivered under -B require."
 else
-	pass "no bundle delivered."
+    pass "no bundle delivered."
 fi
 stop_node
 
@@ -424,33 +417,33 @@ stop_node
 # bit out of that says a peer was revoked whenever any handshake fails.
 echo "Phase 6: a key usage that forbids signing is refused..."
 if ! make_cert nosigning "serverAuth,clientAuth" "keyEncipherment"; then
-	echo "SKIP: could not generate a certificate."
-	exit 2
+    echo "SKIP: could not generate a certificate."
+    exit 2
 fi
 
 if ! start_node nosigning; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 send_bundle "handshake failed" && DELIVERED=1 || DELIVERED=0
 
 if grep -q "session established" ion.log; then
-	fail "a session was established on a key that may not sign."
+    fail "a session was established on a key that may not sign."
 else
-	pass "no session established."
+    pass "no session established."
 fi
 if [ "$DELIVERED" = 1 ]; then
-	fail "a bundle was delivered over a key that may not sign."
+    fail "a bundle was delivered over a key that may not sign."
 else
-	pass "no bundle delivered."
+    pass "no bundle delivered."
 fi
 if grep -q "has been revoked" ion.log; then
-	fail "a handshake failure was misreported as a revocation."
+    fail "a handshake failure was misreported as a revocation."
 else
-	pass "the failure was not misreported as a revocation."
+    pass "the failure was not misreported as a revocation."
 fi
 stop_node
 

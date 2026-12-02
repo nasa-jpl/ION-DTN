@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # SPDX-FileCopyrightText: 2026 Sebastian Jennen
 #
@@ -35,6 +35,8 @@
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
 trap 'killm f >/dev/null 2>&1' EXIT
 
 TCP_PORT="${TCPCLV4_PORT:-4762}"
@@ -55,10 +57,10 @@ fail() { echo "FAILURE: $1"; FAIL=1; }
 pass() { echo "  PASS: $1"; }
 
 for t in tcpclv4 bpsendfile bprecvfile; do
-	if ! command -v "$t" >/dev/null 2>&1; then
-		echo "SKIP: '$t' not found."
-		exit 2
-	fi
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
 done
 
 # Wait for a delivered copy of $1 rather than sleeping a fixed span.  $2
@@ -67,88 +69,75 @@ done
 # wait the cap out.
 await_file()
 {
-	local src="$1"
-	local cap="${2:-20}"
-	local marker="$3"
-	local i
+    _af_src="$1"
+    _af_marker="${3:-}"
+    waitForPredicate _af_done $((${2:-20} * 1000)) 100 2>/dev/null
+    [ -f testfile1 ] && cmp -s "$_af_src" testfile1
+}
 
-	for i in $(seq 1 $((cap * 5))); do
-		if [ -f testfile1 ] && cmp -s "$src" testfile1; then
-			return 0
-		fi
-
-		if [ -n "$marker" ] && grep -q "$marker" ion.log 2>/dev/null
-		then
-			return 1
-		fi
-
-		sleep 0.2
-	done
-
-	return 1
+# True once the copy is complete, or the marker says it is not coming.
+# It is called through waitForPredicate.
+# shellcheck disable=SC2317
+_af_done()
+{
+    { [ -f testfile1 ] && cmp -s "$_af_src" testfile1; } ||
+        { [ -n "$_af_marker" ] &&
+            grep -q "$_af_marker" ion.log 2>/dev/null; }
 }
 
 await_running()
 {
-	local i
-
-	for i in $(seq 1 50); do
-		grep -q "tcpclv4 is running" ion.log 2>/dev/null && return 0
-		sleep 0.2
-	done
-
-	return 1
+    waitForLog "tcpclv4 is running" ion.log 10000 2>/dev/null
 }
 
 # Bring the node up with the given tcpclv4 options.
 start_node()
 {
-	local opts="$1"
+    _sn_opts="$1"
 
-	sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|CLIOPTS|${opts}|g" \
-		"${CONFIGDIR}/big.bprc" > "${CONFIGDIR}/big_runtime.bprc"
-	sed -e "s|TCPDUCT|${TCPDUCT}|g" \
-		"${CONFIGDIR}/big.ipnrc" > "${CONFIGDIR}/big_runtime.ipnrc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|CLIOPTS|${_sn_opts}|g" \
+        "${CONFIGDIR}/big.bprc" > "${CONFIGDIR}/big_runtime.bprc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+        "${CONFIGDIR}/big.ipnrc" > "${CONFIGDIR}/big_runtime.ipnrc"
 
-	killm f >/dev/null 2>&1
-	sleep 1
-	: > ion.log
-	ionadmin "${CONFIGDIR}/big.ionrc" >/dev/null 2>&1
-	sleep 1
-	bpadmin "${CONFIGDIR}/big_runtime.bprc" >/dev/null 2>&1
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		pgrep -x tcpclv4 >/dev/null && break
-		sleep 1
-	done
+    killm f >/dev/null 2>&1
+    sleep 1
+    : > ion.log
+    ionadmin "${CONFIGDIR}/big.ionrc" >/dev/null 2>&1
+    sleep 1
+    bpadmin "${CONFIGDIR}/big_runtime.bprc" >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x tcpclv4 >/dev/null && break
+        sleep 1
+    done
 
-	await_running
-	pgrep -x tcpclv4 >/dev/null
+    await_running
+    pgrep -x tcpclv4 >/dev/null
 }
 
 stop_node()
 {
-	pkill -9 -x tcpclv4 2>/dev/null
-	sleep 1
-	ionstop >/dev/null 2>&1
-	sleep 1
-	killm f >/dev/null 2>&1
+    pkill -9 -x tcpclv4 2>/dev/null
+    sleep 1
+    ionstop >/dev/null 2>&1
+    sleep 1
+    killm f >/dev/null 2>&1
 }
 
 # Send $1 to ourselves and say whether an identical copy came back.  $2,
 # when given, is a marker in ion.log meaning it will not.
 send_file()
 {
-	local src="$1"
-	local marker="$2"
-	local result
+    _sf_src="$1"
+    _sf_marker="${2:-}"
 
-	rm -f testfile1
-	bprecvfile ipn:1.2 1 & RP=$!
-	sleep 1
-	bpsendfile ipn:1.1 ipn:1.2 "$src" >/dev/null 2>&1
-	await_file "$src" 25 "$marker" && result=0 || result=1
-	kill $RP 2>/dev/null; wait $RP 2>/dev/null
-	return $result
+    rm -f testfile1
+    bprecvfile ipn:1.2 1 & RP=$!
+    sleep 1
+    bpsendfile ipn:1.1 ipn:1.2 "$_sf_src" >/dev/null 2>&1
+    await_file "$_sf_src" 25 "$_sf_marker" && _sf_result=0 || _sf_result=1
+    kill $RP 2>/dev/null; wait $RP 2>/dev/null
+    return "$_sf_result"
 }
 
 echo "Killing old ION..."
@@ -161,30 +150,30 @@ rm -f ion.log testfile* bigfile smallfile
 # 4 MB of incompressible content: sixty-four acquisition windows of the
 # 65536 the phases below configure, so the transfer is handed over many
 # times rather than in one piece.
-head -c 4194304 /dev/urandom > bigfile
-head -c 40000 /dev/urandom > smallfile
+dd if=/dev/urandom of=bigfile bs=4194304 count=1 2>/dev/null
+dd if=/dev/urandom of=smallfile bs=40000 count=1 2>/dev/null
 
 # --- Phase 1: a bundle far larger than the window ---------------------
 echo
 echo "Phase 1: a 4 MB bundle through a 64 KiB acquisition window..."
 if ! start_node "-M 0:65536"; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 if send_file bigfile; then
-	pass "4 MB bundle delivered intact."
+    pass "4 MB bundle delivered intact."
 else
-	fail "4 MB bundle was not delivered."
-	grep -iE "tcpclv4.*(refus|can't|MRU)" ion.log 2>/dev/null | tail -5
+    fail "4 MB bundle was not delivered."
+    grep -iE "tcpclv4.*(refus|can't|MRU)" ion.log 2>/dev/null | tail -5
 fi
 
 if grep -q "acquisition window 65536" ion.log; then
-	pass "the window the operator asked for was the one used."
+    pass "the window the operator asked for was the one used."
 else
-	fail "-M's window was not applied."
+    fail "-M's window was not applied."
 fi
 stop_node
 
@@ -196,28 +185,28 @@ stop_node
 echo
 echo "Phase 2: the same bundle against -M 1000000 does not get through..."
 if ! start_node "-M 1000000:65536"; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
 if send_file bigfile "exceeds the peer's Transfer MRU"; then
-	fail "a bundle over the Transfer MRU was delivered."
+    fail "a bundle over the Transfer MRU was delivered."
 else
-	pass "no bundle delivered over the Transfer MRU."
+    pass "no bundle delivered over the Transfer MRU."
 fi
 
 if grep -q "exceeds the peer's Transfer MRU" ion.log; then
-	pass "the reason was reported."
+    pass "the reason was reported."
 else
-	fail "the reason was not reported in the log."
+    fail "the reason was not reported in the log."
 fi
 
 if send_file smallfile; then
-	pass "the session still carried a bundle within the MRU."
+    pass "the session still carried a bundle within the MRU."
 else
-	fail "the session did not survive the refusal."
+    fail "the session did not survive the refusal."
 fi
 stop_node
 
@@ -225,32 +214,32 @@ stop_node
 echo
 echo "Phase 3: bundles just under and just over one window..."
 if ! start_node "-M 0:65536 -X 65536"; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
-head -c 65000 /dev/urandom > smallfile
+dd if=/dev/urandom of=smallfile bs=65000 count=1 2>/dev/null
 if send_file smallfile; then
-	pass "a bundle inside one window arrived."
+    pass "a bundle inside one window arrived."
 else
-	fail "a bundle inside one window did not arrive."
+    fail "a bundle inside one window did not arrive."
 fi
 
-head -c 70000 /dev/urandom > smallfile
+dd if=/dev/urandom of=smallfile bs=70000 count=1 2>/dev/null
 if send_file smallfile; then
-	pass "a bundle spanning two windows arrived."
+    pass "a bundle spanning two windows arrived."
 else
-	fail "a bundle spanning two windows did not arrive."
+    fail "a bundle spanning two windows did not arrive."
 fi
 
 # The same bundles went out a 64 KiB transmit buffer (-X) at a time, so
 # the second also spanned two reads on the sending side.
 if grep -q "transmit buffer 65536 bytes" ion.log; then
-	pass "-X set the transmit buffer."
+    pass "-X set the transmit buffer."
 else
-	fail "-X did not set the transmit buffer."
+    fail "-X did not set the transmit buffer."
 fi
 stop_node
 
@@ -262,17 +251,17 @@ stop_node
 echo
 echo "Phase 4: segments four times the size of the window..."
 if ! start_node "-M 0:16384"; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	stop_node
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
 fi
 
-head -c 1048576 /dev/urandom > bigfile
+dd if=/dev/urandom of=bigfile bs=1048576 count=1 2>/dev/null
 if send_file bigfile; then
-	pass "a 1 MB bundle arrived through 16 KiB windows."
+    pass "a 1 MB bundle arrived through 16 KiB windows."
 else
-	fail "a bundle whose segments span several windows did not arrive."
+    fail "a bundle whose segments span several windows did not arrive."
 fi
 stop_node
 
@@ -283,9 +272,9 @@ rm -f "${CONFIGDIR}/big_runtime.bprc" "${CONFIGDIR}/big_runtime.ipnrc"
 
 echo
 if [ $FAIL -eq 0 ]; then
-	echo "SUCCESS: bundles of any size are received in bounded memory."
+    echo "SUCCESS: bundles of any size are received in bounded memory."
 else
-	echo "FAILURE: see the failures above."
+    echo "FAILURE: see the failures above."
 fi
 
 exit $FAIL

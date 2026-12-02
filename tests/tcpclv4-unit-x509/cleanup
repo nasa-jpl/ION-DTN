@@ -1,3 +1,3 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Unit test; attaches to no ION node and leaves nothing behind.
 exit 0

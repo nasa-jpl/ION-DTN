@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # SPDX-FileCopyrightText: 2026 Sebastian Jennen
 #
@@ -25,6 +25,8 @@
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
 trap 'killm f >/dev/null 2>&1' EXIT
 
 TCP_PORT="${TCPCLV4_PORT:-4759}"
@@ -51,10 +53,10 @@ fail() { echo "FAILURE: $1"; FAIL=1; }
 pass() { echo "  PASS: $1"; }
 
 for t in tcpclv4 python3; do
-	if ! command -v "$t" >/dev/null 2>&1; then
-		echo "SKIP: '$t' not found."
-		exit 2
-	fi
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
 done
 
 echo "Killing old ION..."
@@ -69,63 +71,67 @@ export ASAN_OPTIONS="log_path=$PWD/asan,halt_on_error=1,detect_leaks=0"
 export UBSAN_OPTIONS="log_path=$PWD/ubsan,print_stacktrace=1,halt_on_error=1"
 
 sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|PEERDUCT|${PEERDUCT}|g" \
-	-e "s|CLICMD|tcpclv4 -T none -E none -L 64|g" \
-	"${CONFIGDIR}/fuzz.bprc" > "${CONFIGDIR}/fuzz_runtime.bprc"
+    -e "s|CLICMD|tcpclv4 -T none -E none -L 64|g" \
+    "${CONFIGDIR}/fuzz.bprc" > "${CONFIGDIR}/fuzz_runtime.bprc"
 sed -e "s|PEERDUCT|${PEERDUCT}|g" \
-	"${CONFIGDIR}/fuzz.ipnrc" > "${CONFIGDIR}/fuzz_runtime.ipnrc"
+    "${CONFIGDIR}/fuzz.ipnrc" > "${CONFIGDIR}/fuzz_runtime.ipnrc"
 
 echo "Starting ION..."
 ionadmin "${CONFIGDIR}/fuzz.ionrc" >/dev/null 2>&1
 sleep 1
 bpadmin "${CONFIGDIR}/fuzz_runtime.bprc" >/dev/null 2>&1
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-	pgrep -x tcpclv4 >/dev/null && break
-	sleep 1
+    pgrep -x tcpclv4 >/dev/null && break
+    sleep 1
 done
 sleep 2
 if ! pgrep -x tcpclv4 >/dev/null; then
-	echo "ERROR: daemon did not start."
-	tail -20 ion.log 2>/dev/null
-	./cleanup
-	exit 1
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    ./cleanup
+    exit 1
 fi
 
 echo
 echo "Fuzzing: ${CLIENTS} clients x ${SESSIONS} sessions, seed ${SEED}..."
 pids=""
-for c in $(seq 1 "$CLIENTS"); do
-	python3 "$FUZZER" fuzz 127.0.0.1 "$TCP_PORT" "$SESSIONS" "${SEED}.${c}" \
-		> "client${c}.out" 2>&1 &
-	pids="$pids $!"
+c=1
+while [ "$c" -le "$CLIENTS" ]; do
+    python3 "$FUZZER" fuzz 127.0.0.1 "$TCP_PORT" "$SESSIONS" "${SEED}.${c}" \
+        > "client${c}.out" 2>&1 &
+    pids="$pids $!"
+    c=$((c + 1))
 done
 for p in $pids; do
-	wait "$p"
+    wait "$p"
 done
 
-for c in $(seq 1 "$CLIENTS"); do
-	if grep -q "^RESULT: daemon_gone=" "client${c}.out"; then
-		fail "client ${c} lost the daemon at session \
+c=1
+while [ "$c" -le "$CLIENTS" ]; do
+    if grep -q "^RESULT: daemon_gone=" "client${c}.out"; then
+        fail "client ${c} lost the daemon at session \
 $(sed -n 's/^RESULT: daemon_gone=//p' "client${c}.out") (seed ${SEED}.${c})."
-	elif ! grep -q "^RESULT: sessions=" "client${c}.out"; then
-		fail "client ${c} did not finish:"
-		sed 's/^/    /' "client${c}.out" | tail -5
-	fi
+    elif ! grep -q "^RESULT: sessions=" "client${c}.out"; then
+        fail "client ${c} did not finish:"
+        sed 's/^/    /' "client${c}.out" | tail -5
+    fi
+    c=$((c + 1))
 done
 
 if pgrep -x tcpclv4 >/dev/null; then
-	pass "the daemon survived the fuzz."
+    pass "the daemon survived the fuzz."
 else
-	fail "the daemon is gone."
-	tail -20 ion.log
+    fail "the daemon is gone."
+    tail -20 ion.log
 fi
 
 # A session the fuzz never established proves nothing about the receive
 # path, so make sure some did.
 established=$(grep -c "session established" ion.log)
 if [ "$established" -gt 0 ]; then
-	pass "${established} fuzzed sessions were established."
+    pass "${established} fuzzed sessions were established."
 else
-	fail "no fuzzed session was established; the fuzz tested nothing."
+    fail "no fuzzed session was established; the fuzz tested nothing."
 fi
 
 # Sessions the fuzz left behind have to end - on error, on reset or on
@@ -133,24 +139,24 @@ fi
 sleep 20
 python3 "$FUZZER" probe 127.0.0.1 "$TCP_PORT" > probe.out 2>&1
 if grep -q "^RESULT: probe=SESS_INIT$" probe.out; then
-	pass "a clean session still establishes afterwards."
+    pass "a clean session still establishes afterwards."
 else
-	fail "a clean session was turned away afterwards: \
+    fail "a clean session was turned away afterwards: \
 $(sed -n 's/^RESULT: probe=//p' probe.out)"
 fi
 
 if grep "tcpclv4" ion.log | LC_ALL=C grep -q '[[:cntrl:]]'; then
-	fail "a control character reached the log:"
-	grep "tcpclv4" ion.log | LC_ALL=C grep '[[:cntrl:]]' | head -3 | cat -v
+    fail "a control character reached the log:"
+    grep "tcpclv4" ion.log | LC_ALL=C grep '[[:cntrl:]]' | head -3 | cat -v
 else
-	pass "nothing a peer sent reached the log as a control character."
+    pass "nothing a peer sent reached the log as a control character."
 fi
 
 if ls asan.* ubsan.* >/dev/null 2>&1; then
-	fail "the sanitizer reported:"
-	head -30 asan.* ubsan.* 2>/dev/null
+    fail "the sanitizer reported:"
+    head -30 asan.* ubsan.* 2>/dev/null
 else
-	pass "no sanitizer report."
+    pass "no sanitizer report."
 fi
 
 echo "Stopping ION..."

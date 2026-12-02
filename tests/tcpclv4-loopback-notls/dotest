@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 # SPDX-FileCopyrightText: 2026 Sebastian Jennen
 #
@@ -14,6 +14,8 @@
 #
 
 # Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
 trap 'killm f >/dev/null 2>&1' EXIT
 
 TCP_PORT="${TCPCLV4_PORT:-4757}"
@@ -40,47 +42,27 @@ fail() { echo "FAILURE: $1"; FAIL=1; }
 # out.
 await_file()
 {
-	local src="$1"
-	local cap="${2:-6}"
-	local marker="$3"
-	local i
-
-	for i in $(seq 1 $((cap * 10))); do
-		if [ -f testfile1 ] && cmp -s "$src" testfile1; then
-			return 0
-		fi
-
-		if [ -n "$marker" ] && grep -q "$marker" ion.log 2>/dev/null
-		then
-			return 1
-		fi
-
-		sleep 0.1
-	done
-
-	return 1
+    _af_src="$1"
+    _af_marker="${3:-}"
+    waitForPredicate _af_done $((${2:-6} * 1000)) 100 2>/dev/null
+    [ -f testfile1 ] && cmp -s "$_af_src" testfile1
 }
 
-# The daemon is ready when it says so in the log, rather than after a
-# fixed wait.  Returns 1 if it never said so, which start_node's own
-# check then reports.
-await_running()
+# True once the copy is complete, or the marker says it is not coming.
+# It is called through waitForPredicate.
+# shellcheck disable=SC2317
+_af_done()
 {
-	local i
-
-	for i in $(seq 1 50); do
-		grep -q "tcpclv4 is running" ion.log 2>/dev/null && return 0
-		sleep 0.1
-	done
-
-	return 1
+    { [ -f testfile1 ] && cmp -s "$_af_src" testfile1; } ||
+        { [ -n "$_af_marker" ] &&
+            grep -q "$_af_marker" ion.log 2>/dev/null; }
 }
 
 for t in tcpclv4 bpsendfile bprecvfile bpdriver bpcounter; do
-	if ! command -v "$t" >/dev/null 2>&1; then
-		echo "SKIP: '$t' not found."
-		exit 2
-	fi
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
 done
 
 echo "Killing old ION..."
@@ -91,9 +73,9 @@ sleep 1
 rm -f ion.log testfile* sendfile counter.out
 
 sed -e "s|TCPDUCT|${TCPDUCT}|g" \
-	"${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
+    "${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
 sed -e "s|TCPDUCT|${TCPDUCT}|g" \
-	"${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
+    "${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
 
 echo "Starting ION..."
 ionadmin "${CONFIGDIR}/loopback.ionrc"
@@ -101,41 +83,41 @@ sleep 1
 bpadmin "${CONFIGDIR}/loopback_runtime.bprc"
 
 echo "Waiting for the TCPCLv4 CLA daemon to start..."
-for i in 1 2 3 4 5 6 7 8 9 10; do
-	if pgrep -x tcpclv4 >/dev/null; then
-		echo "TCPCLv4 CLA daemon is running."
-		break
-	fi
-	sleep 1
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if pgrep -x tcpclv4 >/dev/null; then
+        echo "TCPCLv4 CLA daemon is running."
+        break
+    fi
+    sleep 1
 done
 sleep 2
 
 if ! pgrep -x tcpclv4 >/dev/null; then
-	echo "ERROR: TCPCLv4 CLA daemon did not start."
-	tail -30 ion.log 2>/dev/null
-	ionstop; killm f
-	exit 1
+    echo "ERROR: TCPCLv4 CLA daemon did not start."
+    tail -30 ion.log 2>/dev/null
+    ionstop; killm f
+    exit 1
 fi
 
 # --- Phase 1: plaintext session establishment --------------------------
 echo "Phase 1: transfer over a plaintext session..."
-head -c 4000 /dev/urandom | base64 | head -c 4000 > sendfile
+dd if=/dev/urandom of=sendfile bs=4000 count=1 2>/dev/null
 rm -f testfile*
 bprecvfile ipn:1.2 & RP=$!
 sleep 1
 bpsendfile ipn:1.1 ipn:1.2 sendfile
 await_file sendfile 6
 if [ -f testfile1 ] && cmp -s sendfile testfile1; then
-	echo "  PASS: bundle delivered over a plaintext session."
+    echo "  PASS: bundle delivered over a plaintext session."
 else
-	fail "bundle not delivered over a plaintext session."
+    fail "bundle not delivered over a plaintext session."
 fi
 kill $RP 2>/dev/null; wait $RP 2>/dev/null
 
 if grep "session established" ion.log | grep -q "no TLS"; then
-	echo "  PASS: session negotiated Enable TLS = false."
+    echo "  PASS: session negotiated Enable TLS = false."
 else
-	fail "session did not report a plaintext session."
+    fail "session did not report a plaintext session."
 fi
 
 # --- Phase 2: multiple streamed bundles --------------------------------
@@ -143,13 +125,17 @@ echo "Phase 2: 30 streamed bundles..."
 bpcounter ipn:1.2 30 > counter.out 2>&1 & CP=$!
 sleep 1
 bpdriver 30 ipn:1.1 ipn:1.2 -1024 >/dev/null 2>&1
-for i in $(seq 1 30); do kill -0 $CP 2>/dev/null || break; sleep 1; done
+n=0
+while [ $n -lt 30 ] && kill -0 "$CP" 2>/dev/null; do
+    sleep 1
+    n=$((n + 1))
+done
 kill -9 $CP 2>/dev/null
 if grep -q "bundles received: 30" counter.out; then
-	echo "  PASS: 30 bundles received."
+    echo "  PASS: 30 bundles received."
 else
-	fail "did not receive 30 bundles ($(grep -o 'received: [0-9]*' \
-		counter.out | tail -1))."
+    fail "did not receive 30 bundles ($(grep -o 'received: [0-9]*' \
+        counter.out | tail -1))."
 fi
 
 # --- Phase 3: idle session termination (RFC 9174 6.2) ------------------
@@ -157,9 +143,9 @@ fi
 echo "Phase 3: idle session terminated after 8 s..."
 sleep 14
 if grep -q "tcpclv4 terminating idle session" ion.log; then
-	echo "  PASS: idle session terminated with SESS_TERM."
+    echo "  PASS: idle session terminated with SESS_TERM."
 else
-	fail "idle session was not terminated."
+    fail "idle session was not terminated."
 fi
 
 # A new bundle must still get through: the session is re-established.
@@ -170,9 +156,9 @@ sleep 1
 bpsendfile ipn:1.1 ipn:1.2 sendfile
 sleep 6
 if [ -f testfile1 ] && cmp -s sendfile testfile1; then
-	echo "  PASS: bundle delivered on a re-established session."
+    echo "  PASS: bundle delivered on a re-established session."
 else
-	fail "bundle not delivered after idle termination."
+    fail "bundle not delivered after idle termination."
 fi
 kill $RP 2>/dev/null; wait $RP 2>/dev/null
 
