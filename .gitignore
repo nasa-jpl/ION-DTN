@@ -268,7 +268,7 @@ tcpclv4_agent
 tcpclv4_test_msg
 tcpclv4_test_tls
 tcpclv4_test_session
-tcpv4cla
+/tcpclv4
 
 # Test artifacts and directories
 tests/issue-325-329-fragmentation/**/testfile*
@@ -292,19 +292,19 @@ tests/tcp4-cl-segmentation/**/agent.log
 tests/tcp4-cl-segmentation/**/testfile*
 tests/tcp4-*/**/ion.log
 tests/tcp4-*/ion_nodes
-tests/tcpv4-*/config/*_runtime.*
-tests/tcpv4-*/testfile*
-tests/tcpv4-*/sendfile
-tests/tcpv4-*/bigfile
-tests/tcpv4-*/counter.out
-tests/tcpv4-*/bpacq.*
-tests/tcpv4-*/bpdriverAduFile
-tests/tcpv4-*/peer.out
-tests/tcpv4-*/peer.err
-tests/tcpv4-*/client*.out
-tests/tcpv4-*/probe.out
-tests/tcpv4-*/asan.*
-tests/tcpv4-*/ubsan.*
+tests/tcpclv4-*/config/*_runtime.*
+tests/tcpclv4-*/testfile*
+tests/tcpclv4-*/sendfile
+tests/tcpclv4-*/bigfile
+tests/tcpclv4-*/counter.out
+tests/tcpclv4-*/bpacq.*
+tests/tcpclv4-*/bpdriverAduFile
+tests/tcpclv4-*/peer.out
+tests/tcpclv4-*/peer.err
+tests/tcpclv4-*/client*.out
+tests/tcpclv4-*/probe.out
+tests/tcpclv4-*/asan.*
+tests/tcpclv4-*/ubsan.*
 
 # Produced test support
 tests/retest
@@ -323,7 +323,7 @@ tests/eid-format-preservation/dotest
 tests/issue-188-common-cos-syntax/dotest
 tests/issue-260-teach-valgrind-mtake/domtake
 tests/atomics/test_ipc_atomics
-tests/tcpv4-unit-*/dotest
+tests/tcpclv4-unit-*/dotest
 
 # Editor swap files
 \.*\.swp

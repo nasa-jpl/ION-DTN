@@ -1,2 +1,0 @@
-# Bundles to node 1 egress via the tcpv4 outduct.
-a plan 1 tcpv4/TCPDUCT

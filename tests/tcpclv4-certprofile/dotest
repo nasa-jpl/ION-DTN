@@ -1,0 +1,462 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026 Sebastian Jennen
+#
+# TCPCL certificate profile test (RFC 9174 4.4.2).
+#
+# A certificate authenticates a peer only for what it was issued to do.
+# 4.4.2 has the passive entity's certificate carry id-kp-serverAuth and
+# the active entity's id-kp-clientAuth, and RFC 5280 4.2.1.12 forbids
+# using a certificate for a purpose its Extended Key Usage leaves out.
+# Chain validation alone does not check this, so without the check a
+# certificate issued for something else entirely - a mail certificate
+# from the same CA, say - authenticates a TCPCL peer, and everything
+# resting on that certificate rests on it too: the NODE-ID of 4.4.4.3
+# above all, and with it which node's traffic the session may collect.
+#
+# 4.4.2 asks for rather less than one might assume: a TCPCL certificate
+# SHOULD carry id-kp-bundleSecurity (1.3.6.1.5.5.7.3.35) and MAY carry
+# id-kp-clientAuth and id-kp-serverAuth, and need carry no EKU at all.
+# 4.4.5 then recommends a policy requiring id-kp-bundleSecurity of a
+# certificate that carries an EKU.
+#
+# Six phases, differing only in the certificate's key usage extensions:
+#
+#   serverAuth,clientAuth  usable for the TLS role.  Both purposes,
+#                          because every tcpclv4 is both entities: it
+#                          accepts sessions and opens them.
+#   emailProtection        restricted, and to neither this TLS role nor
+#                          TCPCL.  The session must be refused.
+#   (no EKU extension)     unrestricted, so usable (RFC 5280 4.2.1.12),
+#                          but a deviation from 4.4.2 worth logging.
+#   bundleSecurity only    the profile 4.4.5 recommends.  It names no
+#                          TLS purpose, and refusing it - as this CLA
+#                          once did - refuses the RFC's own advice.
+#   no bundleSecurity,     accepted by default, refused under the policy
+#     with -B require      4.4.5 recommends.
+#   keyUsage without       4.4.4.1 applies policy to the key usage too:
+#     digitalSignature     a key its issuer said may not sign cannot
+#                          have signed this handshake.
+#
+# Each phase uses one certificate at both ends, so a certificate the TLS
+# backend will not offer as its own never reaches the CLA's check of the
+# peer's copy of it.  Mbed TLS declines to offer one that names no TLS
+# purpose, which is why two phases below ask what the outcome was rather
+# than which layer produced it, and why the bundleSecurity-only phase is
+# skipped under that backend (see bpv7/tcpclv4/README.md, "TLS backends").
+#
+# Requires openssl (1.1.1+ for -addext) plus the standard bp test tools.
+#
+
+# Tear ION down on every exit path, a skip or a failure included.
+trap 'killm f >/dev/null 2>&1' EXIT
+
+TCP_PORT="${TCPCLV4_PORT:-4761}"
+TCPDUCT="127.0.0.1:${TCP_PORT}"
+CONFIGDIR="./config"
+
+# Short path: ION caps an induct command at 255 characters and 11
+# arguments (see the loopback test).
+CERTDIR="${TMPDIR:-/tmp}/tcpclv4-eku"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing RFC 9174 4.4.2, that a peer certificate is"
+echo "         accepted only for the role it was issued for."
+echo
+echo "########################################"
+
+FAIL=0
+fail() { echo "FAILURE: $1"; FAIL=1; }
+pass() { echo "  PASS: $1"; }
+
+# Wait for a delivered copy of $1 rather than sleeping a fixed span:
+# loopback delivery takes a fraction of a second, where the fixed waits
+# this replaces were five to eight of them.  $2 caps the wait in seconds
+# (default 6).  $3, when given, is a marker in ion.log meaning the bundle
+# is not coming, so a phase that expects a refusal need not wait the cap
+# out.
+await_file()
+{
+	local src="$1"
+	local cap="${2:-6}"
+	local marker="$3"
+	local i
+
+	for i in $(seq 1 $((cap * 10))); do
+		if [ -f testfile1 ] && cmp -s "$src" testfile1; then
+			return 0
+		fi
+
+		if [ -n "$marker" ] && grep -q "$marker" ion.log 2>/dev/null
+		then
+			return 1
+		fi
+
+		sleep 0.1
+	done
+
+	return 1
+}
+
+# The daemon is ready when it says so in the log, rather than after a
+# fixed wait.  Returns 1 if it never said so, which start_node's own
+# check then reports.
+await_running()
+{
+	local i
+
+	for i in $(seq 1 50); do
+		grep -q "tcpclv4 is running" ion.log 2>/dev/null && return 0
+		sleep 0.1
+	done
+
+	return 1
+}
+
+for t in tcpclv4 openssl bpsendfile bprecvfile; do
+	if ! command -v "$t" >/dev/null 2>&1; then
+		echo "SKIP: '$t' not found."
+		exit 2
+	fi
+done
+
+echo "Killing old ION..."
+killm f >/dev/null 2>&1
+pkill -9 -x tcpclv4 2>/dev/null
+./cleanup 2>/dev/null
+sleep 1
+rm -f ion.log testfile* sendfile
+rm -rf "$CERTDIR"
+mkdir -p "$CERTDIR" || { echo "SKIP: cannot create $CERTDIR."; exit 2; }
+
+head -c 512 /dev/urandom | base64 | head -c 512 > sendfile
+
+# A self-signed, self-trusted certificate identifying this host and node,
+# differing between phases only in its key usage extensions.  $1 names
+# the phase; $2, when given, is the extendedKeyUsage value; $3, when
+# given, is the keyUsage value.
+make_cert()
+{
+	local name="$1"
+	local eku="$2"
+	local ku="$3"
+	local args=()
+
+	if [ -n "$eku" ]; then
+		args=(-addext "extendedKeyUsage=$eku")
+	fi
+
+	if [ -n "$ku" ]; then
+		args+=(-addext "keyUsage=$ku")
+	fi
+
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+		-keyout "$CERTDIR/$name.key" -out "$CERTDIR/$name.pem" \
+		-days 1 -nodes -subj "/CN=localhost" \
+		-addext "subjectAltName=DNS:localhost,IP:127.0.0.1,\
+otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:1.0" \
+		"${args[@]}" >/dev/null 2>&1
+
+	[ -f "$CERTDIR/$name.pem" ] && [ -f "$CERTDIR/$name.key" ]
+}
+
+# Bring the node up using the named certificate.  $2 is any extra option
+# to pass; by default -E none keeps NODE-ID policy out of the way, so the
+# key usage extensions are the only thing that varies between phases.
+# ION caps an induct command at 11 arguments, the duct name included, so
+# there is room for exactly one such option and no more.
+start_node()
+{
+	local name="$1"
+	local extra="${2:--E none}"
+	local cert="$CERTDIR/$name.pem"
+	local key="$CERTDIR/$name.key"
+
+	sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+		-e "s|CLICMD|tcpclv4 -c $cert -k $key -C $cert $extra|g" \
+		-e "s|config/loopback.ipnrc|config/loopback_runtime.ipnrc|g" \
+		"${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
+	sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+		"${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+	killm f >/dev/null 2>&1
+	sleep 1
+	: > ion.log
+	ionadmin "${CONFIGDIR}/loopback.ionrc" >/dev/null 2>&1
+	sleep 1
+	bpadmin "${CONFIGDIR}/loopback_runtime.bprc" >/dev/null 2>&1
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		pgrep -x tcpclv4 >/dev/null && break
+		sleep 1
+	done
+	oK=$(await_running; echo $?)
+	pgrep -x tcpclv4 >/dev/null
+}
+
+stop_node()
+{
+	pkill -9 -x tcpclv4 2>/dev/null
+	sleep 1
+	ionstop >/dev/null 2>&1
+	sleep 1
+	killm f >/dev/null 2>&1
+}
+
+# Send one bundle over the loopback session and say whether it arrived.
+# $1, when given, is a marker in ion.log that means the bundle is not
+# coming, so a phase expecting a refusal returns as soon as it appears.
+send_bundle()
+{
+	local result
+
+	rm -f testfile*
+	bprecvfile ipn:1.2 & RP=$!
+	sleep 1
+	bpsendfile ipn:1.1 ipn:1.2 sendfile >/dev/null 2>&1
+	await_file sendfile 6 "$1" && result=0 || result=1
+	kill $RP 2>/dev/null; wait $RP 2>/dev/null
+	return $result
+}
+
+# Non-zero unless the TLS backend insists that this node's *own*
+# certificate name the TLS purpose of the role it is playing.  Mbed TLS
+# will not offer a server certificate that omits id-kp-serverAuth, and
+# RFC 9174 4.4.2 does not ask for one, so under that backend a phase
+# whose certificate names no TLS purpose fails in the handshake - before
+# the CLA ever weighs the peer's copy of it.  The CLA's own checks are
+# the same either way; what differs is which layer says no, and for the
+# certificate 4.4.5 recommends, whether a session is possible at all.
+# See bpv7/tcpclv4/README.md, "TLS backends".
+own_cert_needs_tls_purpose()
+{
+	grep -q "TLS backend: Mbed TLS" ion.log 2>/dev/null
+}
+
+# --- Phase 1: the profile RFC 9174 4.4.2 asks for ---------------------
+echo "Phase 1: serverAuth,clientAuth is accepted..."
+if ! make_cert conformant "serverAuth,clientAuth"; then
+	echo "SKIP: could not generate a certificate (openssl 1.1.1+ needed"
+	echo "      for -addext)."
+	exit 2
+fi
+
+if ! start_node conformant; then
+	echo "ERROR: daemon did not start."
+	tail -20 ion.log 2>/dev/null
+	stop_node
+	exit 1
+fi
+
+# A session is opened on demand, so the traffic comes first and the log
+# is read afterwards.
+send_bundle && DELIVERED=1 || DELIVERED=0
+
+if grep -q "session established" ion.log; then
+	pass "a certificate carrying both purposes established a session."
+else
+	fail "a conformant certificate did not establish a session."
+fi
+if grep -q "not valid for this role" ion.log; then
+	fail "a conformant certificate was rejected."
+else
+	pass "no complaint about the certificate's key usage."
+fi
+if [ "$DELIVERED" = 1 ]; then
+	pass "bundle delivered."
+else
+	fail "no bundle delivered over a conformant certificate."
+fi
+stop_node
+
+# --- Phase 2: a certificate issued for something else -----------------
+echo "Phase 2: emailProtection alone is refused..."
+if ! make_cert wrongpurpose "emailProtection"; then
+	echo "SKIP: could not generate a certificate."
+	exit 2
+fi
+
+if ! start_node wrongpurpose; then
+	echo "ERROR: daemon did not start."
+	tail -20 ion.log 2>/dev/null
+	stop_node
+	exit 1
+fi
+
+if own_cert_needs_tls_purpose; then
+	MARKER="TLS handshake failed"
+else
+	MARKER="not valid for this role"
+fi
+
+send_bundle "$MARKER" && DELIVERED=1 || DELIVERED=0
+
+if grep -q "$MARKER" ion.log; then
+	pass "the certificate was refused for want of the right purpose."
+else
+	fail "a certificate restricted to emailProtection was not refused."
+fi
+if grep -q "session established" ion.log; then
+	fail "a session was established on a certificate issued for \
+another purpose."
+else
+	pass "no session established."
+fi
+if [ "$DELIVERED" = 1 ]; then
+	fail "a bundle was delivered over a refused session."
+else
+	pass "no bundle delivered."
+fi
+stop_node
+
+# --- Phase 3: no extended key usage at all ----------------------------
+echo "Phase 3: a certificate with no extended key usage is usable..."
+if ! make_cert unrestricted ""; then
+	echo "SKIP: could not generate a certificate."
+	exit 2
+fi
+
+if ! start_node unrestricted; then
+	echo "ERROR: daemon did not start."
+	tail -20 ion.log 2>/dev/null
+	stop_node
+	exit 1
+fi
+
+# RFC 5280 4.2.1.12: no extension means no restriction, so refusing here
+# would lock out most certificates in service.  It is still a deviation
+# from the profile 4.4.2 asks an issuer for, so it is logged.
+send_bundle && DELIVERED=1 || DELIVERED=0
+
+if grep -q "session established" ion.log; then
+	pass "an unrestricted certificate established a session."
+else
+	fail "an unrestricted certificate was refused."
+fi
+if grep -q "carries no extended key usage" ion.log; then
+	pass "the deviation from the profile was logged."
+else
+	fail "the missing extended key usage was not logged."
+fi
+if [ "$DELIVERED" = 1 ]; then
+	pass "bundle delivered."
+else
+	fail "no bundle delivered over an unrestricted certificate."
+fi
+stop_node
+
+# --- Phase 4: id-kp-bundleSecurity alone ------------------------------
+# The profile RFC 9174 4.4.5 recommends.  It names no TLS purpose at all,
+# so a check that insisted on id-kp-serverAuth or id-kp-clientAuth would
+# refuse exactly the certificate the RFC advises issuing.
+echo "Phase 4: id-kp-bundleSecurity alone is accepted..."
+if ! make_cert bundleonly "1.3.6.1.5.5.7.3.35"; then
+	echo "SKIP: could not generate a certificate."
+	exit 2
+fi
+
+if ! start_node bundleonly; then
+	echo "ERROR: daemon did not start."
+	tail -20 ion.log 2>/dev/null
+	stop_node
+	exit 1
+fi
+
+if own_cert_needs_tls_purpose; then
+	# The CLA would accept this peer certificate; the backend will
+	# not offer it as its own, so no session is possible either way.
+	echo "  SKIP: this TLS backend offers no server certificate that"
+	echo "        names no TLS purpose (see the note above)."
+else
+	send_bundle && DELIVERED=1 || DELIVERED=0
+
+	if grep -q "not valid for this role" ion.log; then
+		fail "the profile RFC 9174 4.4.5 recommends was refused."
+	else
+		pass "a certificate for TCPCL alone was accepted."
+	fi
+	if [ "$DELIVERED" = 1 ]; then
+		pass "bundle delivered."
+	else
+		fail "no bundle delivered over an id-kp-bundleSecurity \
+certificate."
+	fi
+fi
+stop_node
+
+# --- Phase 5: -B require ----------------------------------------------
+echo "Phase 5: -B require refuses a certificate that omits it..."
+if ! start_node conformant "-B require"; then
+	echo "ERROR: daemon did not start."
+	tail -20 ion.log 2>/dev/null
+	stop_node
+	exit 1
+fi
+
+send_bundle "no id-kp-bundleSecurity and policy requires one" && DELIVERED=1 || DELIVERED=0
+
+if grep -q "no id-kp-bundleSecurity and policy requires one" ion.log; then
+	pass "the certificate was refused under -B require."
+else
+	fail "-B require did not refuse a certificate without it."
+fi
+if [ "$DELIVERED" = 1 ]; then
+	fail "a bundle was delivered under -B require."
+else
+	pass "no bundle delivered."
+fi
+stop_node
+
+# --- Phase 6: a key that may not sign ---------------------------------
+# RFC 9174 4.4.4.1 applies security policy to the key usage extension as
+# well.  Every TLS 1.3 cipher suite authenticates the peer by a
+# signature, so a certificate whose key usage withholds digitalSignature
+# cannot have authenticated the handshake it just completed.
+#
+# GnuTLS declines such a certificate during the handshake itself, before
+# the check in this CLA is reached, so what is asserted here is the
+# outcome rather than which layer produced it; the CLA's own check
+# remains the backstop for a TLS backend that is less strict.  What the
+# CLA must not do is misreport the failure: the verification status is
+# (unsigned) -1 when no result is available, and reading a revocation
+# bit out of that says a peer was revoked whenever any handshake fails.
+echo "Phase 6: a key usage that forbids signing is refused..."
+if ! make_cert nosigning "serverAuth,clientAuth" "keyEncipherment"; then
+	echo "SKIP: could not generate a certificate."
+	exit 2
+fi
+
+if ! start_node nosigning; then
+	echo "ERROR: daemon did not start."
+	tail -20 ion.log 2>/dev/null
+	stop_node
+	exit 1
+fi
+
+send_bundle "handshake failed" && DELIVERED=1 || DELIVERED=0
+
+if grep -q "session established" ion.log; then
+	fail "a session was established on a key that may not sign."
+else
+	pass "no session established."
+fi
+if [ "$DELIVERED" = 1 ]; then
+	fail "a bundle was delivered over a key that may not sign."
+else
+	pass "no bundle delivered."
+fi
+if grep -q "has been revoked" ion.log; then
+	fail "a handshake failure was misreported as a revocation."
+else
+	pass "the failure was not misreported as a revocation."
+fi
+stop_node
+
+echo "Cleaning up..."
+rm -f testfile* sendfile bpacq.*
+rm -rf "$CERTDIR"
+rm -f "${CONFIGDIR}/loopback_runtime.bprc" "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+exit $FAIL

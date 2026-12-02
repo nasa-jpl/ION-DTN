@@ -1,0 +1,285 @@
+=head1 NAME
+
+tcpclv4 - DTN TCPCLv4 convergence layer task
+
+=head1 SYNOPSIS
+
+B<tcpclv4> B<-c> I<cert> B<-k> I<key> [B<-n> | B<-R> I<crlfile>]
+[B<-B> I<policy>] [B<-C> I<cafile>] [B<-E> I<policy>] [B<-K> I<keepalive>]
+[B<-L> I<sessions>] [B<-M> I<transfermru>[:I<window>]] [B<-P> I<priority>]
+[B<-S> I<segmentmru>] [B<-T> I<policy>] [B<-W> I<count>[:I<bytes>]]
+[B<-X> I<bytes>] [B<-r> I<bytes>] [B<-t> I<idlesec>] [B<-w> I<bytes>]
+I<host>[:I<port>]
+
+=head1 DESCRIPTION
+
+B<tcpclv4> is a background "daemon" task that implements version 4 of the
+DTN TCP convergence-layer protocol, RFC 9174, over TLS 1.3 (OpenSSL, GnuTLS
+or Mbed TLS, whichever the build was configured for).  TCPCLv4
+sessions are bidirectional: once established, either entity may transfer
+bundles over the session regardless of which one opened the TCP connection.
+
+B<tcpclv4> listens on I<host>:I<port> (default port 4556) and accepts TCPCL
+sessions, injecting the bundles they carry into ION.  It also opens sessions
+for the egress plans that cite "tcpclv4" outducts (each outduct name being the
+peer's I<host>[:I<port>]) and drains those outducts, transmitting each bundle
+over the session to that node - reusing an already-established session to the
+node, whether B<tcpclv4> accepted it or opened it, rather than opening a
+second one.  Each bundle is one TCPCL transfer, segmented to the peer's
+Segment MTU and carried in XFER_SEGMENT messages that the peer acknowledges
+with cumulative XFER_ACKs.
+
+Session establishment follows RFC 9174 section 4: the entity that opened the
+connection sends its contact header first, the peer answers with its own, the
+Enable TLS parameter is the logical AND of the two CAN_TLS flags, and - when
+TLS is in use - the TLS handshake runs before the SESS_INIT exchange that
+negotiates the keepalive interval and the Segment and Transfer MRUs.
+
+A certificate (B<-c>) and private key (B<-k>) are required unless TLS is
+disabled with B<-T none>: RFC 9174 has the passive entity supply a certificate
+and request one from the active entity, so both roles need credentials.
+
+The node ID a peer sends in its SESS_INIT is authenticated against its
+certificate as RFC 9174 section 4.4.4.3 requires, a NODE-ID being a
+subjectAltName otherName of form id-on-bundleEID naming that node.  A node ID
+that was not authenticated is never used to route bundles to the peer: a
+session B<tcpclv4> accepted is then usable for reception only, so a peer
+cannot collect another node's traffic by claiming to be it.  A node ID that is
+not a URI at all - no scheme, or a control character, space, NUL or non-ASCII
+octet in it - ends the session with "Contact Failure" (section 4.6).
+
+Note two ION limits on the induct's command text: it is stored as an SDR
+string of at most 255 characters and is truncated past that, and it may
+contain at most 11 arguments including the duct name ION appends.  Keep
+certificate paths short and rely on the defaults.
+
+B<tcpclv4> is spawned automatically by B<bpadmin> in response to the 's'
+(START) command; the spawning command text is supplied when the "tcpclv4"
+convergence layer protocol is added to the BP database.  The task is
+terminated by B<bpadmin> in response to an 'x' (STOP) command, at which point
+it terminates each session with a SESS_TERM exchange.
+
+=head1 OPTIONS
+
+=over 4
+
+=item B<-B> I<policy>
+
+Certificate profile policy (RFC 9174 section 4.4.2): C<require>, C<prefer>
+(default) or C<none>.  Section 4.4.5 recommends requiring that a certificate
+carrying an Extended Key Usage extension name id-kp-bundleSecurity
+(1.3.6.1.5.5.7.3.35) in it; C<require> refuses one that does not, C<prefer>
+accepts it and says so, and C<none> asks only what RFC 5280 section 4.2.1.12
+asks, that the extension not exclude this use.  None of the three refuses a
+certificate carrying no such extension, since section 4.4.2 does not require
+one.  The default is C<prefer> rather than the recommended C<require> because
+requiring it would refuse certificates that work today.
+
+Independently of this policy, a certificate whose Extended Key Usage names
+neither the TLS purpose this role needs nor id-kp-bundleSecurity is refused,
+and so is one whose key usage withholds digitalSignature.
+
+=item B<-C> I<cafile>
+
+PEM file of trusted CA certificates, used to verify both peers that connect
+to this node and peers this node connects to.  Without it the system trust
+store is used.
+
+=item B<-c> I<cert>
+
+End-entity certificate (PEM).  Required unless B<-T none>.
+
+=item B<-E> I<policy>
+
+Policy for NODE-ID authentication (RFC 9174 section 4.4.4.3): C<require> (the
+default, and the policy section 4.4.5 recommends) terminates the session with
+"Contact Failure" when the peer's certificate carries no NODE-ID, C<prefer>
+allows such a session but leaves the node ID unauthenticated, and C<none>
+skips the check.  A NODE-ID that is present but does not match the node ID the
+peer claims terminates the session under every policy.
+
+=item B<-K> I<keepalive>
+
+Keepalive Interval to propose, in seconds (default 30, 0 disables
+KEEPALIVEs).  The session uses the smaller of the two proposals.  RFC 9174
+recommends no less than 30 s on a shared network and no more than 600 s.
+
+=item B<-k> I<key>
+
+Private key (PEM).  Required unless B<-T none>.
+
+=item B<-L> I<sessions>
+
+Maximum number of concurrently open sessions (default 64), which RFC 9174
+section 7.10 asks an implementation to bound.  A connection arriving past the
+limit is still negotiated far enough to be told B<SESS_TERM> "Busy" (RFC 9174
+section 6.1), so that the peer knows to come back rather than reading a bare
+close as a network fault; only a few such connections are entertained at once.
+Independently of this limit, at most four connections from any one peer
+address may be part way through negotiation at the same time, so that a single
+address cannot hold every session slot on the node.
+
+=item B<-M> I<transfermru>[:I<window>]
+
+Transfer MRU to advertise, in bytes: the largest bundle this node undertakes
+to accept in one transfer (RFC 9174 section 4.7).  It defaults to what ION
+itself will accept, the node's reception ZCO budget, and B<-M 0> advertises
+no limit at all.  A transfer larger than the MRU is refused at its first
+segment when the sender declares its length (section 5.2.5.1), and part way
+through when it does not; either way the session carries on.
+
+I<window> is the acquisition window: how much of a transfer is held in
+memory before it is handed to BP (default 262144).  A received transfer is
+never held whole, so no bundle size is capped by this adapter.  A session
+holds two windows of this size, one being filled while BP acquires the
+other, from the moment it is established.  Each
+window costs one acquisition - an SDR transaction, and one extent of the
+resulting ZCO - so a bundle that fits one window costs no more than it would
+have whole.  Lower the window on a node short of memory, raise it towards
+the largest bundle expected on a node short of throughput.
+
+=item B<-n>
+
+Do not verify the peer's certificate.  A peer certificate is still requested
+and TLS is still used, but the session is reported as unauthenticated; useful
+with self-signed certificates.  Since an unvalidated certificate cannot
+authenticate anything, this implies B<-E none> unless B<-E> is given.
+
+=item B<-P> I<priority>
+
+Cipher policy, in the syntax of the TLS backend this B<tcpclv4> was built
+against - which it names in B<ion.log> as it starts.  Under GnuTLS it is a
+priority string (default C<SECURE128>); under Mbed TLS it is a colon-separated
+list of ciphersuite names, such as
+C<TLS1-3-AES-256-GCM-SHA384:TLS1-3-CHACHA20-POLY1305-SHA256>, and under
+OpenSSL the same in OpenSSL's spelling, such as
+C<TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256>.  Without it the
+library's own list applies, less C<TLS_AES_128_CCM_8_SHA256> - the one
+TLS 1.3 suite with a truncated authentication tag, which BCP 195 asks not be
+negotiated.  The protocol
+version is not the operator's to choose either way: TLS 1.3 is imposed on top
+of whatever is given here, because RFC 9174 section 4.4.3 requires it.
+
+=item B<-R> I<crlfile>
+
+Certificate revocation lists (PEM).  RFC 9174 section 4.4.4.1 makes the
+certification path validation of RFC 5280 mandatory, and checking whether the
+issuer has withdrawn a certificate is part of it (RFC 5280 section 6.3).  The
+RFC names OCSP as the mechanism and leaves the distribution of revocation
+lists out of scope; a list is used here because it is a file, which a
+disconnected node can be given in advance, where an OCSP responder may be
+unreachable.
+
+A file that cannot be read, or that holds no list, stops the daemon rather
+than leaving it to run as though revocation were being checked.  Giving
+B<-R> together with B<-n> is an error.
+
+=item B<-r> I<bytes>
+
+Socket receive buffer (B<SO_RCVBUF>), in bytes; 0 (default) leaves the
+operating-system default.
+
+=item B<-S> I<segmentmru>
+
+Segment MRU to advertise, in bytes (default 65536): the largest XFER_SEGMENT
+payload this node will accept.
+
+=item B<-T> I<policy>
+
+TLS policy applied to the negotiated Enable TLS value: C<require> (the
+default) terminates the session with "Contact Failure" when the peer cannot
+do TLS, C<prefer> accepts a plaintext session when the peer cannot (the
+opportunistic security model of RFC 7435), and C<none> clears this node's
+CAN_TLS flag so every session is plaintext.
+
+=item B<-t> I<idlesec>
+
+Terminate a session that has carried no message other than KEEPALIVEs for
+this many seconds (RFC 9174 section 6.2).  0, the default, never terminates
+an idle session.
+
+=item B<-W> I<count>[:I<bytes>]
+
+Transmission window: how many transfers, and how many octets of them, may be
+awaiting their B<XFER_ACK> on one session at once (default C<100:4194304>).
+RFC 9174 section 5.2.2 forbids interleaving the segments of two transfers
+within a session, but not beginning a transfer before the previous one has
+been acknowledged, and it is that which keeps a link with a long round-trip
+time busy rather than idle for one round trip per bundle.  The window is
+therefore what bounds throughput on such a link: roughly one window per round
+trip, whichever of the two bounds binds first - so at a 200 ms round-trip
+time the default count admits about 500 bundles per second, and the default
+octet bound admits about 20 MB/s.
+
+The octet bound is there because an unacknowledged transfer pins its bundle's
+outbound ZCO space until the acknowledgment retires it, so raising the window
+raises the outbound ZCO space a session can hold.  Either bound may be given
+as 0, which leaves that dimension unbounded and the other one to bound the
+window on its own; both at once is refused.
+
+=item B<-w> I<bytes>
+
+Socket send buffer (B<SO_SNDBUF>), in bytes; 0 (default) leaves the
+operating-system default.
+
+=item B<-X> I<bytes>
+
+Transmit buffer, in bytes (default 262144): how much of a bundle is read out
+of its ZCO at a time for transmission.  Each read is one SDR transaction, and
+no segment sent is larger than one read.  A session allocates the buffer once,
+at this size, when it is established.  A larger buffer takes the SDR lock
+fewer times per bundle but holds it longer each time, against every other ION
+task, which matters most where ZCOs are kept in slow storage.
+
+At start-up B<tcpclv4> warns when B<-L> sessions, each with its transmit
+buffer, two acquisition windows and a 64 KiB read-ahead buffer, could take
+more ION working memory than the node has (B<wmSize>); a session takes all
+of it as it is established.  A node short of it fails only as sessions come
+up otherwise: a session that cannot have its acquisition windows is turned
+down with "Resource exhaustion" and redialled into the same shortage.
+
+=back
+
+=head1 TLS BACKENDS
+
+Which TLS library provides the TLS 1.3 of RFC 9174 section 4.4.3 is a build
+choice (F<configure --with-tcpclv4-tls>, which by default takes OpenSSL where it
+is installed, then GnuTLS, then Mbed TLS), and B<tcpclv4> names the one it
+is running with in its start-up line in B<ion.log>.  The protocol on the wire is
+the same either way; three things an operator can see are not.
+
+B<-P> takes each library's own syntax, as above.  Without B<-C>, peers are
+verified against the platform's trust store, which GnuTLS locates itself,
+which OpenSSL takes from its own default locations (overridden by
+B<SSL_CERT_FILE> and B<SSL_CERT_DIR>), and which the Mbed TLS backend looks
+for in the usual files (F</etc/ssl/certs/ca-certificates.crt> and its
+equivalents), so a system that keeps it elsewhere wants B<-C>.  And Mbed TLS
+declines to offer a server certificate that does not carry
+C<id-kp-serverAuth>, which RFC 9174 section 4.4.2 does not require of one:
+under that backend this node's own certificate (B<-c>) has to carry
+C<id-kp-serverAuth> and C<id-kp-clientAuth>, or no extended key usage at
+all; GnuTLS and OpenSSL ask no such thing.  What is
+asked of a I<peer's> certificate is the same under all three, and is what
+section 4.4.2 asks.
+
+=head1 EXIT STATUS
+
+=over 4
+
+=item "0"
+
+B<tcpclv4> terminated normally.
+
+=item "1"
+
+B<tcpclv4> terminated abnormally; see the B<ion.log> file.
+
+=back
+
+=head1 EXAMPLES
+
+    a induct tcpclv4 0.0.0.0:4556 'tcpclv4 -c /etc/tcpcl/node.pem -k /etc/tcpcl/node.key -C /etc/tcpcl/ca.pem'
+
+=head1 SEE ALSO
+
+bpadmin(1), tcpcli(1), bprc(5)

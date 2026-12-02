@@ -1,0 +1,8 @@
+#!/bin/bash
+pkill -9 -x tcpclv4 2>/dev/null
+ionstop >/dev/null 2>&1
+killm f >/dev/null 2>&1
+rm -f ion.log testfile* sendfile bpacq.*
+rm -rf "${TMPDIR:-/tmp}/tcpclv4-crl"
+rm -f config/loopback_runtime.bprc config/loopback_runtime.ipnrc
+exit 0

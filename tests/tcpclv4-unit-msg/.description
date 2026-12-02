@@ -1,0 +1,1 @@
+Unit tests for the TCPCLv4 (RFC 9174) message codec in bpv7/tcpclv4: encode/decode round trips of the contact header, SESS_INIT (with and without extension items), XFER_SEGMENT and its transfer length extension, XFER_ACK, XFER_REFUSE, KEEPALIVE, SESS_TERM and MSG_REJECT, and refusal to encode past the output buffer.
