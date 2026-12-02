@@ -1519,7 +1519,7 @@ libici_la_SOURCES += \
 	ici/crypto/MBEDTLS_SUITES/csi_ecdsa.h \
 	ici/crypto/MBEDTLS_SUITES/csi_gcm.c \
 	ici/crypto/MBEDTLS_SUITES/csi_gcm.h \
-	ici/crypto/MBEDTLS_SUITES/csi_hsha.c
+	ici/crypto/MBEDTLS_SUITES/csi_hsha.c \
 	ici/crypto/MBEDTLS_SUITES/csi_hsha.h
 else
 AM_CFLAGS+= \
