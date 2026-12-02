@@ -5,8 +5,8 @@ A Bundle Protocol v7 convergence layer adapter implementing **TCPCL version
 (**OpenSSL**, **GnuTLS** or **Mbed TLS**).
 
 ION ships a TCPCL **version 3** adapter (`tcpcli`, RFC 7242). TCPCLv4 is a
-different protocol on the wire — different contact header, different message
-type codes, mandatory-to-implement TLS, 64-bit lengths, extension items — so
+different protocol on the wire - different contact header, different message
+type codes, mandatory-to-implement TLS, 64-bit lengths, extension items - so
 this is a separate CLA under its own `tcpv4` protocol name rather than a patch
 to `tcpcli`. The two can coexist on a node (on different ports).
 
@@ -48,7 +48,7 @@ reused for both directions, whether `tcpv4cla` accepted it or opened it.
   is read into an acquisition window and handed to BP a window at a time, so
   a bundle of any size is received in bounded memory and nothing in this CLA
   caps how large a bundle may be. What caps it is the Transfer MRU it
-  advertises (§4.7) — a 64-bit value which, unless `-M` says otherwise, is
+  advertises (§4.7) - a 64-bit value which, unless `-M` says otherwise, is
   what ION's own reception budget will take.
 - **Refusal** (§5.2.4): an inbound transfer that would exceed the advertised
   Transfer MRU, that carries an unknown CRITICAL transfer extension item, or
@@ -103,8 +103,8 @@ while still using TLS, and the session is then reported as unauthenticated.
 
 `-T` sets the policy applied to the negotiated Enable TLS value: `require`
 (default), `prefer` (opportunistic security, RFC 7435), or `none` (plaintext).
-Only TLS 1.3 is offered, per §4.4.3: `-P` chooses the cipher policy — in the
-syntax of whichever backend this build uses (see below) — but not the protocol
+Only TLS 1.3 is offered, per §4.4.3: `-P` chooses the cipher policy - in the
+syntax of whichever backend this build uses (see below) - but not the protocol
 version, which is imposed on top of whatever it names.
 
 ### TLS backends
@@ -123,8 +123,8 @@ OpenSSL needs 3.0 or later (`libssl-dev`); it has had TLS 1.3 since 1.1.1, but
 that line is long out of support. Another OpenSSL is named with
 `OPENSSL_CFLAGS` / `OPENSSL_LIBS` or through `PKG_CONFIG_PATH`. GnuTLS needs
 3.6.5 or later (TLS 1.3). Mbed TLS needs 3.6 or later, built with
-`MBEDTLS_SSL_PROTO_TLS1_3` — TLS 1.3 arrived in 3.x and can still be compiled
-out — and with `MBEDTLS_THREADING_C`, since the CLA shares one TLS
+`MBEDTLS_SSL_PROTO_TLS1_3` - TLS 1.3 arrived in 3.x and can still be compiled
+out - and with `MBEDTLS_THREADING_C`, since the CLA shares one TLS
 configuration between the handshakes of concurrent sessions and that is what
 the library's threading layer makes safe. `configure` asks the headers for all
 three rather than trusting a version number. Note that only recent
@@ -146,7 +146,7 @@ see are not:
   the same in its own spelling, which is the IANA one, such as
   `TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256`. Both refuse a name
   they do not know rather than leave it out. Without `-P` each library's own
-  list is used, less `TLS_AES_128_CCM_8_SHA256` — the one TLS 1.3 suite with a
+  list is used, less `TLS_AES_128_CCM_8_SHA256` - the one TLS 1.3 suite with a
   truncated (64-bit) authentication tag, which BCP 195 (RFC 9325 §4.2) asks
   not be negotiated and which Mbed TLS would otherwise offer.
 - **The system trust store**, used when `-C` is absent. GnuTLS finds the
@@ -158,7 +158,7 @@ see are not:
 - **This node's own certificate.** Mbed TLS will not offer a server
   certificate that omits `id-kp-serverAuth`, which §4.4.2 does not require of
   one, so under that backend `-c` has to name a certificate carrying
-  `id-kp-serverAuth` and `id-kp-clientAuth` — as the example below does — or
+  `id-kp-serverAuth` and `id-kp-clientAuth` - as the example below does - or
   carrying no extended key usage at all. A certificate carrying
   `id-kp-bundleSecurity` alone, which is what §4.4.5 recommends issuing, is
   accepted from a *peer* under every backend but cannot be used as this node's
@@ -170,7 +170,7 @@ A peer's `SESS_INIT` node ID is only a claim. RFC 9174 §4.4.1 defines a
 **NODE-ID** as a `subjectAltName` `otherName` of form `id-on-bundleEID`
 (OID `1.3.6.1.5.5.7.8.11`) whose value is that node ID, and §4.4.4.3 requires
 validating it against the claim. §7.9 explains why: without it, any peer that
-can complete a session — in a shared-CA deployment, *any* certificate holder —
+can complete a session - in a shared-CA deployment, *any* certificate holder -
 can name itself as some other node and collect that node's traffic.
 
 `-E` sets the policy: `require` (default, and what §4.4.5 recommends),
@@ -179,12 +179,12 @@ authenticated is never used to route bundles to the peer**: a session this
 node accepted is marked *inbound only* and will not be selected to carry
 bundles outward. A session this node opened keeps the node ID from its
 egress plan, which came from configuration rather than from the wire, so
-egress works even in plaintext — but if such a peer answers claiming a
+egress works even in plaintext - but if such a peer answers claiming a
 *different* node ID that cannot be authenticated, that session is dropped from
 egress selection too.
 
 Because `-n` is a decision not to authenticate the peer at all, it implies
-`-E none` unless `-E` is given explicitly — a NODE-ID in an unvalidated
+`-E none` unless `-E` is given explicitly - a NODE-ID in an unvalidated
 certificate proves nothing.
 
 ### Revocation
@@ -192,9 +192,9 @@ certificate proves nothing.
 RFC 9174 §4.4.4.1 has the entity "perform the certification path validation
 described in [RFC5280] up to one of the entity's trusted CA certificates", and
 checking whether the issuer has withdrawn the certificate is part of that
-validation (RFC 5280 §6.3). The RFC names **OCSP** as the way to ask — "if
+validation (RFC 5280 §6.3). The RFC names **OCSP** as the way to ask - "if
 enabled by local policy, the entity SHALL perform an OCSP check of each
-certificate providing OCSP authority information" — and §4.4.5 recommends
+certificate providing OCSP authority information" - and §4.4.5 recommends
 enabling it. It says nothing about OCSP stapling, and it puts the
 "deploying or accessing [of] certificate revocation lists (CRLs)" explicitly
 out of its own scope (§1.1).
@@ -202,7 +202,7 @@ out of its own scope (§1.1).
 `-R <crlfile>` loads revocation lists (PEM) and turns the check on. It is
 revocation lists rather than OCSP because a list is a file: it can be given to
 a node in advance, or carried to one over the DTN itself, where an OCSP
-responder is something a disconnected node may have no way to reach — and
+responder is something a disconnected node may have no way to reach - and
 making session establishment wait on a live query to an internet responder,
 inside the contact timeout of §4.1, is the wrong shape for this protocol. A
 deployment that *can* reach a responder is exactly the one that should follow
@@ -230,7 +230,7 @@ from the active one), or names `id-kp-bundleSecurity`, or names
 `anyExtendedKeyUsage`, or carries no EKU at all. It is refused when it carries
 an EKU naming none of those: it was issued for something else, and RFC 5280
 forbids using it here. That refusal matters because everything downstream
-rests on this certificate, the NODE-ID above all — without the check, a mail
+rests on this certificate, the NODE-ID above all - without the check, a mail
 certificate from a shared CA authenticates a TCPCL peer.
 
 `-B` sets the policy §4.4.5 recommends, that a certificate carrying an EKU at
@@ -247,7 +247,7 @@ certificate cannot have authenticated the handshake it just completed. Both
 TLS libraries generally decline these during the handshake anyway; the check
 here is the backstop.
 
-Every `tcpv4cla` is both entities — it accepts sessions and opens them — so
+Every `tcpv4cla` is both entities - it accepts sessions and opens them - so
 its own certificate wants both TLS purposes. Generating one that carries a
 NODE-ID and the full profile, with OpenSSL 1.1.1+:
 
@@ -260,8 +260,8 @@ otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:1.0" \
     -addext "keyUsage=digitalSignature"
 ```
 
-The TLS code is isolated behind `tcpv4tls.h` — the OpenSSL, GnuTLS and Mbed
-TLS backends are three implementations of it — so a wolfSSL backend, say, can
+The TLS code is isolated behind `tcpv4tls.h` - the OpenSSL, GnuTLS and Mbed
+TLS backends are three implementations of it - so a wolfSSL backend, say, can
 be added as a sibling `tcpv4tls_*.c` without touching the engine. The
 certificate decoding the libraries do not do for us (the NODE-ID `otherName`,
 the extension walk) lives once in `tcpv4x509.c` rather than in each backend.
@@ -313,7 +313,7 @@ Note that ION's own `tcp` protocol (TCPCLv3, `tcpcli`) also defaults to port
 **Set `m heapmax` in your `bprc`.** This is by far the largest throughput
 lever, and it is not in this CLA at all. ION acquires a received bundle into
 the SDR heap only while it fits `maxAcqInHeap`, and otherwise spools it
-through a file — one `open`/`write`/`close`/`unlink` per bundle. The default
+through a file - one `open`/`write`/`close`/`unlink` per bundle. The default
 is **560 bytes**, so a node that has not raised it writes very nearly every
 bundle to disk on reception. Raising it to the largest bundle you expect is
 worth 40–80% of throughput on its own, and helps `tcpcli` exactly as much.
@@ -330,8 +330,8 @@ The SDR heap has to be sized for it (`heapWords` in the `.ionconfig`).
 sets how much of a transfer is held before it is handed to BP; the default is
 256 KiB, and a session holds two such windows (one being filled while BP
 acquires the other) from the moment it is established, whatever size of
-bundle it carries. Each window is one `bpContinueAcq` — one SDR
-transaction, and one extent of the resulting ZCO — so a bundle that fits one
+bundle it carries. Each window is one `bpContinueAcq` - one SDR
+transaction, and one extent of the resulting ZCO - so a bundle that fits one
 window costs exactly what it did when transfers were reassembled whole, and a
 bundle spanning *n* windows costs *n* extents that the rest of ION then
 carries. On loopback, bundles that fit one window ran as fast as with
@@ -363,8 +363,8 @@ lower `-X` and the `-M` window.
 
 **The Transfer MRU is a promise, not a buffer.** With nothing to reassemble
 into, the MRU is purely what this node undertakes to accept (§4.7), so by
-default it is taken from what ION will accept — the node's reception ZCO
-budget — rather than from a constant in this adapter. `-M <bytes>` overrides
+default it is taken from what ION will accept - the node's reception ZCO
+budget - rather than from a constant in this adapter. `-M <bytes>` overrides
 it, and `-M 0` advertises no limit at all; a transfer past the MRU is refused
 at its first segment when the sender declared its length (§5.2.5.1), and part
 way through when it did not.
@@ -381,7 +381,7 @@ not name themselves. ION stores the command as an SDR string capped at
 certificate path can leave the daemon opening half a filename ("Error while
 reading file"). Its spawn helper accepts at most **11 arguments**, the duct
 name ION appends included, and rejects the command outright ("More than 11
-args in command") — `-c X -k Y -C Z -T t -E e -K k` is already 13. Keep
+args in command") - `-c X -k Y -C Z -T t -E e -K k` is already 13. Keep
 credentials on short paths and lean on the defaults; both loopback tests check
 these limits before starting ION so the failure is legible.
 
@@ -448,7 +448,7 @@ by `bpDequeue`; and three threads per established session:
 
 - the **receiver** thread, which runs the establishment sequence, then the
   message loop, and owns the other two;
-- the **transmit** thread, the only writer of `XFER_SEGMENT`s — which is what
+- the **transmit** thread, the only writer of `XFER_SEGMENT`s - which is what
   keeps transfers from interleaving now that several may be outstanding. It
   streams each bundle out of its ZCO a bufferful at a time rather than copying
   it whole, so a large bundle neither costs a long SDR transaction nor has to
@@ -490,15 +490,15 @@ tests below and `make check` runs them; the scripted ones run under
 `tests/` runs them all), and skip when `tcpv4cla` or a tool they need is not
 on `PATH`.
 
-- `tests/tcpv4-unit-msg`, `tests/tcpv4-unit-nodeid`, `tests/tcpv4-unit-x509` —
+- `tests/tcpv4-unit-msg`, `tests/tcpv4-unit-nodeid`, `tests/tcpv4-unit-x509`:
   codec round-trip unit tests for the contact header, every message type,
   and the extension-item TLV walker; node ID comparison, which decides
   which session may carry a node's traffic; and the certificate decoding
   the TLS backends share, which decides who a peer is allowed to be.
-- `tests/tcpv4-fuzz-msg`, `tests/tcpv4-fuzz-nodeid`, `tests/tcpv4-fuzz-x509` —
+- `tests/tcpv4-fuzz-msg`, `tests/tcpv4-fuzz-nodeid`, `tests/tcpv4-fuzz-x509`:
   replay the fuzz corpus in `bpv7/tcpv4/fuzz/corpus` through the same three
   units, with every assertion the fuzz targets make.
-- `make fuzz-tcpv4` — builds the targets in `bpv7/tcpv4/fuzz` with clang's
+- `make fuzz-tcpv4`: builds the targets in `bpv7/tcpv4/fuzz` with clang's
   libFuzzer, AddressSanitizer and UBSan, and fuzzes the codec, node ID
   handling and certificate decoding for `TCPV4_FUZZ_TIME` seconds each
   (default 60, with `TCPV4_FUZZ_JOBS` workers), starting from the
@@ -508,9 +508,9 @@ on `PATH`.
   passes validation must hold no control character. A failing input is left
   in `tcpv4-fuzz/artifacts/` and fails the target; one worth keeping
   belongs in `bpv7/tcpv4/fuzz/corpus/`.
-- `tests/tcpv4-netfuzz` — the rest of the receive path, which no unit can
+- `tests/tcpv4-netfuzz`: the rest of the receive path, which no unit can
   fuzz: four clients open sessions to a live daemon at once and feed each a
-  corrupted RFC 9174 stream (`netfuzz.py`) — lengths that disagree with what
+  corrupted RFC 9174 stream (`netfuzz.py`) - lengths that disagree with what
   follows, stray Transfer IDs, overrunning extension items, node IDs that
   are not text, unknown message types, connections cut mid-message or
   reset. The daemon must survive, give back every session slot (a clean
@@ -518,7 +518,7 @@ on `PATH`.
   into `ion.log`. Put a sanitizer build of `tcpv4cla` first on `PATH` and
   any report it writes fails the test; `NETFUZZ_SESSIONS` and
   `NETFUZZ_SEED` scale and reproduce a run.
-- `tests/tcpv4-protocol` — the error paths, driven by a synthetic RFC 9174
+- `tests/tcpv4-protocol`: the error paths, driven by a synthetic RFC 9174
   peer (`peer.py`) that speaks the protocol on a plaintext socket. The bp
   test tools can drive the happy path and no more: they cannot send a
   `MSG_REJECT`, refuse a transfer, stall part way through negotiation or
@@ -531,32 +531,32 @@ on `PATH`.
   are rationed per address (§7.10); a session past `-L` is refused with
   `SESS_TERM` "Busy" (§6.1); the reconnection delay grows after a peer that
   accepts the connection but never establishes a session (§4.1); a node ID
-  that is not a URI — a newline, a NUL, octets that are no text — ends the
+  that is not a URI - a newline, a NUL, octets that are no text - ends the
   session with "Contact Failure" and never reaches the log (§4.6); a transfer
   that carries no data, alone or as empty segments, is refused as "Not
-  Acceptable" without reaching BP — whose acquisition asserts on it and
-  aborts the daemon — while the session goes on (§5.2.2); a transfer past the
-  advertised Transfer MRU is refused — announced or not — and the session
+  Acceptable" without reaching BP - whose acquisition asserts on it and
+  aborts the daemon - while the session goes on (§5.2.2); a transfer past the
+  advertised Transfer MRU is refused - announced or not - and the session
   carries the next one anyway (§4.6, §5.2.4); a transfer cut short
   mid-flight is abandoned rather than left holding what it had acquired,
   which the session after it proves; and a session whose acquisition
   windows cannot be had is turned down with "Resource Exhaustion" as it is
   negotiated, while the daemon carries on (§6.1).
-- `tests/tcpv4-bigbundle` — reception in bounded memory: a 4 MB bundle
+- `tests/tcpv4-bigbundle`: reception in bounded memory: a 4 MB bundle
   through a 64 KiB acquisition window (sixty-four windows, one acquisition)
   arrives byte for byte; a bundle past the peer's Transfer MRU never goes on
   the wire and the session survives; bundles just inside and just past one
   window both arrive, which is one flush boundary; and a 1 MB bundle arrives
   through 16 KiB windows, so that each 64 KiB segment off the wire is
   acquired in four pieces, which is the other.
-- `tests/tcpv4-loopback` — over TLS: session establishment, a single-segment
+- `tests/tcpv4-loopback`: over TLS: session establishment, a single-segment
   transfer, a multi-segment transfer (Segment MRU forced to 2000 with `-S`),
   50 streamed bundles, an idle period survived on KEEPALIVEs, and a graceful
   `SESS_TERM` on shutdown.
-- `tests/tcpv4-loopback-notls` — `-T none`: Enable TLS negotiated to false,
+- `tests/tcpv4-loopback-notls`: `-T none`: Enable TLS negotiated to false,
   bundle transfer, idle session termination (`-t 8`), and re-establishment of
   the session afterwards.
-- `demos/bench-tcpv4/bench-tcpv4-impaired` — the same measurement path over a delayed
+- `demos/bench-tcpv4/bench-tcpv4-impaired`: the same measurement path over a delayed
   link (`linkimpair` behind an NFQUEUE, or `netem`; `linkimpair` lives in
   `misc/linkimpair` of [ION-DTN-CONTRIB](https://github.com/zebastian/ION-DTN-CONTRIB)), sweeping round-trip time at a
   fixed bundle size. This is what shows the transmission window working:
@@ -581,7 +581,7 @@ on `PATH`.
   a userspace NFQUEUE handler it sustains roughly 6500 packets/s at a 5 ms
   delay but only 150/s at 25 ms, and past that point it is the impairer
   being measured rather than the convergence layer. Use
-  `BENCH_IMPAIRER=netem` for clamped runs at any real delay — it impairs in
+  `BENCH_IMPAIRER=netem` for clamped runs at any real delay - it impairs in
   the kernel, at the cost of applying to the whole loopback device rather
   than to one port, and it needs `NOPASSWD: /usr/sbin/tc`.
 
@@ -594,7 +594,7 @@ on `PATH`.
   as its daemon comes up, so a clamp added afterwards would never reach its
   SYN, and it would keep using 64 KiB segments while `tcpv4cla` used
   1460-byte ones.
-- `tests/tcpv4-certprofile` — RFC 9174 §4.4.2, three certificates alike in
+- `tests/tcpv4-certprofile`: RFC 9174 §4.4.2, three certificates alike in
   everything but their Extended Key Usage: `serverAuth,clientAuth` (the
   profile the RFC asks for, and what a `tcpv4cla` needs, since it is both
   entities) establishes a session and carries a bundle; `emailProtection`
@@ -605,13 +605,13 @@ on `PATH`.
   is skipped under the Mbed TLS backend, which will not offer such a
   certificate as its own (see "TLS backends"); everything the test asks of a
   *peer's* certificate holds under both.
-- `tests/tcpv4-revocation` — RFC 9174 §4.4.4.1, against a real CA, since a
+- `tests/tcpv4-revocation`: RFC 9174 §4.4.4.1, against a real CA, since a
   self-signed certificate has no issuer to withdraw it: a certificate the CRL
   does not name carries a bundle; the same certificate, once the CA has
   revoked it and reissued the CRL, establishes no session and the log says
   why; and a `-R` file that is not a CRL stops the daemon instead of leaving
   it to believe it is checking.
-- `tests/tcpv4-nodeid` — RFC 9174 §4.4.4.3: with a certificate carrying no
+- `tests/tcpv4-nodeid`: RFC 9174 §4.4.4.3: with a certificate carrying no
   NODE-ID, `-E require` refuses the session with "Contact Failure" and no
   bundle gets through, while `-E prefer` keeps the session but marks the
   accepted side inbound only, so a merely claimed node ID cannot attract
@@ -627,14 +627,14 @@ fuzz tests need `python3`.
 [CL] -> `bpcounter` over a sweep of bundle sizes, and sweeps three modes
 through the identical measurement path so the differences are the
 protocol's and not the harness's: `tls`, `plaintext` (`-T none`), and
-`tcpv3` — ION's stock `tcpcli` (RFC 7242) as a baseline.
+`tcpv3` - ION's stock `tcpcli` (RFC 7242) as a baseline.
 
 Like ION's own `demos/bench-tcp`, the sweep holds the total bytes per size
 constant (`TOTALBYTES`, default 32 MB) and derives the bundle count from
 it, rather than sending a fixed number of bundles at every size. A fixed
 count quadruples the queued payload from one size to the next and runs the
 SDR heap out at the large end, which stalls the run instead of measuring
-it — a trap ION's own benchmark README warns about, and one that takes
+it - a trap ION's own benchmark README warns about, and one that takes
 `tcpcli` down just as it does this CLA.
 
 Measured on one x86-64 Linux host, loopback, 32 MB per size, every size
@@ -706,7 +706,7 @@ both bounds in one argument.
 > A note on where these numbers came from: the first version of this CLA
 > benchmarked at 0.2 Mbps, some 30x slower than `tcpcli`, because it wrote
 > each XFER_SEGMENT's header and payload as two separate writes with no
-> `TCP_NODELAY` — so every header waited on the previous write's
+> `TCP_NODELAY` - so every header waited on the previous write's
 > acknowledgment, a ~40 ms stall per bundle. The segment now goes out as a
 > single `writev` (or a single corked TLS record), and every socket sets
 > `TCP_NODELAY`.
@@ -731,7 +731,7 @@ tshark -o tls.keylog_file:/tmp/tcpv4.keys -r /tmp/tcpv4.pcap
 
 ## Diagnostics
 
-ION has no log levels, so the daemon says what happened in `ion.log` memos —
+ION has no log levels, so the daemon says what happened in `ion.log` memos -
 `[i]` for the ordinary course of a session, `[?]` for anything an operator
 would want to look into. These are also what the tests assert on, so the
 wording is deliberately stable:

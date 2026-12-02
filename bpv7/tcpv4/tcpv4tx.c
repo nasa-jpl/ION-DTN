@@ -512,7 +512,7 @@ static void releaseConn(Tcpv4Engine *e, Tcpv4Conn *conn)
 /*	Queue one transfer on a session, waiting for room in its window.
  *	Returns 0 when the session has taken the bundle, -1 otherwise.	*/
 
-static int queueXfer(Tcpv4Conn *conn, Object bundle, vast length)
+static int queueXfer(Tcpv4Conn *conn, SdrObject bundle, vast length)
 {
 	int		window = conn->owner->cfg.txWindow;
 	vast		windowBytes = conn->owner->cfg.txWindowBytes;
@@ -589,7 +589,7 @@ static int queueXfer(Tcpv4Conn *conn, Object bundle, vast length)
 }
 
 int tcpv4EngineSendTo(Tcpv4Engine *e, const char *nodeId,
-		const char *ductName, Object bundle, vast length)
+		const char *ductName, SdrObject bundle, vast length)
 {
 	Tcpv4Conn      *conn;
 	struct timespec deadline;

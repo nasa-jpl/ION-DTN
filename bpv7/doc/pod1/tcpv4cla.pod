@@ -4,12 +4,12 @@ tcpv4cla - DTN TCPCLv4 convergence layer task
 
 =head1 SYNOPSIS
 
-B<tcpv4cla> B<-c> I<cert> B<-k> I<key> [B<-C> I<cafile>] [B<-R> I<crlfile>] [B<-n>]
-[B<-T> I<policy>] [B<-E> I<policy>] [B<-B> I<policy>] [B<-K> I<keepalive>]
-[B<-t> I<idlesec>]
-[B<-S> I<segmentmru>] [B<-M> I<transfermru>[:I<window>]] [B<-r> I<bytes>]
-[B<-w> I<bytes>] [B<-L> I<sessions>] [B<-W> I<count>[:I<bytes>]]
-[B<-P> I<priority>] I<host>[:I<port>]
+B<tcpv4cla> B<-c> I<cert> B<-k> I<key> [B<-n> | B<-R> I<crlfile>]
+[B<-B> I<policy>] [B<-C> I<cafile>] [B<-E> I<policy>] [B<-K> I<keepalive>]
+[B<-L> I<sessions>] [B<-M> I<transfermru>[:I<window>]] [B<-P> I<priority>]
+[B<-S> I<segmentmru>] [B<-T> I<policy>] [B<-W> I<count>[:I<bytes>]]
+[B<-X> I<bytes>] [B<-r> I<bytes>] [B<-t> I<idlesec>] [B<-w> I<bytes>]
+I<host>[:I<port>]
 
 =head1 DESCRIPTION
 
@@ -63,58 +63,6 @@ it terminates each session with a SESS_TERM exchange.
 
 =over 4
 
-=item B<-c> I<cert>
-
-End-entity certificate (PEM).  Required unless B<-T none>.
-
-=item B<-k> I<key>
-
-Private key (PEM).  Required unless B<-T none>.
-
-=item B<-C> I<cafile>
-
-PEM file of trusted CA certificates, used to verify both peers that connect
-to this node and peers this node connects to.  Without it the system trust
-store is used.
-
-=item B<-R> I<crlfile>
-
-Certificate revocation lists (PEM).  RFC 9174 section 4.4.4.1 makes the
-certification path validation of RFC 5280 mandatory, and checking whether the
-issuer has withdrawn a certificate is part of it (RFC 5280 section 6.3).  The
-RFC names OCSP as the mechanism and leaves the distribution of revocation
-lists out of scope; a list is used here because it is a file, which a
-disconnected node can be given in advance, where an OCSP responder may be
-unreachable.
-
-A file that cannot be read, or that holds no list, stops the daemon rather
-than leaving it to run as though revocation were being checked.  Giving
-B<-R> together with B<-n> is an error.
-
-=item B<-n>
-
-Do not verify the peer's certificate.  A peer certificate is still requested
-and TLS is still used, but the session is reported as unauthenticated; useful
-with self-signed certificates.  Since an unvalidated certificate cannot
-authenticate anything, this implies B<-E none> unless B<-E> is given.
-
-=item B<-T> I<policy>
-
-TLS policy applied to the negotiated Enable TLS value: C<require> (the
-default) terminates the session with "Contact Failure" when the peer cannot
-do TLS, C<prefer> accepts a plaintext session when the peer cannot (the
-opportunistic security model of RFC 7435), and C<none> clears this node's
-CAN_TLS flag so every session is plaintext.
-
-=item B<-E> I<policy>
-
-Policy for NODE-ID authentication (RFC 9174 section 4.4.4.3): C<require> (the
-default, and the policy section 4.4.5 recommends) terminates the session with
-"Contact Failure" when the peer's certificate carries no NODE-ID, C<prefer>
-allows such a session but leaves the node ID unauthenticated, and C<none>
-skips the check.  A NODE-ID that is present but does not match the node ID the
-peer claims terminates the session under every policy.
-
 =item B<-B> I<policy>
 
 Certificate profile policy (RFC 9174 section 4.4.2): C<require>, C<prefer>
@@ -131,22 +79,45 @@ Independently of this policy, a certificate whose Extended Key Usage names
 neither the TLS purpose this role needs nor id-kp-bundleSecurity is refused,
 and so is one whose key usage withholds digitalSignature.
 
+=item B<-C> I<cafile>
+
+PEM file of trusted CA certificates, used to verify both peers that connect
+to this node and peers this node connects to.  Without it the system trust
+store is used.
+
+=item B<-c> I<cert>
+
+End-entity certificate (PEM).  Required unless B<-T none>.
+
+=item B<-E> I<policy>
+
+Policy for NODE-ID authentication (RFC 9174 section 4.4.4.3): C<require> (the
+default, and the policy section 4.4.5 recommends) terminates the session with
+"Contact Failure" when the peer's certificate carries no NODE-ID, C<prefer>
+allows such a session but leaves the node ID unauthenticated, and C<none>
+skips the check.  A NODE-ID that is present but does not match the node ID the
+peer claims terminates the session under every policy.
+
 =item B<-K> I<keepalive>
 
 Keepalive Interval to propose, in seconds (default 30, 0 disables
 KEEPALIVEs).  The session uses the smaller of the two proposals.  RFC 9174
 recommends no less than 30 s on a shared network and no more than 600 s.
 
-=item B<-t> I<idlesec>
+=item B<-k> I<key>
 
-Terminate a session that has carried no message other than KEEPALIVEs for
-this many seconds (RFC 9174 section 6.2).  0, the default, never terminates
-an idle session.
+Private key (PEM).  Required unless B<-T none>.
 
-=item B<-S> I<segmentmru>
+=item B<-L> I<sessions>
 
-Segment MRU to advertise, in bytes (default 65536): the largest XFER_SEGMENT
-payload this node will accept.
+Maximum number of concurrently open sessions (default 64), which RFC 9174
+section 7.10 asks an implementation to bound.  A connection arriving past the
+limit is still negotiated far enough to be told B<SESS_TERM> "Busy" (RFC 9174
+section 6.1), so that the peer knows to come back rather than reading a bare
+close as a network fault; only a few such connections are entertained at once.
+Independently of this limit, at most four connections from any one peer
+address may be part way through negotiation at the same time, so that a single
+address cannot hold every session slot on the node.
 
 =item B<-M> I<transfermru>[:I<window>]
 
@@ -167,26 +138,65 @@ resulting ZCO - so a bundle that fits one window costs no more than it would
 have whole.  Lower the window on a node short of memory, raise it towards
 the largest bundle expected on a node short of throughput.
 
+=item B<-n>
+
+Do not verify the peer's certificate.  A peer certificate is still requested
+and TLS is still used, but the session is reported as unauthenticated; useful
+with self-signed certificates.  Since an unvalidated certificate cannot
+authenticate anything, this implies B<-E none> unless B<-E> is given.
+
+=item B<-P> I<priority>
+
+Cipher policy, in the syntax of the TLS backend this B<tcpv4cla> was built
+against - which it names in B<ion.log> as it starts.  Under GnuTLS it is a
+priority string (default C<SECURE128>); under Mbed TLS it is a colon-separated
+list of ciphersuite names, such as
+C<TLS1-3-AES-256-GCM-SHA384:TLS1-3-CHACHA20-POLY1305-SHA256>, and under
+OpenSSL the same in OpenSSL's spelling, such as
+C<TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256>.  Without it the
+library's own list applies, less C<TLS_AES_128_CCM_8_SHA256> - the one
+TLS 1.3 suite with a truncated authentication tag, which BCP 195 asks not be
+negotiated.  The protocol
+version is not the operator's to choose either way: TLS 1.3 is imposed on top
+of whatever is given here, because RFC 9174 section 4.4.3 requires it.
+
+=item B<-R> I<crlfile>
+
+Certificate revocation lists (PEM).  RFC 9174 section 4.4.4.1 makes the
+certification path validation of RFC 5280 mandatory, and checking whether the
+issuer has withdrawn a certificate is part of it (RFC 5280 section 6.3).  The
+RFC names OCSP as the mechanism and leaves the distribution of revocation
+lists out of scope; a list is used here because it is a file, which a
+disconnected node can be given in advance, where an OCSP responder may be
+unreachable.
+
+A file that cannot be read, or that holds no list, stops the daemon rather
+than leaving it to run as though revocation were being checked.  Giving
+B<-R> together with B<-n> is an error.
+
 =item B<-r> I<bytes>
 
 Socket receive buffer (B<SO_RCVBUF>), in bytes; 0 (default) leaves the
 operating-system default.
 
-=item B<-w> I<bytes>
+=item B<-S> I<segmentmru>
 
-Socket send buffer (B<SO_SNDBUF>), in bytes; 0 (default) leaves the
-operating-system default.
+Segment MRU to advertise, in bytes (default 65536): the largest XFER_SEGMENT
+payload this node will accept.
 
-=item B<-L> I<sessions>
+=item B<-T> I<policy>
 
-Maximum number of concurrently open sessions (default 64), which RFC 9174
-section 7.10 asks an implementation to bound.  A connection arriving past the
-limit is still negotiated far enough to be told B<SESS_TERM> "Busy" (RFC 9174
-section 6.1), so that the peer knows to come back rather than reading a bare
-close as a network fault; only a few such connections are entertained at once.
-Independently of this limit, at most four connections from any one peer
-address may be part way through negotiation at the same time, so that a single
-address cannot hold every session slot on the node.
+TLS policy applied to the negotiated Enable TLS value: C<require> (the
+default) terminates the session with "Contact Failure" when the peer cannot
+do TLS, C<prefer> accepts a plaintext session when the peer cannot (the
+opportunistic security model of RFC 7435), and C<none> clears this node's
+CAN_TLS flag so every session is plaintext.
+
+=item B<-t> I<idlesec>
+
+Terminate a session that has carried no message other than KEEPALIVEs for
+this many seconds (RFC 9174 section 6.2).  0, the default, never terminates
+an idle session.
 
 =item B<-W> I<count>[:I<bytes>]
 
@@ -207,6 +217,11 @@ raises the outbound ZCO space a session can hold.  Either bound may be given
 as 0, which leaves that dimension unbounded and the other one to bound the
 window on its own; both at once is refused.
 
+=item B<-w> I<bytes>
+
+Socket send buffer (B<SO_SNDBUF>), in bytes; 0 (default) leaves the
+operating-system default.
+
 =item B<-X> I<bytes>
 
 Transmit buffer, in bytes (default 262144): how much of a bundle is read out
@@ -222,21 +237,6 @@ more ION working memory than the node has (B<wmSize>); a session takes all
 of it as it is established.  A node short of it fails only as sessions come
 up otherwise: a session that cannot have its acquisition windows is turned
 down with "Resource exhaustion" and redialled into the same shortage.
-
-=item B<-P> I<priority>
-
-Cipher policy, in the syntax of the TLS backend this B<tcpv4cla> was built
-against - which it names in B<ion.log> as it starts.  Under GnuTLS it is a
-priority string (default C<SECURE128>); under Mbed TLS it is a colon-separated
-list of ciphersuite names, such as
-C<TLS1-3-AES-256-GCM-SHA384:TLS1-3-CHACHA20-POLY1305-SHA256>, and under
-OpenSSL the same in OpenSSL's spelling, such as
-C<TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256>.  Without it the
-library's own list applies, less C<TLS_AES_128_CCM_8_SHA256> - the one
-TLS 1.3 suite with a truncated authentication tag, which BCP 195 asks not be
-negotiated.  The protocol
-version is not the operator's to choose either way: TLS 1.3 is imposed on top
-of whatever is given here, because RFC 9174 section 4.4.3 requires it.
 
 =back
 
@@ -282,4 +282,4 @@ B<tcpv4cla> terminated abnormally; see the B<ion.log> file.
 
 =head1 SEE ALSO
 
-bpadmin(1), bprc(5), tcpcli(1)
+bpadmin(1), tcpcli(1), bprc(5)

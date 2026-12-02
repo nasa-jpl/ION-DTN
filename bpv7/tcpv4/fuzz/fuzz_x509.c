@@ -15,8 +15,6 @@
 	fuzz_replay.c to replay the checked-in corpus under `make check`.
 									*/
 
-#define _POSIX_C_SOURCE 200809L	/*	strdup, strndup		*/
-
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>

@@ -356,11 +356,11 @@ static void checkWorkingMemory(const Tcpv4ClaConfig *cfg)
 
 typedef struct
 {
-	Object	  bundle;
+	SdrObject	  bundle;
 	ZcoReader reader;
 } Tcpv4TxCursor;
 
-static int txOpen(void *user, Object bundle, void **cursor)
+static int txOpen(void *user, SdrObject bundle, void **cursor)
 {
 	Tcpv4TxCursor *c;
 
@@ -412,7 +412,7 @@ static void txClose(void *user, void *cursor)
  *	completes the transfer, the clock thread when a failed session is
  *	reaped - and every bundle handed to the engine reaches it once.	*/
 
-static void txDone(void *user, Object bundle, int succeeded)
+static void txDone(void *user, SdrObject bundle, int succeeded)
 {
 	(void) user;
 
@@ -444,7 +444,7 @@ static void *senderThread(void *parm)
 {
 	Tcpv4Neighbor  *nb = parm;
 	Sdr		sdr = getIonsdr();
-	Object		bundleZco;
+	SdrObject		bundleZco;
 	BpAncillaryData ancillaryData;
 	vast		bundleLength;
 	int		refusals = 0;
@@ -587,14 +587,14 @@ static int scanPlans(void)
 	PsmPartition wm = getIonwm();
 	BpVdb	    *vdb = getBpVdb();
 	ClProtocol   clp;
-	Object	     protocolElt;
-	Object	     protocolObj;
+	SdrObject	     protocolElt;
+	SdrObject	     protocolObj;
 	PsmAddress   vplanElt;
 	VPlan	    *vplan;
-	Object	     planObj;
+	SdrObject	     planObj;
 	OBJ_POINTER(BpPlan, plan);
-	Object ductElt;
-	Object outductElt;
+	SdrObject ductElt;
+	SdrObject outductElt;
 	OBJ_POINTER(Outduct, outduct);
 	char	   outductName[MAX_CL_DUCT_NAME_LEN + 1];
 	VOutduct  *vduct;
@@ -687,21 +687,12 @@ int main(int argc, char *argv[])
 
 	if (ductName == NULL)
 	{
-		PUTS("Usage: tcpv4cla -c cert -k key [-C cafile] "
-		     "[-R crlfile] [-n] "
-		     "[-T require|prefer|none] [-E require|prefer|none] "
-		     "[-B require|prefer|none] "
-		     "[-K keepalive] [-t idlesec] [-S segmentmru] "
-		     "[-M transfermru[:window]] [-r rcvbuf] [-w sndbuf] "
-		     "[-L maxsessions] [-W count[:bytes]] [-X txbuffer] "
-		     "[-P tlspriority] <host[:port]>");
-		PUTS("  -r/-w set SO_RCVBUF/SO_SNDBUF; leaving them at 0 "
-		     "keeps the kernel's socket buffer autotuning, which "
-		     "is usually the better choice.");
-		PUTS("  -W bounds the transfers awaiting acknowledgment on "
-		     "one session, by count and by octets (default "
-		     "100:4194304); a link with a long round-trip time "
-		     "carries about one window per round trip.");
+		PUTS("Usage: tcpv4cla -c cert -k key [-n | -R crlfile] "
+		     "[-B policy] [-C cafile] [-E policy] [-K keepalive] "
+		     "[-L sessions] [-M transfermru[:window]] [-P priority] "
+		     "[-S segmentmru] [-T policy] [-W count[:bytes]] "
+		     "[-X bytes] [-r bytes] [-t idlesec] [-w bytes] "
+		     "host[:port]");
 		return 0;
 	}
 

@@ -1191,7 +1191,7 @@ endif # end ENABLE_TCPCLV4_EXTERNAL
 
 if ENABLE_TCPV4CLA
 bpbin += tcpv4cla
-endif # end ENABLE_TCPV4CLA
+endif
 
 bplib = \
 	libbp.la \
@@ -1810,51 +1810,51 @@ endif # ENABLE_TCPCLV4_EXTERNAL
 
 # --- tcpv4cla: TCPCLv4 CLA daemon (RFC 9174, TLS 1.3) --- #
 #
-# The TLS backend is chosen by configure (--with-tcpv4-tls).  The
-# certificate decoding the libraries do not do for us (tcpv4x509.c) is
-# shared rather than written again, and so is the lock a backend needs
-# where its library takes one thread at a time on a connection
-# (tcpv4tlslock.c).  The session engine is split by layer: message I/O,
-# negotiation, the receive path, the send path, and the engine itself
-# (session list and threads).
-
-tcpv4headers = \
-	bpv7/tcpv4/tcpv4cla.h \
-	bpv7/tcpv4/tcpv4msg.h \
-	bpv7/tcpv4/tcpv4nodeid.h \
-	bpv7/tcpv4/tcpv4session.h \
-	bpv7/tcpv4/tcpv4sessint.h \
-	bpv7/tcpv4/tcpv4tls.h \
-	bpv7/tcpv4/tcpv4tlslock.h \
-	bpv7/tcpv4/tcpv4x509.h
-
-if TCPV4_TLS_MBEDTLS
-tcpv4tlssources = bpv7/tcpv4/tcpv4tls_mbedtls.c bpv7/tcpv4/tcpv4x509.c \
-	bpv7/tcpv4/tcpv4tlslock.c
-else
-if TCPV4_TLS_OPENSSL
-tcpv4tlssources = bpv7/tcpv4/tcpv4tls_openssl.c bpv7/tcpv4/tcpv4x509.c \
-	bpv7/tcpv4/tcpv4tlslock.c
-else
-tcpv4tlssources = bpv7/tcpv4/tcpv4tls_gnutls.c bpv7/tcpv4/tcpv4x509.c
-endif
-endif
+# configure (--with-tcpv4-tls) picks the TLS backend.  libtcpv4.la holds
+# the units that depend on neither ION nor a TLS library - the message
+# codec, node ID handling, and the certificate decoding the backends
+# share - so that the unit tests link the same code.
 
 if ENABLE_TCPV4CLA
+noinst_LTLIBRARIES += libtcpv4.la
+libtcpv4_la_SOURCES = \
+	bpv7/tcpv4/tcpv4msg.c \
+	bpv7/tcpv4/tcpv4msg.h \
+	bpv7/tcpv4/tcpv4nodeid.c \
+	bpv7/tcpv4/tcpv4nodeid.h \
+	bpv7/tcpv4/tcpv4x509.c \
+	bpv7/tcpv4/tcpv4x509.h
+
 tcpv4cla_SOURCES = \
 	bpv7/tcpv4/tcpv4cla.c \
+	bpv7/tcpv4/tcpv4cla.h \
 	bpv7/tcpv4/tcpv4cfg.c \
 	bpv7/tcpv4/tcpv4session.c \
+	bpv7/tcpv4/tcpv4session.h \
+	bpv7/tcpv4/tcpv4sessint.h \
 	bpv7/tcpv4/tcpv4io.c \
 	bpv7/tcpv4/tcpv4negotiate.c \
 	bpv7/tcpv4/tcpv4rx.c \
 	bpv7/tcpv4/tcpv4tx.c \
-	bpv7/tcpv4/tcpv4msg.c \
-	bpv7/tcpv4/tcpv4nodeid.c \
-	$(tcpv4tlssources) \
-	$(tcpv4headers)
-tcpv4cla_LDADD = libici.la $(bplib) $(TCPV4_LIBS) $(PTHREAD_LIBS) $(LIBS)
-tcpv4cla_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TCPV4_CFLAGS)
+	bpv7/tcpv4/tcpv4tls.h
+if TCPV4_TLS_MBEDTLS
+tcpv4cla_SOURCES += \
+	bpv7/tcpv4/tcpv4tls_mbedtls.c \
+	bpv7/tcpv4/tcpv4tlslock.c \
+	bpv7/tcpv4/tcpv4tlslock.h
+else
+if TCPV4_TLS_OPENSSL
+tcpv4cla_SOURCES += \
+	bpv7/tcpv4/tcpv4tls_openssl.c \
+	bpv7/tcpv4/tcpv4tlslock.c \
+	bpv7/tcpv4/tcpv4tlslock.h
+else
+tcpv4cla_SOURCES += bpv7/tcpv4/tcpv4tls_gnutls.c
+endif
+endif
+tcpv4cla_CPPFLAGS = $(AM_CPPFLAGS) $(bpcflags) $(TCPV4_CFLAGS)
+tcpv4cla_LDADD = libtcpv4.la libici.la $(bplib) $(TCPV4_LIBS) \
+	$(PTHREAD_LIBS) $(LIBS)
 endif # ENABLE_TCPV4CLA
 
 # --- File CLA Executables --- #
@@ -3364,32 +3364,35 @@ TESTS += $(tcpv4unittests)
 tcpv4testcppflags = $(AM_CPPFLAGS) -I$(srcdir)/bpv7/tcpv4
 tcpv4corpus = $(abs_srcdir)/bpv7/tcpv4/fuzz/corpus
 
-tests_tcpv4_unit_msg_dotest_SOURCES = \
-	tests/tcpv4-unit-msg/dotest.c bpv7/tcpv4/tcpv4msg.c
+tests_tcpv4_unit_msg_dotest_SOURCES = tests/tcpv4-unit-msg/dotest.c
 tests_tcpv4_unit_msg_dotest_CPPFLAGS = $(tcpv4testcppflags)
+tests_tcpv4_unit_msg_dotest_LDADD = libtcpv4.la
 
-tests_tcpv4_unit_nodeid_dotest_SOURCES = \
-	tests/tcpv4-unit-nodeid/dotest.c bpv7/tcpv4/tcpv4nodeid.c
+tests_tcpv4_unit_nodeid_dotest_SOURCES = tests/tcpv4-unit-nodeid/dotest.c
 tests_tcpv4_unit_nodeid_dotest_CPPFLAGS = $(tcpv4testcppflags)
+tests_tcpv4_unit_nodeid_dotest_LDADD = libtcpv4.la
 
-tests_tcpv4_unit_x509_dotest_SOURCES = \
-	tests/tcpv4-unit-x509/dotest.c bpv7/tcpv4/tcpv4x509.c
+tests_tcpv4_unit_x509_dotest_SOURCES = tests/tcpv4-unit-x509/dotest.c
 tests_tcpv4_unit_x509_dotest_CPPFLAGS = $(tcpv4testcppflags)
+tests_tcpv4_unit_x509_dotest_LDADD = libtcpv4.la
 
 tests_tcpv4_fuzz_msg_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
-	bpv7/tcpv4/fuzz/fuzz_msg.c bpv7/tcpv4/tcpv4msg.c
+	bpv7/tcpv4/fuzz/fuzz_msg.c
 tests_tcpv4_fuzz_msg_dotest_CPPFLAGS = $(tcpv4testcppflags) \
 	-DFUZZ_CORPUS=\"$(tcpv4corpus)/msg\"
+tests_tcpv4_fuzz_msg_dotest_LDADD = libtcpv4.la
 
 tests_tcpv4_fuzz_nodeid_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
-	bpv7/tcpv4/fuzz/fuzz_nodeid.c bpv7/tcpv4/tcpv4nodeid.c
+	bpv7/tcpv4/fuzz/fuzz_nodeid.c
 tests_tcpv4_fuzz_nodeid_dotest_CPPFLAGS = $(tcpv4testcppflags) \
-	-DFUZZ_CORPUS=\"$(tcpv4corpus)/nodeid\"
+	-D_POSIX_C_SOURCE=200809L -DFUZZ_CORPUS=\"$(tcpv4corpus)/nodeid\"
+tests_tcpv4_fuzz_nodeid_dotest_LDADD = libtcpv4.la
 
 tests_tcpv4_fuzz_x509_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
-	bpv7/tcpv4/fuzz/fuzz_x509.c bpv7/tcpv4/tcpv4x509.c
+	bpv7/tcpv4/fuzz/fuzz_x509.c
 tests_tcpv4_fuzz_x509_dotest_CPPFLAGS = $(tcpv4testcppflags) \
-	-DFUZZ_CORPUS=\"$(tcpv4corpus)/x509\"
+	-D_POSIX_C_SOURCE=200809L -DFUZZ_CORPUS=\"$(tcpv4corpus)/x509\"
+tests_tcpv4_fuzz_x509_dotest_LDADD = libtcpv4.la
 endif # ENABLE_TCPV4CLA
 
 # The tcpv4-fuzz-* tests read their corpus from the source tree.
@@ -3411,9 +3414,11 @@ fuzz-tcpv4:
 	$(MKDIR_P) tcpv4-fuzz/bin tcpv4-fuzz/corpus tcpv4-fuzz/artifacts
 	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) $(TCPV4_FUZZ_DIR)/fuzz_msg.c \
 		$(srcdir)/bpv7/tcpv4/tcpv4msg.c -o tcpv4-fuzz/bin/fuzz_msg
-	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) $(TCPV4_FUZZ_DIR)/fuzz_nodeid.c \
+	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) -D_POSIX_C_SOURCE=200809L \
+		$(TCPV4_FUZZ_DIR)/fuzz_nodeid.c \
 		$(srcdir)/bpv7/tcpv4/tcpv4nodeid.c -o tcpv4-fuzz/bin/fuzz_nodeid
-	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) $(TCPV4_FUZZ_DIR)/fuzz_x509.c \
+	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) -D_POSIX_C_SOURCE=200809L \
+		$(TCPV4_FUZZ_DIR)/fuzz_x509.c \
 		$(srcdir)/bpv7/tcpv4/tcpv4x509.c -o tcpv4-fuzz/bin/fuzz_x509
 	@fail=0; for t in msg nodeid x509; do \
 		$(MKDIR_P) tcpv4-fuzz/corpus/$$t; \

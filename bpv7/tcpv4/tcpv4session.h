@@ -73,10 +73,10 @@ typedef struct
  *		 to tcpv4EngineSendTo is reported exactly once.		*/
 typedef struct
 {
-	int (*open)(void *user, Object bundle, void **cursor);
+	int (*open)(void *user, SdrObject bundle, void **cursor);
 	int (*read)(void *user, void *cursor, char *into, int len);
 	void (*close)(void *user, void *cursor);
-	void (*done)(void *user, Object bundle, int succeeded);
+	void (*done)(void *user, SdrObject bundle, int succeeded);
 	void *user;
 } Tcpv4Transmitter;
 
@@ -109,7 +109,7 @@ Tcpv4Engine *tcpv4EngineStart(const Tcpv4ClaConfig *cfg,
  *	responsible for reporting its outcome - and -1 when it has not, in
  *	which case the caller still owns it and done is never called.	*/
 int tcpv4EngineSendTo(Tcpv4Engine *e, const char *nodeId,
-		const char *ductName, Object bundle, vast length);
+		const char *ductName, SdrObject bundle, vast length);
 
 /*	Stop the engine: terminate every session with SESS_TERM, close the
  *	listening socket, and join the internal threads.  Callers must stop

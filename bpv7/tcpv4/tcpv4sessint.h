@@ -96,7 +96,7 @@ extern "C" {
 typedef struct Tcpv4Xfer
 {
 	struct Tcpv4Xfer *next;
-	Object		  bundle;     /* Opaque to the engine.		*/
+	SdrObject		  bundle;     /* Opaque to the engine.		*/
 	vast		  length;
 	uint64_t	  transferId;
 	int		  inFlight;   /* Transmit thread still holds it.	*/
