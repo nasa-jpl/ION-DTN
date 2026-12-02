@@ -10,10 +10,13 @@
 #include "platform.h" /* First: its feature-test macros. */
 // clang-format on
 
-#include <errno.h>
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/types.h>
+#include "ion.h"
+#include "tcpclv4.h"
 #include "tcpclv4tls.h"
 #include "tcpclv4x509.h"
 

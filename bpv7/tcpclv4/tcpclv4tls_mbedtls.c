@@ -11,22 +11,30 @@
 // clang-format on
 
 #include <errno.h>
+#include <mbedtls/asn1.h>
 #include <mbedtls/build_info.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/oid.h>
+#include <mbedtls/pk.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/ssl_ciphersuites.h>
+#include <mbedtls/x509.h>
 #include <mbedtls/x509_crl.h>
 #include <mbedtls/x509_crt.h>
 #include <poll.h>
 #include <psa/crypto.h>
+#include <psa/crypto_values.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <time.h>
+#include "ion.h"
+#include "tcpclv4.h"
 #include "tcpclv4tls.h"
 #include "tcpclv4tlslock.h"
 #include "tcpclv4x509.h"

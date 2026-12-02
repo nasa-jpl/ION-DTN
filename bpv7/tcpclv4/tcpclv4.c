@@ -15,8 +15,24 @@
 #include "platform.h" /* First: its feature-test macros. */
 // clang-format on
 
+#include "tcpclv4.h"
+#include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include "bp.h"
+#include "bpP.h"
+#include "ion.h"
+#include "platform_sm.h"
+#include "psm.h"
+#include "sdrlist.h"
+#include "sdrxn.h"
+#include "smlist.h"
+#include "tcpclv4nodeid.h"
 #include "tcpclv4session.h"
 #include "tcpclv4tls.h"
+#include "zco.h"
 
 /*
  * Per-session receive state.  Every session's receiver thread gets its

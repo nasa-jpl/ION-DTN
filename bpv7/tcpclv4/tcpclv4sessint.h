@@ -22,9 +22,13 @@
 #ifndef TCPCLV4SESSINT_H
 #define TCPCLV4SESSINT_H
 
+#include <pthread.h>
+#include <stdint.h>
 #include <sys/uio.h>
-#include "tcpclv4msg.h"
-#include "tcpclv4session.h" /* first: ION sets the feature macros */
+#include "platform.h"
+#include "sdrxn.h"
+#include "tcpclv4.h"
+#include "tcpclv4session.h"
 #include "tcpclv4tls.h"
 
 #ifdef __cplusplus

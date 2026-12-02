@@ -13,9 +13,7 @@
 #ifndef TCPCLV4_H
 #define TCPCLV4_H
 
-#include <pthread.h>
-#include "bpP.h" /* first: platform.h sets the feature macros */
-#include "tcpclv4nodeid.h"
+#include "platform.h"
 
 #ifdef __cplusplus
 extern "C" {

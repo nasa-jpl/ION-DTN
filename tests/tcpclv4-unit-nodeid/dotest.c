@@ -11,6 +11,7 @@
  */
 
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 #include "tcpclv4nodeid.h"
 

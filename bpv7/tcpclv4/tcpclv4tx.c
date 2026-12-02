@@ -33,9 +33,17 @@
 // clang-format on
 
 #include <errno.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/uio.h>
 #include <time.h>
+#include "ion.h"
+#include "sdrxn.h"
+#include "tcpclv4msg.h"
+#include "tcpclv4nodeid.h"
 #include "tcpclv4sessint.h"
+#include "tcpclv4session.h"
 
 /* Transfer lists */
 

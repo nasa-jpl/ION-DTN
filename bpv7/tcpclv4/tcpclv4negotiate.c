@@ -22,8 +22,16 @@
 #include "platform.h" /* First: its feature-test macros. */
 // clang-format on
 
+#include <pthread.h>
+#include <stdint.h>
 #include <string.h>
+#include "ion.h"
+#include "tcpclv4.h"
+#include "tcpclv4msg.h"
+#include "tcpclv4nodeid.h"
 #include "tcpclv4sessint.h"
+#include "tcpclv4session.h"
+#include "tcpclv4tls.h"
 
 static int sendSessInit(Tcpclv4Conn *conn)
 {

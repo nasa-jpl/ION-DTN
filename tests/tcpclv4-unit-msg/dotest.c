@@ -7,6 +7,7 @@
  */
 
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 #include "tcpclv4msg.h"
 

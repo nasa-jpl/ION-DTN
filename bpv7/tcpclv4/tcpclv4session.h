@@ -21,6 +21,8 @@
 #ifndef TCPCLV4SESSION_H
 #define TCPCLV4SESSION_H
 
+#include "platform.h"
+#include "sdrxn.h"
 #include "tcpclv4.h"
 
 #ifdef __cplusplus

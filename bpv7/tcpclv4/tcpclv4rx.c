@@ -19,6 +19,11 @@
 #include "platform.h" /* First: its feature-test macros. */
 // clang-format on
 
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "ion.h"
+#include "tcpclv4msg.h"
 #include "tcpclv4sessint.h"
 
 /*
