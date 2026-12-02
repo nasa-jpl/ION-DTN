@@ -50,10 +50,10 @@ EDGE64 = [0, 1, 2, 65536, (1 << 32) - 1, 1 << 32, 0x7fffffffffffffff,
 
 
 def result(key, value):
-    print("RESULT: %s=%s" % (key, value), flush=True)
+    print(f"RESULT: {key}={value}", flush=True)
 
 
-class Fuzzer(object):
+class Fuzzer:
 
     def __init__(self, host, port, seed):
         self.host = host
@@ -277,14 +277,14 @@ def cmd_probe(host, port):
             if not chunk:
                 break
             reply += chunk
-    except socket.timeout:
+    except socket.timeout:  # noqa: UP041
         pass
 
     if reply[6:7] == bytes([SESS_INIT]):
         outcome = "SESS_INIT"
         sock.sendall(struct.pack("!BBB", SESS_TERM, 0, 0))
     elif reply[6:7] == bytes([SESS_TERM]) and len(reply) >= 9:
-        outcome = "SESS_TERM-%d" % reply[8]
+        outcome = f"SESS_TERM-{reply[8]}"
     else:
         outcome = "none"
     sock.close()
