@@ -2,7 +2,7 @@
 
 A Bundle Protocol v7 convergence layer adapter implementing **TCPCL version
 4**, [RFC 9174](https://www.rfc-editor.org/rfc/rfc9174.html), over TLS 1.3
-(**GnuTLS** or **Mbed TLS**).
+(**OpenSSL**, **GnuTLS** or **Mbed TLS**).
 
 ION ships a TCPCL **version 3** adapter (`tcpcli`, RFC 7242). TCPCLv4 is a
 different protocol on the wire — different contact header, different message
@@ -72,7 +72,7 @@ reused for both directions, whether `tcpv4cla` accepted it or opened it.
 | Area | Status |
 |------|--------|
 | Contact header, version negotiation, `CAN_TLS` (§4.2, §4.3) | implemented |
-| TLS 1.3 handshake, mutual certificates, SNI (§4.4) | implemented (GnuTLS or Mbed TLS) |
+| TLS 1.3 handshake, mutual certificates, SNI (§4.4) | implemented (OpenSSL, GnuTLS or Mbed TLS) |
 | `SESS_INIT` exchange + parameter negotiation (§4.6, §4.7) | implemented |
 | Session extension items (§4.8) | parsed; unknown CRITICAL ends the session |
 | `KEEPALIVE`, `MSG_REJECT` (§5.1) | implemented |
@@ -109,15 +109,20 @@ version, which is imposed on top of whatever it names.
 
 ### TLS backends
 
-The TLS 1.3 §4.4.3 requires can come from either of two libraries, chosen when
+The TLS 1.3 §4.4.3 requires can come from any of three libraries, chosen when
 the tree is configured:
 
 ```
-./configure --enable-tcpv4cla                          # auto: GnuTLS if present
+./configure --enable-tcpv4cla                          # auto: OpenSSL, GnuTLS, Mbed TLS
+./configure --enable-tcpv4cla --with-tcpv4-tls=openssl # OpenSSL >= 3.0
+./configure --enable-tcpv4cla --with-tcpv4-tls=gnutls  # GnuTLS >= 3.6.5
 ./configure --enable-tcpv4cla --with-tcpv4-tls=mbedtls # Mbed TLS >= 3.6
 ```
 
-GnuTLS needs 3.6.5 or later (TLS 1.3). Mbed TLS needs 3.6 or later, built with
+OpenSSL needs 3.0 or later (`libssl-dev`); it has had TLS 1.3 since 1.1.1, but
+that line is long out of support. Another OpenSSL is named with
+`OPENSSL_CFLAGS` / `OPENSSL_LIBS` or through `PKG_CONFIG_PATH`. GnuTLS needs
+3.6.5 or later (TLS 1.3). Mbed TLS needs 3.6 or later, built with
 `MBEDTLS_SSL_PROTO_TLS1_3` — TLS 1.3 arrived in 3.x and can still be compiled
 out — and with `MBEDTLS_THREADING_C`, since the CLA shares one TLS
 configuration between the handshakes of concurrent sessions and that is what
@@ -125,8 +130,10 @@ the library's threading layer makes safe. `configure` asks the headers for all
 three rather than trusting a version number. Note that only recent
 distributions package Mbed TLS 3.6 (Debian and Ubuntu shipped 2.28 for a long
 while); where the packaged one is older, build 3.6 and name it with
-`MBEDTLS_CFLAGS` / `MBEDTLS_LIBS` or through `PKG_CONFIG_PATH`. `tcpv4cla`
-names the backend it is running with in its start-up line in `ion.log`.
+`MBEDTLS_CFLAGS` / `MBEDTLS_LIBS` or through `PKG_CONFIG_PATH`. `auto` tries
+the three in the order above, so a system with OpenSSL gets OpenSSL.
+`tcpv4cla` names the backend it is running with in its start-up line in
+`ion.log`.
 
 All of the CLA's use of a TLS library is confined behind `src/tcpv4tls.h` and
 implemented in one `src/tcpv4tls_<backend>.c`, so the session engine, the
@@ -135,24 +142,27 @@ see are not:
 
 - **`-P` syntax.** GnuTLS takes a priority string (`SECURE128` by default);
   Mbed TLS takes a colon-separated list of ciphersuite names, such as
-  `TLS1-3-AES-256-GCM-SHA384:TLS1-3-CHACHA20-POLY1305-SHA256`. Without `-P`
-  each library's own list is used, less `TLS_AES_128_CCM_8_SHA256` — the one
-  TLS 1.3 suite with a truncated (64-bit) authentication tag, which BCP 195
-  (RFC 9325 §4.2) asks not be negotiated and which Mbed TLS would otherwise
-  offer.
+  `TLS1-3-AES-256-GCM-SHA384:TLS1-3-CHACHA20-POLY1305-SHA256`; OpenSSL takes
+  the same in its own spelling, which is the IANA one, such as
+  `TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256`. Both refuse a name
+  they do not know rather than leave it out. Without `-P` each library's own
+  list is used, less `TLS_AES_128_CCM_8_SHA256` — the one TLS 1.3 suite with a
+  truncated (64-bit) authentication tag, which BCP 195 (RFC 9325 §4.2) asks
+  not be negotiated and which Mbed TLS would otherwise offer.
 - **The system trust store**, used when `-C` is absent. GnuTLS finds the
-  platform's; the Mbed TLS backend, which has no such notion to draw on, looks
-  in the usual files (`/etc/ssl/certs/ca-certificates.crt` and its
-  equivalents) and then in `/etc/ssl/certs`. A system that keeps its anchors
-  elsewhere wants `-C`.
+  platform's; OpenSSL uses its own default locations, which
+  `SSL_CERT_FILE` and `SSL_CERT_DIR` override; the Mbed TLS backend, which has
+  no such notion to draw on, looks in the usual files
+  (`/etc/ssl/certs/ca-certificates.crt` and its equivalents) and then in
+  `/etc/ssl/certs`. A system that keeps its anchors elsewhere wants `-C`.
 - **This node's own certificate.** Mbed TLS will not offer a server
   certificate that omits `id-kp-serverAuth`, which §4.4.2 does not require of
   one, so under that backend `-c` has to name a certificate carrying
   `id-kp-serverAuth` and `id-kp-clientAuth` — as the example below does — or
   carrying no extended key usage at all. A certificate carrying
   `id-kp-bundleSecurity` alone, which is what §4.4.5 recommends issuing, is
-  accepted from a *peer* under both backends but cannot be used as this node's
-  own under Mbed TLS.
+  accepted from a *peer* under every backend but cannot be used as this node's
+  own under Mbed TLS. OpenSSL and GnuTLS offer it.
 
 ### Node ID authentication
 
@@ -250,12 +260,11 @@ otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:1.0" \
     -addext "keyUsage=digitalSignature"
 ```
 
-The TLS code is isolated behind `tcpv4tls.h` — the GnuTLS and Mbed TLS
-backends are two implementations of it — so an OpenSSL or wolfSSL backend can
+The TLS code is isolated behind `tcpv4tls.h` — the OpenSSL, GnuTLS and Mbed
+TLS backends are three implementations of it — so a wolfSSL backend, say, can
 be added as a sibling `tcpv4tls_*.c` without touching the engine. The
-certificate decoding that neither library does for us (the NODE-ID
-`otherName`, the extension walk) lives once in `tcpv4x509.c` rather than in
-each backend.
+certificate decoding the libraries do not do for us (the NODE-ID `otherName`,
+the extension walk) lives once in `tcpv4x509.c` rather than in each backend.
 
 ## Configuration
 
@@ -387,6 +396,7 @@ bpv7/tcpv4/tcpv4msg.{c,h}      RFC 9174 wire-message codec (dependency-free)
 bpv7/tcpv4/tcpv4tls.h          TLS backend interface
 bpv7/tcpv4/tcpv4tls_gnutls.c   GnuTLS backend (TLS 1.3)
 bpv7/tcpv4/tcpv4tls_mbedtls.c  Mbed TLS backend (TLS 1.3)
+bpv7/tcpv4/tcpv4tls_openssl.c  OpenSSL backend (TLS 1.3)
 bpv7/tcpv4/tcpv4x509.{c,h}     certificate decoding shared by the backends
                                (dependency-free)
 bpv7/tcpv4/tcpv4tlslock.{c,h}  a lock that serves its takers in turn, for
@@ -454,16 +464,16 @@ another.
 
 Writes are not serialised against the receiver, and over TLS that is up to the
 library. GnuTLS lets one thread receive while another sends on the same
-session. Mbed TLS allows one thread at a time on a connection, and this is not
-a formality: a record that fails its integrity check is answered with an alert
-from inside the read, through the same output buffer and cipher state the
-sender is using. That backend therefore makes every call on a connection under
-a lock of its own. The lock is never held across a wait: the socket is read and
-written without blocking, and a thread that finds it not ready releases the
-lock and polls. It also serves its takers in turn (`tcpv4tlslock.c`). A plain
-mutex would let a receiver reading a large segment record after record keep
-this node's own transfers, acknowledgements and keepalives waiting for as long
-as the peer kept sending.
+session. Mbed TLS and OpenSSL allow one thread at a time on a connection, and
+under Mbed TLS this is not a formality: a record that fails its integrity check
+is answered with an alert from inside the read, through the same output buffer
+and cipher state the sender is using. Those two backends therefore make every
+call on a connection under a lock of its own. The lock is never held across a
+wait: the socket is read and written without blocking, and a thread that finds
+it not ready releases the lock and polls. It also serves its takers in turn
+(`tcpv4tlslock.c`). A plain mutex would let a receiver reading a large segment
+record after record keep this node's own transfers, acknowledgements and
+keepalives waiting for as long as the peer kept sending.
 
 The hand-off to the delivery thread holds exactly one transfer. That bound is
 deliberate: `bpContinueAcq` is given the attendant so that it *blocks* when ZCO
@@ -484,7 +494,7 @@ on `PATH`.
   codec round-trip unit tests for the contact header, every message type,
   and the extension-item TLV walker; node ID comparison, which decides
   which session may carry a node's traffic; and the certificate decoding
-  both TLS backends share, which decides who a peer is allowed to be.
+  the TLS backends share, which decides who a peer is allowed to be.
 - `tests/tcpv4-fuzz-msg`, `tests/tcpv4-fuzz-nodeid`, `tests/tcpv4-fuzz-x509` —
   replay the fuzz corpus in `bpv7/tcpv4/fuzz/corpus` through the same three
   units, with every assertion the fuzz targets make.
@@ -709,8 +719,8 @@ plaintext run (`-T none`) is therefore readable with no extra setup. For a TLS
 run **built against GnuTLS**, the library writes a TLS key log to the file
 named by the `SSLKEYLOGFILE` environment variable, so exporting it before
 starting ION (the spawned `tcpv4cla` inherits it) lets Wireshark decrypt the
-session; Mbed TLS has no equivalent, so under that backend a plaintext run is
-the way to read the exchange:
+session; the Mbed TLS and OpenSSL backends write none, so under those a
+plaintext run is the way to read the exchange:
 
 ```
 export SSLKEYLOGFILE=/tmp/tcpv4.keys
