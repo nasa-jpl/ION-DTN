@@ -176,6 +176,12 @@ jobs:
           restore-keys: |
             ion-asan-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-
 
+      - name: Fail if build cache could not be restored
+        if: ${{ steps.cache-restore.outputs.cache-matched-key == '' }}
+        run: |
+          echo "::error::Could not restore the build cache for ASAN ${{ matrix.runner }}; refusing to report success without running tests."
+          exit 1
+
       - name: Overlay fresh tests and scripts
         if: ${{ steps.cache-restore.outputs.cache-matched-key != '' }}
         uses: actions/checkout@v7
