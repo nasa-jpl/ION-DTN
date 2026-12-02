@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+pkill -9 -x tcpclv4 2>/dev/null
+ionstop >/dev/null 2>&1
+killm f >/dev/null 2>&1
+rm -f ion.log testfile* sendfile bpacq.*
+rm -rf "${TMPDIR:-/tmp}/tcpclv4-optfile"
+rm -f config/optfile_runtime.bprc
+exit 0

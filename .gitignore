@@ -262,6 +262,8 @@ progress
 external/
 
 # Test convergence layer binaries (root level)
+tcpclv4
+!tcpclv4/
 tcp4_loopback
 tcp4cli
 tcp4clo
@@ -292,6 +294,15 @@ tests/tcp4-cl-segmentation/**/agent.log
 tests/tcp4-cl-segmentation/**/testfile*
 tests/tcp4-*/**/ion.log
 tests/tcp4-*/ion_nodes
+tests/tcpclv4-*/**/agent.log
+tests/tcpclv4-*/**/ion.log
+tests/tcpclv4-*/**/testfile*
+tests/tcpclv4-*/**/*.out
+tests/tcpclv4-*/ion_nodes
+tests/tcpclv4-*/**/pki/
+tests/tcpclv4-unit-msg/dotest
+tests/tcpclv4-unit-nodeid/dotest
+tests/tcpclv4-unit-x509/dotest
 
 # Produced test support
 tests/retest

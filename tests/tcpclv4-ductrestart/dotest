@@ -1,0 +1,173 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# Outduct-restart test for the TCPCLv4 CLA (tcpclv4).
+#
+# tcpclv4 drains its outducts on threads of its own, and no CLO command is there
+# for BP to start again.  So when an outduct is stopped, or removed and added
+# again, it is tcpclv4 that has to take it up again: otherwise bundles for that
+# neighbour queue until the daemon is restarted.  This test stops the outduct of
+# a loopback node, and then removes and re-adds it, and checks each time that
+# the next bundle is delivered without a restart of the daemon.
+#
+# Requires the standard bp test tools.
+
+. ../test_utils.sh
+
+# Tear ION down on every exit path, a skip or a failure included.
+trap 'killm f >/dev/null 2>&1' EXIT
+
+tcp_port="${TCPCLV4_PORT:-4774}"
+tcpduct="127.0.0.1:${tcp_port}"
+configdir="./config"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing that the TCPCLv4 CLA takes an outduct up again"
+echo "         after it is stopped, and after it is removed and re-added."
+echo
+echo "########################################"
+
+failed=0
+fail() { echo "FAILURE: $1"; failed=1; }
+pass() { echo "  PASS: $1"; }
+
+# True once the copy is complete.  It is called through waitForPredicate.
+# shellcheck disable=SC2329
+delivered()
+{
+    [ -f testfile1 ] && cmp -s sendfile testfile1
+}
+
+# True once the daemon has taken an outduct up again $resumes times.
+# shellcheck disable=SC2329
+resumed()
+{
+    [ "$(grep -c "tcpclv4 resuming outduct" ion.log)" -ge "$resumes" ]
+}
+
+# Send a bundle to ourselves and say whether it was delivered.
+send_bundle()
+{
+    rm -f testfile1
+    bprecvfile ipn:1.2 1 & rp=$!
+    sleep 1
+    bpsendfile ipn:1.1 ipn:1.2 sendfile >/dev/null 2>&1
+    waitForPredicate delivered 20000 100 >/dev/null 2>&1 &&
+        _sb_result=0 || _sb_result=1
+    kill $rp 2>/dev/null
+    wait $rp 2>/dev/null
+    return "$_sb_result"
+}
+
+# Give bpadmin the commands in the arguments, one to a line.
+admin()
+{
+    printf '%s\n' "$@" > admin.cmd
+    bpadmin admin.cmd >/dev/null 2>&1
+}
+
+for t in tcpclv4 bpsendfile bprecvfile; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+echo "Killing old ION..."
+killm f >/dev/null 2>&1
+pkill -9 -x tcpclv4 2>/dev/null
+./cleanup 2>/dev/null
+sleep 1
+dd if=/dev/urandom of=sendfile bs=1024 count=1 2>/dev/null
+
+sed -e "s|TCPDUCT|${tcpduct}|g" \
+    "${configdir}/restart.bprc" > "${configdir}/restart_runtime.bprc"
+
+echo "Starting ION..."
+ionadmin "${configdir}/restart.ionrc"
+sleep 1
+bpadmin "${configdir}/restart_runtime.bprc"
+
+echo "Waiting for the TCPCLv4 CLA daemon to start..."
+if waitForLog "tcpclv4 is running" ion.log 10000 >/dev/null 2>&1 &&
+        pgrep -x tcpclv4 >/dev/null; then
+    echo "TCPCLv4 CLA daemon is running."
+else
+    echo "ERROR: TCPCLv4 CLA daemon did not start."
+    tail -30 ion.log 2>/dev/null
+    exit 1
+fi
+
+daemon=$(pgrep -x tcpclv4)
+
+# Phase 1: the outduct works to begin with
+echo "Phase 1: a bundle crosses the outduct..."
+if send_bundle; then
+    pass "bundle delivered."
+else
+    fail "no bundle delivered before the outduct was touched."
+    tail -20 ion.log 2>/dev/null
+fi
+
+# Phase 2: stop the outduct
+# Stopping an outduct ends the thread that drains it.  BP then makes the outduct
+# ready again, with nothing to start: its CLO command is empty.
+echo "Phase 2: the outduct is taken up again after a stop..."
+admin "x outduct tcpclv4 ${tcpduct}"
+resumes=1
+if waitForPredicate resumed 15000 200 >/dev/null 2>&1; then
+    pass "the daemon took the stopped outduct up again."
+else
+    fail "the daemon did not take the stopped outduct up again."
+fi
+
+if send_bundle; then
+    pass "bundle delivered after the stop."
+else
+    fail "no bundle delivered after the outduct was stopped."
+    tail -20 ion.log 2>/dev/null
+fi
+
+# Phase 3: remove the outduct and add it again
+# The outduct the daemon knew is gone, and the one of the same name that
+# replaces it is another object.
+echo "Phase 3: the outduct is taken up again after it is re-added..."
+admin "d planduct ipn:1.0" "d outduct tcpclv4 ${tcpduct}"
+admin "a outduct tcpclv4 ${tcpduct} ''" \
+    "a planduct ipn:1.0 tcpclv4 ${tcpduct}"
+resumes=2
+if waitForPredicate resumed 15000 200 >/dev/null 2>&1; then
+    pass "the daemon took the re-added outduct up."
+else
+    fail "the daemon did not take the re-added outduct up."
+fi
+
+if send_bundle; then
+    pass "bundle delivered after the outduct was re-added."
+else
+    fail "no bundle delivered after the outduct was re-added."
+    tail -20 ion.log 2>/dev/null
+fi
+
+if [ "$(pgrep -x tcpclv4)" = "$daemon" ]; then
+    pass "the daemon was not restarted."
+else
+    fail "the daemon did not survive: it was $daemon, and is now \
+'$(pgrep -x tcpclv4)'."
+fi
+
+echo "Cleaning up..."
+pkill -TERM -x tcpclv4 2>/dev/null
+sleep 2
+ionstop
+sleep 1
+killm f
+
+rm -f testfile* sendfile bpacq.* admin.cmd
+rm -f "${configdir}/restart_runtime.bprc"
+
+exit $failed

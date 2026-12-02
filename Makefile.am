@@ -1206,6 +1206,10 @@ bpbin += \
 	tcpclv4_agent
 endif # end ENABLE_TCPCLV4_EXTERNAL
 
+if ENABLE_TCPCLV4
+bpbin += tcpclv4
+endif
+
 bplib = \
 	libbp.la \
 	libcgr.la \
@@ -1319,6 +1323,7 @@ bpextra = \
 	bpv7/doc/pod1/stcpclo.pod \
 	bpv7/doc/pod1/tcpcli.pod \
 	bpv7/doc/pod1/tcpclo.pod \
+	bpv7/doc/pod1/tcpclv4.pod \
 	bpv7/doc/pod1/udpcli.pod \
 	bpv7/doc/pod1/udpclo.pod \
 	bpv7/doc/pod3/bp.pod \
@@ -1440,6 +1445,10 @@ endif # end ENABLE_BIBE
 
 if !USING_BSL
 bpmans += bpv7/doc/bpsecadmin.1
+
+if ENABLE_TCPCLV4
+bpmans += bpv7/doc/tcpclv4.1
+endif
 endif
 
 bpclean-local:
@@ -1592,6 +1601,7 @@ libeppcla_la_SOURCES = bpv7/epp/libeppcla.c
 libeppcla_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 libeppcla_la_LIBADD = libbp.la libici.la
 
+# --- libmetadata --- #
 if ENABLE_TCPCLV4_EXTERNAL
 libtcp4cla_la_SOURCES = bpv7/tcp4/libtcp4cla.c
 libtcp4cla_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
@@ -1614,7 +1624,6 @@ libtcpclv4_session_la_LDFLAGS = -version-info 1:0:0
 libtcpclv4_session_la_LIBADD = libtcpclv4_tls.la libtcpclv4_msg.la
 endif # ENABLE_TCPCLV4_EXTERNAL
 
-# --- libmetadata --- #
 
 metadatalib = libmetadata.la
 libmetadata_la_SOURCES = bpv7/metadata/metadata.c bpv7/metadata/metadata.h
@@ -1805,6 +1814,7 @@ eppclo_SOURCES = bpv7/epp/eppclo.c
 eppclo_LDADD = libici.la $(bplib) $(LIBS)
 eppclo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
+# --- tcpclv4: TCPCLv4 CLA daemon (RFC 9174, TLS 1.3) --- #
 if ENABLE_TCPCLV4_EXTERNAL
 # --- TCP4 CLA Executables --- #
 
@@ -1821,6 +1831,44 @@ tcpclv4_agent_LDADD = libici.la libtcpclv4_session.la libtcpclv4_tls.la \
 	libtcpclv4_msg.la $(OPENSSL_LIBS) $(PTHREAD_LIBS) $(LIBS)
 tcpclv4_agent_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(OPENSSL_CFLAGS)
 endif # ENABLE_TCPCLV4_EXTERNAL
+
+#
+# libtcpclv4.la holds the units that depend on neither ION nor a TLS
+# library - the message codec, node ID handling, and the certificate
+# decoding the OpenSSL backend uses - so that the unit tests link the
+# same code.
+
+if ENABLE_TCPCLV4
+noinst_LTLIBRARIES += libtcpclv4.la
+libtcpclv4_la_SOURCES = \
+	bpv7/tcpclv4/tcpclv4msg.c \
+	bpv7/tcpclv4/tcpclv4msg.h \
+	bpv7/tcpclv4/tcpclv4nodeid.c \
+	bpv7/tcpclv4/tcpclv4nodeid.h \
+	bpv7/tcpclv4/tcpclv4x509.c \
+	bpv7/tcpclv4/tcpclv4x509.h
+
+tcpclv4_SOURCES = \
+	bpv7/tcpclv4/tcpclv4.c \
+	bpv7/tcpclv4/tcpclv4.h \
+	bpv7/tcpclv4/tcpclv4cfg.c \
+	bpv7/tcpclv4/tcpclv4session.c \
+	bpv7/tcpclv4/tcpclv4session.h \
+	bpv7/tcpclv4/tcpclv4sessint.h \
+	bpv7/tcpclv4/tcpclv4io.c \
+	bpv7/tcpclv4/tcpclv4negotiate.c \
+	bpv7/tcpclv4/tcpclv4rx.c \
+	bpv7/tcpclv4/tcpclv4tx.c \
+	bpv7/tcpclv4/tcpclv4tls.h
+tcpclv4_SOURCES += \
+	bpv7/tcpclv4/tcpclv4tls_openssl.c \
+	bpv7/tcpclv4/tcpclv4tlslock.c \
+	bpv7/tcpclv4/tcpclv4tlslock.h
+tcpclv4_CPPFLAGS = $(AM_CPPFLAGS) $(bpcflags) $(OPENSSL_CFLAGS)
+tcpclv4_LDADD = libtcpclv4.la libici.la $(bplib) $(OPENSSL_LIBS) \
+	$(PTHREAD_LIBS) $(LIBS)
+endif # ENABLE_TCPCLV4
+
 
 # --- File CLA Executables --- #
 
@@ -3295,6 +3343,7 @@ tests_admin_public_api_ltp_span_crash_recovery_dotest_LDADD = \
 	libltp.la \
 	libici.la
 
+if ENABLE_TCPCLV4
 if ENABLE_TCPCLV4_EXTERNAL
 # TCP4 CLA loopback bridge for testing
 check_PROGRAMS += tcp4_loopback
@@ -3320,6 +3369,32 @@ tcpclv4_test_session_LDADD = \
 	libtcpclv4_msg.la \
 	$(PTHREAD_LIBS)
 endif # ENABLE_TCPCLV4_EXTERNAL
+
+# tcpclv4 unit tests.  The codec, node ID and certificate-decoding units
+# depend on neither ION nor a TLS library, so the tests link libtcpclv4.la
+# alone.
+tcpclv4unittests = \
+	tests/tcpclv4-unit-msg/dotest \
+	tests/tcpclv4-unit-nodeid/dotest \
+	tests/tcpclv4-unit-x509/dotest
+check_PROGRAMS += $(tcpclv4unittests)
+TESTS += $(tcpclv4unittests)
+
+tcpclv4testcppflags = $(AM_CPPFLAGS) -I$(srcdir)/bpv7/tcpclv4
+
+tests_tcpclv4_unit_msg_dotest_SOURCES = tests/tcpclv4-unit-msg/dotest.c
+tests_tcpclv4_unit_msg_dotest_CPPFLAGS = $(tcpclv4testcppflags)
+tests_tcpclv4_unit_msg_dotest_LDADD = libtcpclv4.la
+
+tests_tcpclv4_unit_nodeid_dotest_SOURCES = tests/tcpclv4-unit-nodeid/dotest.c
+tests_tcpclv4_unit_nodeid_dotest_CPPFLAGS = $(tcpclv4testcppflags)
+tests_tcpclv4_unit_nodeid_dotest_LDADD = libtcpclv4.la
+
+tests_tcpclv4_unit_x509_dotest_SOURCES = tests/tcpclv4-unit-x509/dotest.c
+tests_tcpclv4_unit_x509_dotest_CPPFLAGS = $(tcpclv4testcppflags)
+tests_tcpclv4_unit_x509_dotest_LDADD = libtcpclv4.la
+endif # ENABLE_TCPCLV4
+
 
 # Helper program tcp_single_node for tcp_2nodes test.
 # Must be noinst_PROGRAMS (not check_PROGRAMS) so it's built by default

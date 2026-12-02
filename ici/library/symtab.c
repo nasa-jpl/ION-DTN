@@ -44,6 +44,9 @@ extern int	tcpcli(int, int, int, int, int, int, int, int, int, int);
 extern int	tcpclo(int, int, int, int, int, int, int, int, int, int);
 extern int	brsccla(int, int, int, int, int, int, int, int, int, int);
 extern int	brsscla(int, int, int, int, int, int, int, int, int, int);
+#ifdef ENABLE_TCPCLV4
+extern int	tcpclv4(int, int, int, int, int, int, int, int, int, int);
+#endif
 extern int	ipnadminep(int, int, int, int, int, int, int, int, int, int);
 
 typedef struct
@@ -82,6 +85,9 @@ FUNCPTR	sm_FindFunction(char *name, int *priority, int *stackSize)
 		{ "tcpclo",	(FUNCPTR) tcpclo,	ICI_PRIORITY,	32768 },
 		{ "brsccla",	(FUNCPTR) brsccla,	ICI_PRIORITY,	32768 },
 		{ "brsscla",	(FUNCPTR) brsscla,	ICI_PRIORITY,	32768 },
+#ifdef ENABLE_TCPCLV4
+		{ "tcpclv4",	(FUNCPTR) tcpclv4,	ICI_PRIORITY,	65536 },
+#endif
 		{ "ipnadminep",	(FUNCPTR) ipnadminep,	ICI_PRIORITY,	24576 }
 	};
 	static int	numSymbols = sizeof symbols / sizeof(SymTabEntry);

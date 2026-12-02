@@ -1,0 +1,205 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# Options-file test for the TCPCLv4 CLA (tcpclv4).
+#
+# ION caps an induct's command at 255 characters and 11 arguments, which a full
+# TLS configuration overruns.  The -f option moves the options into a file.
+# This test starts a loopback node whose induct command is nothing but "tcpclv4
+# -f <file>", with the credentials, the trust anchors and a keepalive interval
+# all in that file, and checks that a bundle crosses a TLS session with an
+# authenticated node ID.  It then hands the daemon option files it must refuse,
+# and checks that an option after -f overrides the file.
+#
+# Requires openssl plus the standard bp test tools.
+
+. ../test_utils.sh
+
+# Tear ION down on every exit path, a skip or a failure included.
+trap 'killm f >/dev/null 2>&1' EXIT
+
+tcp_port="${TCPCLV4_PORT:-4772}"
+tcpduct="127.0.0.1:${tcp_port}"
+# A duct no induct is defined for, to hand a daemon that is expected to refuse
+# its options before it ever looks the duct up.
+spareduct="127.0.0.1:$((tcp_port + 1))"
+configdir="./config"
+
+workdir="${TMPDIR:-/tmp}/tcpclv4-optfile"
+cert="$workdir/n.pem"
+key="$workdir/n.key"
+# A path with a space in it, which the file has to quote.
+cadir="$workdir/trust anchors"
+optfile="$workdir/opts"
+badfile="$workdir/bad"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing that the TCPCLv4 CLA reads its options from a file"
+echo "         (-f), and refuses a file it cannot use."
+echo
+echo "########################################"
+
+failed=0
+fail() { echo "FAILURE: $1"; failed=1; }
+
+# True once the copy is complete.  It is called through waitForPredicate.
+# shellcheck disable=SC2329
+delivered()
+{
+    [ -f testfile1 ] && cmp -s sendfile testfile1
+}
+
+# Run the daemon on its own with the options given and check that it refuses
+# them, saying $2.  $1 describes the case.  A daemon that has not attached to
+# ION yet reports to its standard output.
+expect_refusal()
+{
+    _er_what="$1"
+    _er_marker="$2"
+    shift 2
+    _er_said=$(tcpclv4 "$@" "$spareduct" 2>&1)
+    _er_status=$?
+    if [ "$_er_status" -ne 0 ] &&
+            printf '%s\n' "$_er_said" | grep -q "$_er_marker"; then
+        echo "  PASS: ${_er_what} refused."
+    else
+        fail "${_er_what} not refused (exit ${_er_status}): ${_er_said}"
+    fi
+}
+
+for t in tcpclv4 openssl bpsendfile bprecvfile; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+echo "Killing old ION..."
+killm f >/dev/null 2>&1
+pkill -9 -x tcpclv4 2>/dev/null
+./cleanup 2>/dev/null
+sleep 1
+mkdir -p "$cadir" || { echo "SKIP: cannot create $workdir."; exit 2; }
+
+echo "Generating self-signed certificate with a NODE-ID..."
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -keyout "$key" -out "$cert" -days 1 -nodes -subj "/CN=localhost" \
+    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,\
+otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:1.0" \
+    -addext "extendedKeyUsage=serverAuth,clientAuth,1.3.6.1.5.5.7.3.35" \
+    >/dev/null 2>&1
+if [ ! -f "$cert" ] || [ ! -f "$key" ]; then
+    echo "SKIP: could not generate a certificate (openssl 1.1.1+ needed"
+    echo "      for -addext)."
+    exit 2
+fi
+if ! openssl x509 -in "$cert" -outform DER 2>/dev/null |
+        od -A n -t x1 | tr -d ' \n' | grep -q '06082b0601050507080b'; then
+    echo "SKIP: openssl did not encode the id-on-bundleEID otherName."
+    exit 2
+fi
+cp "$cert" "$cadir/ca.pem"
+
+# Comments, a blank line, two options on one line, and a quoted value.
+cat > "$optfile" <<OPTS
+# Options for the tcpclv4 options-file test.
+
+-c $cert -k $key
+    # An indented comment.
+-C '$cadir/ca.pem'
+-K 5
+OPTS
+
+sed -e "s|TCPDUCT|${tcpduct}|g" -e "s|OPTFILE|${optfile}|g" \
+    "${configdir}/optfile.bprc" > "${configdir}/optfile_runtime.bprc"
+
+echo "Starting ION..."
+ionadmin "${configdir}/optfile.ionrc"
+sleep 1
+bpadmin "${configdir}/optfile_runtime.bprc"
+
+echo "Waiting for the TCPCLv4 CLA daemon to start..."
+if waitForLog "tcpclv4 is running" ion.log 10000 >/dev/null 2>&1 &&
+        pgrep -x tcpclv4 >/dev/null; then
+    echo "TCPCLv4 CLA daemon is running."
+else
+    echo "ERROR: TCPCLv4 CLA daemon did not start."
+    tail -30 ion.log 2>/dev/null
+    exit 1
+fi
+
+# Phase 1: the options in the file took effect
+echo "Phase 1: bundle over a session configured from the file..."
+dd if=/dev/urandom of=sendfile bs=64 count=1 2>/dev/null
+rm -f testfile*
+bprecvfile ipn:1.2 & rp=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 sendfile
+waitForPredicate delivered 6000 100 2>/dev/null
+if delivered; then
+    echo "  PASS: bundle delivered."
+else
+    fail "bundle not delivered."
+fi
+kill $rp 2>/dev/null; wait $rp 2>/dev/null
+
+# -c and -k gave the daemon a credential, or TLS could not have come up; -C gave
+# it the trust anchor, or the node ID could not have been authenticated.
+if grep -q "tcpclv4 session established" ion.log &&
+        ! grep "session established" ion.log | grep -q "no TLS"; then
+    echo "  PASS: session negotiated TLS."
+else
+    fail "session did not negotiate TLS."
+fi
+if grep "session established" ion.log | grep -q "node ID authenticated"; then
+    echo "  PASS: peer node ID authenticated from the certificate."
+else
+    fail "peer node ID was not authenticated."
+fi
+
+# Phase 2: files the daemon must refuse
+echo "Phase 2: option files that must be refused..."
+expect_refusal "a missing file" "can't open options file" \
+    -f "$workdir/absent"
+
+printf '%s\n' "-f $optfile" > "$badfile"
+expect_refusal "a file naming another file" \
+    "not allowed in an options file" -f "$badfile"
+
+printf '%s\n' "-T none" "-Z 1" > "$badfile"
+expect_refusal "an unknown option" "unknown argument" -f "$badfile"
+
+# An option and its value belong on one line.
+printf '%s\n' "-T none" "-K" "5" > "$badfile"
+expect_refusal "an option split from its value" "unknown argument" \
+    -f "$badfile"
+
+{
+    printf '%s' "-T none -G "
+    awk 'BEGIN { for (i = 0; i < 2000; i++) printf "x"; print "" }'
+} > "$badfile"
+expect_refusal "an over-long line" "line too long in options file" \
+    -f "$badfile"
+
+# Phase 3: options are applied in the order read
+echo "Phase 3: an option after -f overrides the file..."
+printf '%s\n' "-T none" > "$badfile"
+expect_refusal "TLS required again after a file that disables it" \
+    "are required unless -T none" -f "$badfile" -T require
+
+echo "Cleaning up..."
+pkill -TERM -x tcpclv4 2>/dev/null
+sleep 2
+ionstop
+sleep 1
+killm f
+
+rm -f testfile* sendfile bpacq.*
+rm -rf "$workdir"
+rm -f "${configdir}/optfile_runtime.bprc"
+
+exit $failed

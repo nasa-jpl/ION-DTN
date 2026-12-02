@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+export ION_NODE_LIST_DIR="$PWD"
+pkill -9 -x tcpclv4 2>/dev/null
+killm f >/dev/null 2>&1
+rm -f ion_nodes ion.log
+rm -f 2.ipn.tcpclv4/ion.log 3.ipn.tcpclv4/ion.log
+rm -f 2.ipn.tcpclv4/*.sdr 3.ipn.tcpclv4/*.sdr
+rm -f 3.ipn.tcpclv4/sink.out 2.ipn.tcpclv4/admin.cmd
+exit 0

@@ -1,0 +1,11 @@
+1
+m heapmax 262144
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:3.0 q
+a endpoint ipn:3.1 q
+a protocol tcpclv4
+a induct tcpclv4 127.0.0.1:4777 'tcpclv4 -T none'
+a outduct tcpclv4 127.0.0.1:4776 ''
+a plan ipn:2.0
+a planduct ipn:2.0 tcpclv4 127.0.0.1:4776
+s

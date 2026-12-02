@@ -1,0 +1,14 @@
+# bprc for the TCPCLv4 network fuzz test. Substituted by dotest.
+1
+m heapmax 262144
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:1.1 q
+a endpoint ipn:1.2 q
+a protocol tcpclv4
+a induct  tcpclv4 TCPDUCT 'CLICMD'
+a outduct tcpclv4 PEERDUCT ''
+# Node 2 is a peer nobody plays: the fuzz clients only ever connect in, so the
+# outduct names a port nothing listens on.
+a plan ipn:2.0
+a planduct ipn:2.0 tcpclv4 PEERDUCT
+s

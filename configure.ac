@@ -1054,6 +1054,19 @@ echo "  Memory/pool:   $tcp4_pool_mb MB"
 echo "  Memory/duct:   $tcp4_duct_mb MB (TX + RX)"
 fi # ENABLE_TCPCLV4_EXTERNAL
 
+#
+# Allow user to enable TCPCLv4 convergence layer daemon
+#
+AC_ARG_ENABLE([tcpclv4],
+  [AS_HELP_STRING([--enable-tcpclv4],
+    [Build the tcpclv4 TCPCLv4 (RFC 9174) convergence-layer daemon;
+     requires OpenSSL >= 3.0 for TLS 1.3])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-tcpclv4])])],
+  [enable_tcpclv4=no])
+AM_CONDITIONAL([ENABLE_TCPCLV4], [test "x$enable_tcpclv4" = xyes])
+
 # Check for programs to build documentation
 AS_IF([test "x$enable_man_pages" != xno],
   [AC_CHECK_PROGS([POD2MAN], [pod2man])
@@ -1094,6 +1107,31 @@ AS_IF([test "x$with_bsl" = "xyes"],
 
    using_bsl=yes])
 AM_CONDITIONAL([USING_BSL], [test "x$using_bsl" = "xyes"])
+
+# tcpclv4 (RFC 9174) mandates TLS 1.3, which OpenSSL >= 3.0 provides.
+AS_IF([test "x$enable_tcpclv4" = xyes],
+  [PKG_CHECK_MODULES([OPENSSL], [openssl >= 3.0])
+   AC_MSG_CHECKING([that OpenSSL provides TLS 1.3])
+   tcpclv4_save_CPPFLAGS="$CPPFLAGS"
+   tcpclv4_save_LIBS="$LIBS"
+   CPPFLAGS="$OPENSSL_CFLAGS $CPPFLAGS"
+   LIBS="$OPENSSL_LIBS $LIBS"
+   AC_LINK_IFELSE(
+     [AC_LANG_PROGRAM([[#include <openssl/ssl.h>
+#if defined(LIBRESSL_VERSION_NUMBER)
+#error "LibreSSL does not provide the OpenSSL 3.0 API tcpclv4 needs"
+#endif
+#ifndef TLS1_3_VERSION
+#error "OpenSSL was built without TLS 1.3"
+#endif
+]], [[SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+      SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256");
+      SSL_CTX_free(ctx);]])],
+     [AC_MSG_RESULT([yes])],
+     [AC_MSG_RESULT([no])
+      AC_MSG_ERROR([OpenSSL does not provide TLS 1.3, required by tcpclv4])])
+   CPPFLAGS="$tcpclv4_save_CPPFLAGS"
+   LIBS="$tcpclv4_save_LIBS"])
 
 AS_IF([test "x$with_expat" != "xno"],
   [PKG_CHECK_MODULES([EXPAT], [expat],
@@ -1491,6 +1529,7 @@ ION Configuration Summary
   Optional Convergence Layers:
     DGR (Datagram Retransmission):           ${enable_dgr:-no}
     IMC (Interplanetary Multicast):          ${enable_imc:-no}
+    TCPCLv4 (RFC 9174):                      ${enable_tcpclv4:-no}
 
   Optional Protocols:
     DTPC (Delay Tolerant Payload Conditioning): ${enable_dtpc:-no}
