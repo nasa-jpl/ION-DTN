@@ -151,10 +151,6 @@ file2dgr
 lt-file2dgr
 file2sdr
 lt-file2sdr
-tcp4cli
-lt-tcp4cli
-tcp4clo
-lt-tcp4clo
 filecli
 lt-filecli
 fileclo
@@ -291,10 +287,6 @@ tcpclo
 lt-tcpclo
 tcpclv4
 lt-tcpclv4
-tcp4cli
-lt-tcp4cli
-tcp4clo
-lt-tcp4clo
 tcputa
 lt-tcputa
 udp2file
@@ -311,5 +303,3 @@ xlsi
 lt-xlsi
 xlso
 lt-xlso
-tcpclv4_agent
-lt-tcpclv4_agent

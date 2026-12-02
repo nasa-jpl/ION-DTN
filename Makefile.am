@@ -516,12 +516,6 @@ iciinclude = \
 	ici/include/csi.h \
 	ici/include/ion_network.h
 
-if ENABLE_TCPCLV4_EXTERNAL
-include_HEADERS += \
-	ici/include/ion_transfer_pool.h \
-	ici/include/ion_ctrl_channel.h
-endif
-
 icinoinst = \
 	ici/library/lystP.h \
 	ici/library/platform_smP.h \
@@ -663,12 +657,6 @@ libici_la_SOURCES =	\
 	ici/sdr/sdrxn.c \
 	ici/sdr/sdr_perf.c
 
-if ENABLE_TCPCLV4_EXTERNAL
-libici_la_SOURCES += \
-	ici/library/ion_transfer_pool.c \
-	ici/library/ion_ctrl_channel.c
-endif
-
 # Always compile ion_atomic.c.  Its internal #if !ION_HAVE_C11_ATOMICS guard
 # compiles the function bodies to nothing on C11 builds, so this is safe.
 # The file must be unconditionally present so that CFLAGS-based tier overrides
@@ -677,7 +665,7 @@ endif
 libici_la_SOURCES += ici/library/ion_atomic.c
 
 libici_la_CFLAGS = $(icicflags) $(AM_CFLAGS)
-libici_la_LIBADD = $(CRYPTO_LIBS) -lm -lrt
+libici_la_LIBADD = $(CRYPTO_LIBS) -lm
 
 # --- Utility Programs --- #
 
@@ -1199,13 +1187,6 @@ bpbin += \
 endif # end ENABLE_BIBE
 
 
-if ENABLE_TCPCLV4_EXTERNAL
-bpbin += \
-	tcp4cli \
-	tcp4clo \
-	tcpclv4_agent
-endif # end ENABLE_TCPCLV4_EXTERNAL
-
 if ENABLE_TCPCLV4
 bpbin += tcpclv4
 endif
@@ -1218,25 +1199,10 @@ bplib = \
 	libstcpcla.la \
 	libudpcla.la
 
-if ENABLE_TCPCLV4_EXTERNAL
-bplib += \
-	libtcp4cla.la \
-	libtcpclv4_msg.la \
-	libtcpclv4_tls.la \
-	libtcpclv4_session.la
-endif
-
 bpinclude = \
 	bpv7/include/bp.h \
 	bpv7/include/bp_admin.h \
 	bpv7/include/eureka.h
-
-if ENABLE_TCPCLV4_EXTERNAL
-include_HEADERS += \
-	bpv7/tcp4/tcpclv4_msg.h \
-	bpv7/tcp4/tcpclv4_tls.h \
-	bpv7/tcp4/tcpclv4_session.h
-endif
 
 bpnoinst = \
 	bpv7/brs/brscla.h \
@@ -1251,11 +1217,6 @@ bpnoinst = \
 	bpv7/epp/eppcla.h \
 	bpv7/stcp/stcpcla.h \
 	bpv7/udp/udpcla.h
-
-if ENABLE_TCPCLV4_EXTERNAL
-noinst_HEADERS += \
-	bpv7/tcp4/tcp4cla.h
-endif
 
 bpextra = \
 	bpv7/README.txt \
@@ -1602,28 +1563,6 @@ libeppcla_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 libeppcla_la_LIBADD = libbp.la libici.la
 
 # --- libmetadata --- #
-if ENABLE_TCPCLV4_EXTERNAL
-libtcp4cla_la_SOURCES = bpv7/tcp4/libtcp4cla.c
-libtcp4cla_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
-libtcp4cla_la_LIBADD = libbp.la libici.la
-
-# --- Phase 2 TCPCLv4 Libraries --- #
-
-libtcpclv4_msg_la_SOURCES = bpv7/tcp4/tcpclv4_msg.c
-libtcpclv4_msg_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
-libtcpclv4_msg_la_LDFLAGS = -version-info 1:0:0
-
-libtcpclv4_tls_la_SOURCES = bpv7/tcp4/tcpclv4_tls.c
-libtcpclv4_tls_la_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(OPENSSL_CFLAGS)
-libtcpclv4_tls_la_LDFLAGS = -version-info 1:0:0
-libtcpclv4_tls_la_LIBADD = libtcpclv4_msg.la $(OPENSSL_LIBS)
-
-libtcpclv4_session_la_SOURCES = bpv7/tcp4/tcpclv4_session.c
-libtcpclv4_session_la_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(OPENSSL_CFLAGS)
-libtcpclv4_session_la_LDFLAGS = -version-info 1:0:0
-libtcpclv4_session_la_LIBADD = libtcpclv4_tls.la libtcpclv4_msg.la
-endif # ENABLE_TCPCLV4_EXTERNAL
-
 
 metadatalib = libmetadata.la
 libmetadata_la_SOURCES = bpv7/metadata/metadata.c bpv7/metadata/metadata.h
@@ -1815,23 +1754,6 @@ eppclo_LDADD = libici.la $(bplib) $(LIBS)
 eppclo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
 # --- tcpclv4: TCPCLv4 CLA daemon (RFC 9174, TLS 1.3) --- #
-if ENABLE_TCPCLV4_EXTERNAL
-# --- TCP4 CLA Executables --- #
-
-tcp4cli_SOURCES = bpv7/tcp4/tcp4cli.c
-tcp4cli_LDADD = libici.la $(bplib) $(PTHREAD_LIBS) $(LIBS)
-tcp4cli_CFLAGS = $(bpcflags) $(AM_CFLAGS)
-
-tcp4clo_SOURCES = bpv7/tcp4/tcp4clo.c
-tcp4clo_LDADD = libici.la $(bplib) $(PTHREAD_LIBS) $(LIBS)
-tcp4clo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
-
-tcpclv4_agent_SOURCES = bpv7/tcp4/tcpclv4_agent.c
-tcpclv4_agent_LDADD = libici.la libtcpclv4_session.la libtcpclv4_tls.la \
-	libtcpclv4_msg.la $(OPENSSL_LIBS) $(PTHREAD_LIBS) $(LIBS)
-tcpclv4_agent_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(OPENSSL_CFLAGS)
-endif # ENABLE_TCPCLV4_EXTERNAL
-
 #
 # libtcpclv4.la holds the units that depend on neither ION nor a TLS
 # library - the message codec, node ID handling, and the certificate
@@ -3344,32 +3266,6 @@ tests_admin_public_api_ltp_span_crash_recovery_dotest_LDADD = \
 	libici.la
 
 if ENABLE_TCPCLV4
-if ENABLE_TCPCLV4_EXTERNAL
-# TCP4 CLA loopback bridge for testing
-check_PROGRAMS += tcp4_loopback
-tcp4_loopback_SOURCES = bpv7/tcp4/tcp4_loopback.c
-tcp4_loopback_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/ici/include
-tcp4_loopback_LDADD = libici.la
-
-# TCPCLv4 library unit tests (wire format, TLS transport, session FSM)
-check_PROGRAMS += tcpclv4_test_msg tcpclv4_test_tls tcpclv4_test_session
-tcpclv4_test_msg_SOURCES = bpv7/tcp4/tests/test_msg_roundtrip.c
-tcpclv4_test_msg_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/ici/include
-tcpclv4_test_msg_LDADD = libtcpclv4_msg.la
-
-tcpclv4_test_tls_SOURCES = bpv7/tcp4/tests/test_tls_loopback.c
-tcpclv4_test_tls_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/ici/include
-tcpclv4_test_tls_LDADD = libtcpclv4_tls.la libtcpclv4_msg.la $(PTHREAD_LIBS)
-
-tcpclv4_test_session_SOURCES = bpv7/tcp4/tests/test_session_loopback.c
-tcpclv4_test_session_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/ici/include
-tcpclv4_test_session_LDADD = \
-	libtcpclv4_session.la \
-	libtcpclv4_tls.la \
-	libtcpclv4_msg.la \
-	$(PTHREAD_LIBS)
-endif # ENABLE_TCPCLV4_EXTERNAL
-
 # tcpclv4 unit tests.  The codec, node ID and certificate-decoding units
 # depend on neither ION nor a TLS library, so the tests link libtcpclv4.la
 # alone.

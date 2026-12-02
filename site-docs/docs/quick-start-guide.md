@@ -36,13 +36,17 @@ To verify the installation, run:
 
 to check for proper installation.
 
-**Optional dependency for TCPCLv4:** The TCPCLv4 external CLA (demonstration prototype) is not built by default. To enable it, pass `--enable-tcpclv4-external` to `./configure`. This requires OpenSSL development headers:
+**Optional dependency for TCPCLv4:**
+The `tcpclv4` convergence-layer daemon (RFC 9174, with mandatory TLS 1.3)
+is not built by default.
+To enable it, pass `--enable-tcpclv4` to `./configure`.
+It needs OpenSSL 3.0 or later for TLS 1.3:
 
 `sudo apt-get install libssl-dev`
 
 On RHEL/Fedora-based systems: `sudo dnf install openssl-devel`
 
-See the [TCPCLv4 Guide](TCPCLv4-Guide.md) for full build and usage instructions.
+The `tcpclv4(1)` man page describes the daemon's options and usage.
 
 NOTE: Alternative build methods without the `automake` ecosystem are also available. See section [Alternative Build Methods without Automake](#alternative-build-methods-without-automake) for details.
 

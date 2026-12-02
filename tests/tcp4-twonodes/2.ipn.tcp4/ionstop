@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# Stop ION node 2
-bpadmin		.
-sleep 1
-ionadmin	.

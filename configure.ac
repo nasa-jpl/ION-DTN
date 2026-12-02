@@ -748,33 +748,6 @@ and IVs are FIXED RFC 9173 test vectors, not random. \
 Do not use this build operationally.])])
 
 #
-# Allow user to enable TCPCLv4 external CLA (demo prototype)
-#
-AC_ARG_ENABLE(
-  tcpclv4-external,
-  [AS_HELP_STRING([--enable-tcpclv4-external],
-    [Build TCP4 CLA for external TCPCLv4 agent (demo prototype, requires OpenSSL)])],
-  [ENABLE_TCPCLV4_EXTERNAL=yes],
-  [ENABLE_TCPCLV4_EXTERNAL=no])
-
-AM_CONDITIONAL([ENABLE_TCPCLV4_EXTERNAL], [test "x$ENABLE_TCPCLV4_EXTERNAL" = "xyes"])
-
-if test "x$ENABLE_TCPCLV4_EXTERNAL" = "xyes"; then
-  #
-  # Check for OpenSSL (required for TCPCLv4 TLS library)
-  #
-  PKG_CHECK_MODULES([OPENSSL], [openssl >= 1.1.1], [
-    AC_DEFINE([HAVE_OPENSSL], [1], [Define if OpenSSL is available])
-    AC_MSG_NOTICE([OpenSSL found: TCPCLv4 TLS support enabled])
-  ], [
-    AC_MSG_WARN([OpenSSL not found: TCPCLv4 TLS library will not be built])
-    AC_MSG_WARN([Install OpenSSL development libraries (libssl-dev) for TLS support])
-  ])
-else
-  echo "TCPCLv4 external CLA: disabled (use --enable-tcpclv4-external to enable)"
-fi
-
-#
 # Control whether AMS debugging info is printed.
 #
 AC_ARG_ENABLE([ams-debug],
@@ -1011,48 +984,6 @@ AS_IF([test "x$enable_tcpcl_low_cycle" = xyes],
    PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DTCPCL_LOW_CYCLE"
    AC_MSG_NOTICE([Enabling TCPCL_LOW_CYCLE... yes])]
 )
-
-if test "x$ENABLE_TCPCLV4_EXTERNAL" = "xyes"; then
-#
-# TCP4 CLA slot size and slot count configuration
-#
-AC_ARG_WITH([tcp4-slot-size],
-  [AS_HELP_STRING([--with-tcp4-slot-size=SIZE],
-    [TCP4 CLA slot size in MB (default: 1, recommended: 5 for 50MB bundles)])],
-  [tcp4_slot_size=$withval],
-  [tcp4_slot_size=1])
-
-AC_ARG_WITH([tcp4-num-slots],
-  [AS_HELP_STRING([--with-tcp4-num-slots=COUNT],
-    [TCP4 CLA number of slots per pool (default: 8)])],
-  [tcp4_num_slots=$withval],
-  [tcp4_num_slots=8])
-
-# Convert MB to bytes and validate
-tcp4_slot_bytes=$((tcp4_slot_size * 1024 * 1024))
-tcp4_pool_mb=$((tcp4_slot_size * tcp4_num_slots))
-tcp4_duct_mb=$((tcp4_pool_mb * 2))
-
-if test "$tcp4_slot_bytes" -lt 65536 ; then
-  AC_MSG_ERROR([TCP4 slot size must be at least 0.0625 MB (64KB)])
-fi
-
-if test "$tcp4_num_slots" -lt 2 ; then
-  AC_MSG_ERROR([TCP4 number of slots must be at least 2])
-fi
-
-# Add to CFLAGS
-AM_CFLAGS="$AM_CFLAGS -DTCP4CLA_SLOT_SIZE=$tcp4_slot_bytes"
-AM_CFLAGS="$AM_CFLAGS -DTCP4CLA_NUM_SLOTS=$tcp4_num_slots"
-PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DTCP4CLA_SLOT_SIZE=$tcp4_slot_bytes"
-PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DTCP4CLA_NUM_SLOTS=$tcp4_num_slots"
-
-echo "TCP4 CLA configuration:"
-echo "  Slot size:     $tcp4_slot_size MB"
-echo "  Num slots:     $tcp4_num_slots"
-echo "  Memory/pool:   $tcp4_pool_mb MB"
-echo "  Memory/duct:   $tcp4_duct_mb MB (TX + RX)"
-fi # ENABLE_TCPCLV4_EXTERNAL
 
 #
 # Allow user to enable TCPCLv4 convergence layer daemon
