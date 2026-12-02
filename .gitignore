@@ -305,7 +305,6 @@ tests/tcpv4-*/client*.out
 tests/tcpv4-*/probe.out
 tests/tcpv4-*/asan.*
 tests/tcpv4-*/ubsan.*
-tcpv4-fuzz/
 
 # Produced test support
 tests/retest
@@ -325,7 +324,6 @@ tests/issue-188-common-cos-syntax/dotest
 tests/issue-260-teach-valgrind-mtake/domtake
 tests/atomics/test_ipc_atomics
 tests/tcpv4-unit-*/dotest
-tests/tcpv4-fuzz-*/dotest
 
 # Editor swap files
 \.*\.swp

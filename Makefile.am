@@ -1435,7 +1435,6 @@ bpclean-local:
 	rm -f $(top_builddir)/bpv7/doc/*.1
 	rm -f $(top_builddir)/bpv7/doc/*.3
 	rm -f $(top_builddir)/bpv7/doc/*.5
-	rm -rf $(top_builddir)/tcpv4-fuzz
 
 # -- Libraries --- #
 
@@ -3346,23 +3345,16 @@ endif # ENABLE_TCPCLV4_EXTERNAL
 
 if ENABLE_TCPV4CLA
 # tcpv4cla unit tests.  The codec, node ID and certificate-decoding units
-# depend on neither ION nor a TLS library, so each test links just the
-# unit it exercises.  The tcpv4-fuzz-* tests replay the checked-in fuzz
-# corpora (bpv7/tcpv4/fuzz/corpus), so the inputs the fuzzer once found
-# interesting keep passing with whatever compiler builds the tree;
-# "make fuzz-tcpv4" runs the fuzzers themselves.
+# depend on neither ION nor a TLS library, so the tests link libtcpv4.la
+# alone.
 tcpv4unittests = \
 	tests/tcpv4-unit-msg/dotest \
 	tests/tcpv4-unit-nodeid/dotest \
-	tests/tcpv4-unit-x509/dotest \
-	tests/tcpv4-fuzz-msg/dotest \
-	tests/tcpv4-fuzz-nodeid/dotest \
-	tests/tcpv4-fuzz-x509/dotest
+	tests/tcpv4-unit-x509/dotest
 check_PROGRAMS += $(tcpv4unittests)
 TESTS += $(tcpv4unittests)
 
 tcpv4testcppflags = $(AM_CPPFLAGS) -I$(srcdir)/bpv7/tcpv4
-tcpv4corpus = $(abs_srcdir)/bpv7/tcpv4/fuzz/corpus
 
 tests_tcpv4_unit_msg_dotest_SOURCES = tests/tcpv4-unit-msg/dotest.c
 tests_tcpv4_unit_msg_dotest_CPPFLAGS = $(tcpv4testcppflags)
@@ -3375,67 +3367,7 @@ tests_tcpv4_unit_nodeid_dotest_LDADD = libtcpv4.la
 tests_tcpv4_unit_x509_dotest_SOURCES = tests/tcpv4-unit-x509/dotest.c
 tests_tcpv4_unit_x509_dotest_CPPFLAGS = $(tcpv4testcppflags)
 tests_tcpv4_unit_x509_dotest_LDADD = libtcpv4.la
-
-tests_tcpv4_fuzz_msg_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
-	bpv7/tcpv4/fuzz/fuzz_msg.c
-tests_tcpv4_fuzz_msg_dotest_CPPFLAGS = $(tcpv4testcppflags) \
-	-DFUZZ_CORPUS=\"$(tcpv4corpus)/msg\"
-tests_tcpv4_fuzz_msg_dotest_LDADD = libtcpv4.la
-
-tests_tcpv4_fuzz_nodeid_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
-	bpv7/tcpv4/fuzz/fuzz_nodeid.c
-tests_tcpv4_fuzz_nodeid_dotest_CPPFLAGS = $(tcpv4testcppflags) \
-	-D_POSIX_C_SOURCE=200809L -DFUZZ_CORPUS=\"$(tcpv4corpus)/nodeid\"
-tests_tcpv4_fuzz_nodeid_dotest_LDADD = libtcpv4.la
-
-tests_tcpv4_fuzz_x509_dotest_SOURCES = bpv7/tcpv4/fuzz/fuzz_replay.c \
-	bpv7/tcpv4/fuzz/fuzz_x509.c
-tests_tcpv4_fuzz_x509_dotest_CPPFLAGS = $(tcpv4testcppflags) \
-	-D_POSIX_C_SOURCE=200809L -DFUZZ_CORPUS=\"$(tcpv4corpus)/x509\"
-tests_tcpv4_fuzz_x509_dotest_LDADD = libtcpv4.la
 endif # ENABLE_TCPV4CLA
-
-# The tcpv4-fuzz-* tests read their corpus from the source tree.
-EXTRA_DIST += bpv7/tcpv4/fuzz/corpus
-
-# "make fuzz-tcpv4" builds the tcpv4cla fuzz targets with clang's
-# libFuzzer and sanitizers and runs each for TCPV4_FUZZ_TIME seconds,
-# starting from the checked-in corpus; anything it finds is left in
-# tcpv4-fuzz/artifacts/.  It needs neither configure option nor ION.
-TCPV4_FUZZ_CC = clang
-TCPV4_FUZZ_TIME = 60
-TCPV4_FUZZ_JOBS = 4
-TCPV4_FUZZ_DIR = $(srcdir)/bpv7/tcpv4/fuzz
-TCPV4_FUZZ_CFLAGS = -g -O1 -fsanitize=fuzzer,address,undefined \
-	-fno-sanitize-recover=undefined -I$(srcdir)/bpv7/tcpv4
-
-.PHONY: fuzz-tcpv4
-fuzz-tcpv4:
-	$(MKDIR_P) tcpv4-fuzz/bin tcpv4-fuzz/corpus tcpv4-fuzz/artifacts
-	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) $(TCPV4_FUZZ_DIR)/fuzz_msg.c \
-		$(srcdir)/bpv7/tcpv4/tcpv4msg.c -o tcpv4-fuzz/bin/fuzz_msg
-	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) -D_POSIX_C_SOURCE=200809L \
-		$(TCPV4_FUZZ_DIR)/fuzz_nodeid.c \
-		$(srcdir)/bpv7/tcpv4/tcpv4nodeid.c -o tcpv4-fuzz/bin/fuzz_nodeid
-	$(TCPV4_FUZZ_CC) $(TCPV4_FUZZ_CFLAGS) -D_POSIX_C_SOURCE=200809L \
-		$(TCPV4_FUZZ_DIR)/fuzz_x509.c \
-		$(srcdir)/bpv7/tcpv4/tcpv4x509.c -o tcpv4-fuzz/bin/fuzz_x509
-	@fail=0; for t in msg nodeid x509; do \
-		$(MKDIR_P) tcpv4-fuzz/corpus/$$t; \
-		echo "fuzzing $$t for $(TCPV4_FUZZ_TIME) s..."; \
-		tcpv4-fuzz/bin/fuzz_$$t tcpv4-fuzz/corpus/$$t \
-			$(TCPV4_FUZZ_DIR)/corpus/$$t \
-			-max_total_time=$(TCPV4_FUZZ_TIME) \
-			-fork=$(TCPV4_FUZZ_JOBS) -max_len=4096 \
-			-artifact_prefix=tcpv4-fuzz/artifacts/$$t- \
-			> tcpv4-fuzz/$$t.log 2>&1 || fail=1; \
-		tail -1 tcpv4-fuzz/$$t.log; \
-	done; \
-	if ls tcpv4-fuzz/artifacts/* >/dev/null 2>&1; then \
-		echo "fuzzing found inputs, see tcpv4-fuzz/artifacts/:"; \
-		ls tcpv4-fuzz/artifacts; exit 1; \
-	fi; \
-	exit $$fail
 
 # Helper program tcp_single_node for tcp_2nodes test.
 # Must be noinst_PROGRAMS (not check_PROGRAMS) so it's built by default

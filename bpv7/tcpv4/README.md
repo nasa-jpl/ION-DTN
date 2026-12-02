@@ -416,13 +416,10 @@ bpv7/tcpv4/tcpv4tx.c           send path: transmission window and transmit
                                thread
 bpv7/tcpv4/tcpv4cla.c          daemon (accepts + opens sessions, drains
                                outducts)
-bpv7/tcpv4/fuzz/               libFuzzer targets for the dependency-free
-                               units, and their corpus
 bpv7/doc/pod1/tcpv4cla.pod     man page source
 tests/tcpv4-unit-msg/          codec round-trip unit tests
 tests/tcpv4-unit-nodeid/       node ID unit tests
 tests/tcpv4-unit-x509/         certificate decoding unit tests
-tests/tcpv4-fuzz-{msg,nodeid,x509}/  replay of the fuzz corpus
 tests/tcpv4-loopback/          single-node loopback over TLS (.optional)
 tests/tcpv4-loopback-notls/    single-node plaintext loopback (.optional)
 tests/tcpv4-nodeid/            NODE-ID authentication policy (.optional)
@@ -434,10 +431,6 @@ tests/tcpv4-protocol/          error paths, against a synthetic peer
                                (.optional)
 tests/tcpv4-netfuzz/           a live daemon fuzzed over the network
                                (.optional)
-demos/bench-tcpv4/bench-tcpv4  throughput benchmark (TLS / plaintext /
-                               TCPCLv3)
-demos/bench-tcpv4/bench-tcpv4-impaired  the same sweep over a delayed /
-                               lossy link
 ```
 
 ## Threading
@@ -495,19 +488,6 @@ on `PATH`.
   and the extension-item TLV walker; node ID comparison, which decides
   which session may carry a node's traffic; and the certificate decoding
   the TLS backends share, which decides who a peer is allowed to be.
-- `tests/tcpv4-fuzz-msg`, `tests/tcpv4-fuzz-nodeid`, `tests/tcpv4-fuzz-x509`:
-  replay the fuzz corpus in `bpv7/tcpv4/fuzz/corpus` through the same three
-  units, with every assertion the fuzz targets make.
-- `make fuzz-tcpv4`: builds the targets in `bpv7/tcpv4/fuzz` with clang's
-  libFuzzer, AddressSanitizer and UBSan, and fuzzes the codec, node ID
-  handling and certificate decoding for `TCPV4_FUZZ_TIME` seconds each
-  (default 60, with `TCPV4_FUZZ_JOBS` workers), starting from the
-  checked-in corpus. Whatever the
-  codec decodes must lie inside its input and encode back to exactly the
-  octets it consumed; node ID comparison must be symmetric; a node ID that
-  passes validation must hold no control character. A failing input is left
-  in `tcpv4-fuzz/artifacts/` and fails the target; one worth keeping
-  belongs in `bpv7/tcpv4/fuzz/corpus/`.
 - `tests/tcpv4-netfuzz`: the rest of the receive path, which no unit can
   fuzz: four clients open sessions to a live daemon at once and feed each a
   corrupted RFC 9174 stream (`netfuzz.py`) - lengths that disagree with what
@@ -556,44 +536,6 @@ on `PATH`.
 - `tests/tcpv4-loopback-notls`: `-T none`: Enable TLS negotiated to false,
   bundle transfer, idle session termination (`-t 8`), and re-establishment of
   the session afterwards.
-- `demos/bench-tcpv4/bench-tcpv4-impaired`: the same measurement path over a delayed
-  link (`linkimpair` behind an NFQUEUE, or `netem`; `linkimpair` lives in
-  `misc/linkimpair` of [ION-DTN-CONTRIB](https://github.com/zebastian/ION-DTN-CONTRIB)), sweeping round-trip time at a
-  fixed bundle size. This is what shows the transmission window working:
-  loopback has no round-trip time, so `bench-tcpv4` cannot distinguish a CL
-  that keeps one bundle in flight from one that keeps a hundred. At 200 ms
-  RTT with 4 KiB bundles, over 16 MB, this CLA sustains about 300 bundles/s
-  against `tcpcli`'s 57. Note that ION sets `TCP_NODELAY` nowhere, and
-  `tcpcli` writes each segment's header and payload separately, so part of
-  that gap is Nagle rather than pipelining.
-
-  `BENCH_WINDOW` passes `-W` through to `tcpv4cla`, and `BENCH_RCVBUF` /
-  `BENCH_SNDBUF` pass `-r` / `-w`, which is how to find out what a run is
-  actually measuring. At this size and delay it is not the window: 4 KiB
-  bundles at 300/s hold the impairer at about 100 packets/s, which is all it
-  carries at a 100 ms delay, and neither a larger window nor larger socket
-  buffers moves the figure. Smaller bundles are where the default window
-  binds - see "What the transmission window is worth" below.
-
-  `BENCH_MSS=1460` clamps the MSS both ends advertise, giving realistically
-  sized segments without touching loopback's 64 KiB MTU. That multiplies the
-  packet count by about forty, which is more than `linkimpair` can carry: as
-  a userspace NFQUEUE handler it sustains roughly 6500 packets/s at a 5 ms
-  delay but only 150/s at 25 ms, and past that point it is the impairer
-  being measured rather than the convergence layer. Use
-  `BENCH_IMPAIRER=netem` for clamped runs at any real delay - it impairs in
-  the kernel, at the cost of applying to the whole loopback device rather
-  than to one port, and it needs `NOPASSWD: /usr/sbin/tc`.
-
-  Two traps in this measurement, both of which the script now guards
-  against. `--queue-bypass` means a *full* nfnetlink queue does not drop but
-  **bypasses**, so the excess arrives undelayed and an overloaded run looks
-  *faster* than it is; the script compares the rule's packet counter against
-  what `linkimpair` reports handling and warns when they disagree. And the
-  impairment must be installed *before* the node starts: `tcpcli` connects
-  as its daemon comes up, so a clamp added afterwards would never reach its
-  SYN, and it would keep using 64 KiB segments while `tcpv4cla` used
-  1460-byte ones.
 - `tests/tcpv4-certprofile`: RFC 9174 §4.4.2, three certificates alike in
   everything but their Extended Key Usage: `serverAuth,clientAuth` (the
   profile the RFC asks for, and what a `tcpv4cla` needs, since it is both
@@ -620,96 +562,6 @@ on `PATH`.
 The scripted `tcpv4-*` tests are marked `.optional`: those over TLS need
 `openssl` to generate throwaway certificates, and the protocol and network
 fuzz tests need `python3`.
-
-## Benchmarking
-
-`demos/bench-tcpv4/bench-tcpv4` drives a single-node loopback with `bpdriver` ->
-[CL] -> `bpcounter` over a sweep of bundle sizes, and sweeps three modes
-through the identical measurement path so the differences are the
-protocol's and not the harness's: `tls`, `plaintext` (`-T none`), and
-`tcpv3` - ION's stock `tcpcli` (RFC 7242) as a baseline.
-
-Like ION's own `demos/bench-tcp`, the sweep holds the total bytes per size
-constant (`TOTALBYTES`, default 32 MB) and derives the bundle count from
-it, rather than sending a fixed number of bundles at every size. A fixed
-count quadruples the queued payload from one size to the next and runs the
-SDR heap out at the large end, which stalls the run instead of measuring
-it - a trap ION's own benchmark README warns about, and one that takes
-`tcpcli` down just as it does this CLA.
-
-Measured on one x86-64 Linux host, loopback, 32 MB per size, every size
-delivering 100% (Mbps as reported by `bpcounter`):
-
-| payload | bundles | tcpv4 TLS | tcpv4 plaintext | TCPCLv3 (`tcpcli`) |
-|--------:|--------:|----------:|----------------:|-------------------:|
-|   1 KiB |  10000  |     19.6  |           19.0  |              19.6  |
-|   2 KiB |  10000  |     31.1  |           31.1  |              32.9  |
-|   4 KiB |   7812  |     60.8  |           59.2  |              60.0  |
-|   8 KiB |   3906  |    110.6  |          108.4  |             111.4  |
-|  16 KiB |   1953  |    199.7  |          205.0  |             224.8  |
-|  32 KiB |    976  |    331.6  |          340.7  |             375.4  |
-|  64 KiB |    488  |    494.8  |          530.0  |             551.6  |
-
-Reading it: TCPCLv4 is at parity with ION's TCPCLv3 up to 8 KiB and about
-10% behind it from 16 KiB up. TLS costs nothing measurable below 16 KiB and
-about 5-7% at 64 KiB, where the AEAD work scales with the payload.
-
-These figures predate the transmission window, and loopback cannot show
-what the window is for: with no round-trip time to hide, a sender that
-keeps one transfer in flight and one that keeps a hundred measure the
-same. The impaired-link sweep below is the measurement that separates
-them.
-
-Throughput at small sizes is dominated by ION's per-bundle cost, not by
-the convergence layer: all three modes land within 3% of each other at
-1 KiB.
-
-### What the transmission window is worth
-
-`demos/bench-tcpv4/bench-tcpv4-impaired` with `BENCH_WINDOW` sweeping `-W`, TLS mode,
-same host, `linkimpair` supplying the delay:
-
-| link | bundle | `-W` | bundles/s | Mbps |
-|------|-------:|------|----------:|-----:|
-| 200 ms RTT | 1 KiB | `10:33554432`  |  40 |  0.33 |
-| 200 ms RTT | 1 KiB | default (`100:4194304`) | 402 |  3.30 |
-| 200 ms RTT | 1 KiB | `1000:33554432` | 931 |  7.63 |
-| 200 ms RTT | 1 KiB | `1000:32768` | 111 |  0.91 |
-|  10 ms RTT | 4 KiB | `10:33554432`  | 733 | 24.0  |
-|  10 ms RTT | 4 KiB | default | 3561 | 116.7 |
-
-The window is the bound, and it is close to arithmetic: a session carries
-about one window per round trip, so 100 transfers per 200 ms is a ceiling of
-500 bundles/s and 402 is what that measures out at. Ten times the window is
-2.3 times the throughput here, not ten, because something else takes over
-before the new ceiling is reached - which is the point of measuring rather
-than assuming. The fourth row holds the count at 1000 and shrinks the octet
-bound to 32 KiB instead: 32 KiB of 1 KiB bundles is 32 in flight, and the
-throughput lands where a window of 32 would. Either half of `-W` can be the
-one that binds.
-
-The default does not bind everywhere. At 10 ms RTT it admits 10,000
-bundles/s, ten times what ION itself will pass at 4 KiB, so the last row is
-measuring ION and not the window. And at 200 ms RTT with 4 KiB bundles this
-testbed tops out around 10 Mbps whatever the window is (303 bundles/s at the
-default, 247 with `-W 1000:33554432` and 8 MB socket buffers): every such run
-sits at 94-115 packets/s, which is `linkimpair`'s own capacity at a 100 ms
-delay, so it is the impairer being measured. Raise the window when a link's
-round-trip time is long and its bundles are small; measure before assuming it
-was the window.
-
-One practical limit when tuning: ION allows an induct's command at most 11
-arguments including the duct name, and `-c cert -k key -n -W ... -r ... -w
-...` overruns it - the daemon then fails to start. That is why `-W` carries
-both bounds in one argument.
-
-> A note on where these numbers came from: the first version of this CLA
-> benchmarked at 0.2 Mbps, some 30x slower than `tcpcli`, because it wrote
-> each XFER_SEGMENT's header and payload as two separate writes with no
-> `TCP_NODELAY` - so every header waited on the previous write's
-> acknowledgment, a ~40 ms stall per bundle. The segment now goes out as a
-> single `writev` (or a single corked TLS record), and every socket sets
-> `TCP_NODELAY`.
 
 ## Observing traffic in Wireshark
 

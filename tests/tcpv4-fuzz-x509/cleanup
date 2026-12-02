@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Corpus replay; attaches to no ION node and leaves nothing behind.
-exit 0

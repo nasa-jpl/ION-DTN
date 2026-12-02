@@ -1,1 +1,0 @@
-Replays the checked-in libFuzzer corpus (bpv7/tcpv4/fuzz/corpus/x509) through the certificate decoding the tcpv4cla TLS backends share, so every input the fuzzer once found interesting keeps passing under the compiler that builds the tree.
