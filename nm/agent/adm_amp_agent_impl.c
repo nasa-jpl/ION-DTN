@@ -711,8 +711,9 @@ tnv_t *amp_agent_get_amp_epoch(tnvc_t *parms)
  */
 tbl_t *amp_agent_tblt_adms(ari_t *id)
 {
-	tbl_t *table = NULL;
-	if((table = tbl_create(id)) == NULL)
+	vecit_t it;
+	tbl_t  *table = tbl_create(id);
+	if (table == NULL)
 	{
 		return NULL;
 	}
@@ -722,14 +723,24 @@ tbl_t *amp_agent_tblt_adms(ari_t *id)
 	 * |START CUSTOM FUNCTION tblt_adms BODY
 	 * +-------------------------------------------------------------------------+
 	 */
-	tnvc_t *cur_row = NULL;
-
-	cur_row = tnvc_create(1);
-	tnvc_insert(cur_row, tnv_from_str("AMP AGENT"));
-	if(tbl_add_row(table, cur_row) != AMP_OK)
+	for (it = vecit_first(&g_adm_info); vecit_valid(it); it = vecit_next(it))
 	{
-		tbl_release(table, 1);
-		return NULL;
+		const adm_info_t *info = vecit_data(it);
+		if (info == NULL || info->id == ADM_ENUM_ALL)
+		{
+			continue;
+		}
+
+		tnvc_t *row = tnvc_create(1);
+		if (row == NULL ||
+				tnvc_insert(row, tnv_from_str(info->name)) !=
+						AMP_OK ||
+				tbl_add_row(table, row) != AMP_OK)
+		{
+			tnvc_release(row, 1);
+			tbl_release(table, 1);
+			return NULL;
+		}
 	}
 
 	/*
