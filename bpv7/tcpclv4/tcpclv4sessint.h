@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <sys/uio.h>
+#include <time.h>
 #include "platform.h"
 #include "sdrxn.h"
 #include "tcpclv4.h"
@@ -99,6 +100,63 @@ extern "C" {
 #define TCPCLV4_SET(field, v)	  __atomic_store_n(&(field), (v), __ATOMIC_RELAXED)
 #define TCPCLV4_BUMP(field) \
 	((void) __atomic_fetch_add(&(field), 1, __ATOMIC_RELAXED))
+#define TCPCLV4_ADD(field, n) \
+	((void) __atomic_fetch_add(&(field), (n), __ATOMIC_RELAXED))
+
+/*
+ * What a session carries, counted as it happens.  Each tally is a
+ * count and a byte total, kept for the whole of the session's life and
+ * only ever added to.  Senders, the session's transmit, receiver and
+ * delivery threads and the clock thread all add to them, under
+ * different locks or none, so they are updated atomically for the
+ * same reason as the second counters above (TCPCLV4_ADD, TCPCLV4_GET).
+ */
+#define TCPCLV4_CTR_TX_QUEUED	 0  /* Bundles taken for transmission. */
+#define TCPCLV4_CTR_TX_SENT	 1  /* Acknowledged whole, or "Completed". */
+#define TCPCLV4_CTR_TX_FAILED	 2  /* Refused by the peer, or not written. */
+#define TCPCLV4_CTR_TX_UNSENT	 3  /* Still queued as the session ended. */
+#define TCPCLV4_CTR_RX_DELIVERED 4  /* Handed to BP. */
+#define TCPCLV4_CTR_RX_REFUSED	 5  /* Refused here; bytes taken before. */
+#define TCPCLV4_CTR_RX_CANCELLED 6  /* Cut short by the end of the session. */
+#define TCPCLV4_CTR_SEG_TX	 7  /* XFER_SEGMENTs; bytes of payload. */
+#define TCPCLV4_CTR_SEG_RX	 8
+#define TCPCLV4_CTR_WIRE_TX	 9  /* Writes; octets before TLS. */
+#define TCPCLV4_CTR_WIRE_RX	 10 /* Reads; octets after TLS. */
+#define TCPCLV4_CTR_KEEPALIVE_TX 11
+#define TCPCLV4_CTR_KEEPALIVE_RX 12
+#define TCPCLV4_CTR_REJECT_TX	 13 /* MSG_REJECT. */
+#define TCPCLV4_CTR_REJECT_RX	 14
+#define TCPCLV4_CTR_TALLIES	 15
+
+/*
+ * XFER_REFUSE reason codes counted one by one, RFC 9174 5.2.4: Unknown
+ * through Session Terminating.  A code past those counts as Unknown.
+ */
+#define TCPCLV4_CTR_REASONS	 7
+
+typedef struct
+{
+	uvast count;
+	uvast bytes;
+} Tcpclv4Tally;
+
+typedef struct
+{
+	Tcpclv4Tally tally[TCPCLV4_CTR_TALLIES];
+	uvast refusedByPeer[TCPCLV4_CTR_REASONS]; /* XFER_REFUSE received. */
+	uvast refusedByUs[TCPCLV4_CTR_REASONS];	  /* XFER_REFUSE sent. */
+
+	/*
+	 * Time spent stalled, which says where a slow session's
+	 * bottleneck is: a sender waiting for room in the transmission
+	 * window is held up by the peer or the network, the receiver
+	 * waiting on the delivery thread is held up by BP.
+	 */
+	uvast txWaits;
+	uvast txWaitUsec;
+	uvast dlvWaits;
+	uvast dlvWaitUsec;
+} Tcpclv4Counters;
 
 /*
  * TCPCL session states (the subset the engine acts on; RFC 9174 3.3
@@ -148,7 +206,9 @@ typedef struct Tcpclv4Conn
 	int		    failed;
 	int		    receiverDone;
 	int		    hasReceiver;
-	int	  cleanClose; /* Session ended by SESS_TERM exchange. */
+	int	  cleanClose;  /* Session ended by SESS_TERM exchange. */
+	int	  established; /* Set by the receiver thread. */
+	time_t	  started;     /* When the connection was made. */
 	pthread_t receiver;
 
 	char peerName[TCPCLV4_MAX_HOST_LEN]; /* Duct name / peer address. */
@@ -275,6 +335,8 @@ typedef struct Tcpclv4Conn
 	int secSinceData; /* Since any non-KEEPALIVE message either way. */
 	int secNegotiating;
 	int termSent;
+
+	Tcpclv4Counters ctr; /* TCPCLV4_ADD/GET; see Tcpclv4Counters. */
 } Tcpclv4Conn;
 
 /*
@@ -481,6 +543,21 @@ void tcpclv4DialOutcome(Tcpclv4Conn *conn, int established);
  * (RFC 9174 6.1) rather than a bare close.
  */
 int tcpclv4ConnIsBusy(Tcpclv4Conn *conn);
+
+/* Add count and bytes to one of a session's tallies, TCPCLV4_CTR_*. */
+void tcpclv4Count(Tcpclv4Conn *conn, int tally, uvast count, uvast bytes);
+
+/*
+ * Count one XFER_REFUSE by its reason code: one the peer sent us when
+ * byPeer is non-zero, one we sent it otherwise.
+ */
+void tcpclv4CountRefusal(Tcpclv4Conn *conn, int byPeer, uint8_t reason);
+
+/*
+ * Count one wait, begun at the CLOCK_MONOTONIC time since, in a
+ * session's wait count and its total of microseconds.
+ */
+void tcpclv4CountWait(const struct timespec *since, uvast *waits, uvast *usec);
 
 #ifdef __cplusplus
 }

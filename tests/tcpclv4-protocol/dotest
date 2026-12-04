@@ -44,6 +44,9 @@
 #                      had is turned down with "Resource Exhaustion" as
 #                      it is negotiated, and the daemon carries on.
 #
+# Phases 2 and 8 to 10 also check the counts each session logs as it
+# ends: failed and sent, refused, delivered and cancelled transfers.
+#
 
 # Tear ION down on every exit path, a skip or a failure included.
 . ../test_utils.sh
@@ -140,6 +143,50 @@ peer_run()
 peer_said() { grep -q "^RESULT: $1$" peer.out; }
 peer_value() { sed -n "s/^RESULT: $1=//p" peer.out | tail -1; }
 
+# Each session logs what it carried as it ends.  Wait for $1 such
+# summaries to reach ion.log, which start_node empties.
+await_summaries()
+{
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [ "$(grep -c 'tcpclv4 session out:' ion.log)" -ge "$1" ] &&
+            return 0
+        sleep 1
+    done
+    return 1
+}
+
+# Sum one count over the summaries; $1 is a sed pattern whose \1 is it.
+summary_count()
+{
+    sed -n "s/.*tcpclv4 session .*$1.*/\\1/p" ion.log |
+        awk '{ s += $1 } END { print s + 0 }'
+}
+
+# The summaries' counts as "out SENT FAILED UNSENT; in DELIVERED REFUSED
+# CANCELLED", for comparing with what a phase did.
+summaries_say()
+{
+    echo "out $(summary_count 'out: \([0-9][0-9]*\) sent')" \
+        "$(summary_count ' \([0-9][0-9]*\) failed')" \
+        "$(summary_count ' \([0-9][0-9]*\) unsent');" \
+        "in $(summary_count 'in: \([0-9][0-9]*\) delivered')" \
+        "$(summary_count ' \([0-9][0-9]*\) refused')" \
+        "$(summary_count ' \([0-9][0-9]*\) cancelled')"
+}
+
+# Pass when the $1 sessions of a phase have logged the counts $2.
+check_summaries()
+{
+    await_summaries "$1"
+    _cs_said=$(summaries_say)
+    if [ "$_cs_said" = "$2" ]; then
+        pass "the session summaries count it: $2."
+    else
+        fail "the session summaries say '$_cs_said', not '$2'."
+        grep "tcpclv4 session" ion.log
+    fi
+}
+
 # --- Phase 1: MSG_REJECT ----------------------------------------------
 echo "Phase 1: an inbound MSG_REJECT is reported, never reflected..."
 start_node "tcpclv4 -T none -E none -L 2" || { stop_node; exit 1; }
@@ -206,6 +253,9 @@ if grep -q "already completed" ion.log; then
 else
     fail "the Completed refusal was not reported in the log."
 fi
+# The refusal as Not Acceptable failed the transfer; the one as Completed
+# counts it as sent.
+check_summaries 1 "out 1 1 0; in 0 0 0"
 stop_node
 
 # --- Phase 3: a dtn node ID -------------------------------------------
@@ -399,6 +449,7 @@ if grep -q "got an empty transfer" ion.log; then
 else
     fail "no empty transfer was reported in the log."
 fi
+check_summaries 1 "out 0 0 0; in 1 2 0"
 stop_node
 
 # --- Phase 9: a transfer past the Transfer MRU ------------------------
@@ -430,6 +481,7 @@ if [ "$(peer_value session_usable_after_refusal)" = "yes" ]; then
 else
     fail "the session did not survive the refusal."
 fi
+check_summaries 1 "out 0 0 0; in 1 2 0"
 stop_node
 
 # --- Phase 10: a transfer cut short -----------------------------------
@@ -457,6 +509,8 @@ if grep -q "can't acquire bundle" ion.log; then
 else
     pass "the abandoned transfer was not reported as a failure."
 fi
+# The first session's transfer was cut short, the second's delivered.
+check_summaries 2 "out 0 0 0; in 1 0 1"
 stop_node
 
 # --- Phase 11: no memory for the acquisition windows ------------------

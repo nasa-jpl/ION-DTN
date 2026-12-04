@@ -60,13 +60,20 @@ static int connRecvExactly(Tcpclv4Conn *conn, void *into, int len)
 				return n;
 			}
 
+			tcpclv4Count(conn, TCPCLV4_CTR_WIRE_RX, 1, (uvast) n);
 			got += n;
 		}
 
 		return got;
 	}
 
-	return itcp_recv(&conn->sock, cursor, len);
+	got = itcp_recv(&conn->sock, cursor, len);
+	if (got > 0)
+	{
+		tcpclv4Count(conn, TCPCLV4_CTR_WIRE_RX, 1, (uvast) got);
+	}
+
+	return got;
 }
 
 /*
@@ -82,29 +89,36 @@ static int connRecvSome(Tcpclv4Conn *conn, void *into, int cap)
 
 	if (conn->tls != NULL)
 	{
-		return tcpclv4TlsRecv(conn->tls, into, cap);
+		n = tcpclv4TlsRecv(conn->tls, into, cap);
 	}
-
-	if (conn->sock == -1) /* Socket has been closed. */
+	else if (conn->sock == -1) /* Socket has been closed. */
 	{
 		return 0;
 	}
-
-	n = irecv(conn->sock, into, cap, 0);
-	if (n < 0)
+	else
 	{
-		switch (errno)
+		n = irecv(conn->sock, into, cap, 0);
+		if (n < 0)
 		{
-		case EINTR: /* Shutdown. */
-		case EBADF:
-		case ECONNRESET:
-			return 0;
+			switch (errno)
+			{
+			case EINTR: /* Shutdown. */
+			case EBADF:
+			case ECONNRESET:
+				return 0;
 
-		default:
-			putSysErrmsg("tcpclv4: irecv() error on TCP socket",
-					NULL);
-			return -1;
+			default:
+				putSysErrmsg("tcpclv4: irecv() error on TCP"
+					     " socket",
+						NULL);
+				return -1;
+			}
 		}
+	}
+
+	if (n > 0)
+	{
+		tcpclv4Count(conn, TCPCLV4_CTR_WIRE_RX, 1, (uvast) n);
 	}
 
 	return n;
@@ -248,6 +262,7 @@ int tcpclv4ConnSend(Tcpclv4Conn *conn, const void *data, int len)
 	if (result == 0)
 	{
 		TCPCLV4_SET(conn->secSinceTx, 0);
+		tcpclv4Count(conn, TCPCLV4_CTR_WIRE_TX, 1, (uvast) len);
 	}
 
 	return result;
@@ -262,15 +277,10 @@ int tcpclv4ConnSend(Tcpclv4Conn *conn, const void *data, int len)
  * run of segments in one write.  Caller holds sendMutex.
  */
 
-int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
+static int connSendIovLocked(Tcpclv4Conn *conn, struct iovec *iov, int count,
+		size_t remaining)
 {
-	size_t remaining = 0;
-	int    i;
-
-	if (count < 1)
-	{
-		return 0;
-	}
+	int i;
 
 	if (conn->tls != NULL)
 	{
@@ -299,11 +309,6 @@ int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
 		}
 
 		return result;
-	}
-
-	for (i = 0; i < count; i++)
-	{
-		remaining += iov[i].iov_len;
 	}
 
 	while (remaining > 0)
@@ -350,6 +355,30 @@ int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
 		}
 	}
 
+	return 0;
+}
+
+int tcpclv4ConnSendIov(Tcpclv4Conn *conn, struct iovec *iov, int count)
+{
+	size_t total = 0;
+	int    i;
+
+	if (count < 1)
+	{
+		return 0;
+	}
+
+	for (i = 0; i < count; i++)
+	{
+		total += iov[i].iov_len;
+	}
+
+	if (connSendIovLocked(conn, iov, count, total) < 0)
+	{
+		return -1;
+	}
+
+	tcpclv4Count(conn, TCPCLV4_CTR_WIRE_TX, 1, (uvast) total);
 	return 0;
 }
 
@@ -513,6 +542,7 @@ int tcpclv4RecvMsgReject(Tcpclv4Conn *conn, uint8_t *rejectedType)
 	}
 
 	*rejectedType = rej.rejectedType;
+	tcpclv4Count(conn, TCPCLV4_CTR_REJECT_RX, 1, 0);
 	isprintf(txt, sizeof(txt),
 			"[?] tcpclv4 got MSG_REJECT from '%s': %s, rejecting"
 			" our %s.",
@@ -529,7 +559,13 @@ int tcpclv4SendKeepalive(Tcpclv4Conn *conn)
 	uint8_t buf[1];
 	int	len = tcpclv4MsgEncodeKeepalive(buf, sizeof(buf));
 
-	return len < 0 ? -1 : tcpclv4ConnSend(conn, buf, len);
+	if (len < 0 || tcpclv4ConnSend(conn, buf, len) < 0)
+	{
+		return -1;
+	}
+
+	tcpclv4Count(conn, TCPCLV4_CTR_KEEPALIVE_TX, 1, 0);
+	return 0;
 }
 
 int tcpclv4SendSessTerm(Tcpclv4Conn *conn, uint8_t reason, int reply)
@@ -567,7 +603,13 @@ int tcpclv4SendMsgReject(Tcpclv4Conn *conn, uint8_t reason, uint8_t rejectedType
 	}
 
 	writeMemoNote("[?] tcpclv4 sending MSG_REJECT to", conn->peerName);
-	return tcpclv4ConnSend(conn, buf, len);
+	if (tcpclv4ConnSend(conn, buf, len) < 0)
+	{
+		return -1;
+	}
+
+	tcpclv4Count(conn, TCPCLV4_CTR_REJECT_TX, 1, 0);
+	return 0;
 }
 
 int tcpclv4SendXferAck(Tcpclv4Conn *conn, uint8_t flags, uint64_t transferId,
