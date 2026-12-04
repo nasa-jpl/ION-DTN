@@ -842,6 +842,78 @@ int	_xniEnd(const char *fileName, int lineNbr, const char *arg, Sdr sdrv)
 	each log entry being written back into the indicated start
 	address.							*/
 
+#define LOG_ENTRIES_INIT_CAP	64
+#define LOG_ENTRIES_MAX_RETAIN	1024
+#define LOG_COALESCE_MAX	1024
+
+static int	ensureLogEntryCap(SdrState *sdr)
+{
+	PsmPartition	sdrwm;
+	size_t		newCap;
+	PsmAddress	newArr;
+	PsmAddress	oldArr;
+	size_t		oldCap;
+
+	/*	A null array with nonzero capacity can result from an
+	 *	interrupted reset; treat it as capacity zero.		*/
+
+	oldArr = sdr->logEntries;
+	oldCap = (oldArr == 0) ? 0 : sdr->logEntryCap;
+	if (oldArr != 0 && sdr->logEntryCount < oldCap)
+	{
+		return 0;
+	}
+
+	sdrwm = _sdrwm(NULL);
+	newCap = (oldCap == 0) ? LOG_ENTRIES_INIT_CAP : oldCap * 2;
+	if (newCap < oldCap
+	|| newCap > ((size_t) -1) / sizeof(uaddr))
+	{
+		return -1;
+	}
+
+	newArr = psm_malloc(sdrwm, newCap * sizeof(uaddr));
+	if (newArr == 0)
+	{
+		return -1;
+	}
+
+	if (oldArr != 0)
+	{
+		memcpy(psp(sdrwm, newArr), psp(sdrwm, oldArr),
+				sdr->logEntryCount * sizeof(uaddr));
+	}
+
+	/*	Publish the replacement array before releasing the old
+	 *	one, so that an owner death in between leaks the old
+	 *	array instead of leaving logEntries dangling.  The
+	 *	pointer is updated before the capacity so that the
+	 *	capacity never exceeds the published allocation.	*/
+
+	sdr->logEntries = newArr;
+	sdr->logEntryCap = newCap;
+	if (oldArr != 0)
+	{
+		psm_free(sdrwm, oldArr);
+	}
+
+	return 0;
+}
+
+static int	appendLogEntry(SdrState *sdr, uaddr logOffset)
+{
+	uaddr	*entries;
+
+	if (ensureLogEntryCap(sdr) < 0)
+	{
+		return -1;
+	}
+
+	entries = (uaddr *) psp(_sdrwm(NULL), sdr->logEntries);
+	entries[sdr->logEntryCount++] = logOffset;
+	return 0;
+}
+
 static int  readFromLog(int logfile, char *logsm, size_t offset,
 			char *into, size_t length, SdrState *sdr)
 {
@@ -883,7 +955,8 @@ static int	reverseTransaction(SdrState *sdr, int logfile, char *logsm,
 			int dsfile, char *dssm)
 {
 	PsmPartition	sdrwm = _sdrwm(NULL);
-	PsmAddress	elt;
+	uaddr		*entries;
+	size_t		i;
 	size_t		length;
 	uaddr		logEntryOffset;
 	uaddr		logEntryControl[2];	/*	Offset, length.	*/
@@ -895,10 +968,15 @@ static int	reverseTransaction(SdrState *sdr, int logfile, char *logsm,
 		return 0;	/*	No reversal possible.		*/
 	}
 
-	for (elt = sm_list_last(sdrwm, sdr->logEntries); elt;
-			elt = sm_list_prev(sdrwm, elt))
+	if (sdr->logEntryCount == 0 || sdr->logEntries == 0)
 	{
-		logEntryOffset = (uaddr) sm_list_data(sdrwm, elt);
+		return 0;
+	}
+
+	entries = (uaddr *) psp(sdrwm, sdr->logEntries);
+	for (i = sdr->logEntryCount; i > 0; i--)
+	{
+		logEntryOffset = entries[i - 1];
 		length = sizeof logEntryControl;
 		if (readFromLog(logfile, logsm, logEntryOffset,
 				(char *) logEntryControl, length, sdr) < 0)
@@ -986,35 +1064,74 @@ static int	reverseTransaction(SdrState *sdr, int logfile, char *logsm,
 
 static void	clearTransaction(Sdr sdrv)
 {
-	char	logfilename[PATHLENMAX + 1 + 32 + 1 + 6 + 1];
+	SdrState	*sdr = sdrv->sdr;
+	char		logfilename[PATHLENMAX + 1 + 32 + 1 + 6 + 1];
 
-	if (sdrv->logfile != -1)
+	if ((sdr->configFlags & SDR_REVERSIBLE) && sdr->logSize == 0)
+	{
+		/*	Log is in a file.  Only truncate if bytes were
+		 *	written to the log (or reloaded at startup);
+		 *	read-only transactions need no filesystem I/O.	*/
+
+		if (sdr->logWritten || sdr->logLength > 0
+				|| sdr->logEntryCount > 0)
+		{
+#ifdef HAVE_FTRUNCATE
+			if (sdrv->logfile != -1)
+			{
+				if (ftruncate(sdrv->logfile, 0) < 0)
+				{
+					close(sdrv->logfile);
+					sdrv->logfile = -1;
+				}
+			}
+#else
+			if (sdrv->logfile != -1)
+			{
+				close(sdrv->logfile);
+				sdrv->logfile = -1;
+			}
+#endif
+			if (sdrv->logfile == -1)
+			{
+				isprintf(logfilename, sizeof logfilename,
+						"%s%c%s.sdrlog", sdr->pathName,
+						ION_PATH_DELIMITER, sdr->name);
+				sdrv->logfile = iopen(logfilename,
+						O_RDWR | O_CREAT | O_TRUNC
+						| O_APPEND, 0777);
+				if (sdrv->logfile == -1)
+				{
+					putSysErrmsg("Can't open log file",
+							logfilename);
+				}
+			}
+		}
+	}
+	else if (sdrv->logfile != -1)
 	{
 		close(sdrv->logfile);
 		sdrv->logfile = -1;
 	}
 
-	if (sdrv->sdr->configFlags & SDR_REVERSIBLE)
-	{
-		if (sdrv->sdr->logSize == 0)	/*	Log is in file.	*/
-		{
-			isprintf(logfilename, sizeof logfilename,
-					"%s%c%s.sdrlog", sdrv->sdr->pathName,
-					ION_PATH_DELIMITER, sdrv->sdr->name);
-			sdrv->logfile = iopen(logfilename,
-					O_RDWR | O_CREAT | O_TRUNC, 0777);
-			if (sdrv->logfile == -1)
-			{
-				putSysErrmsg("Can't open log file",
-						logfilename);
-			}
-		}
-	}
-
 	sdrv->knownObjects.count = 0;
 
-	sdrv->sdr->logLength = 0;
-	sm_list_clear(_sdrwm(NULL), sdrv->sdr->logEntries, NULL, NULL);
+	sdr->logLength = 0;
+	sdr->logEntryCount = 0;
+	sdr->logWritten = 0;
+	if (sdr->logEntryCap > LOG_ENTRIES_MAX_RETAIN && sdr->logEntries != 0)
+	{
+		PsmAddress	oldArr = sdr->logEntries;
+
+		/*	Detach before freeing so that owner death
+		 *	cannot leave a freed array published.  A
+		 *	null array with nonzero capacity is handled
+		 *	by ensureLogEntryCap.				*/
+
+		sdr->logEntries = 0;
+		sdr->logEntryCap = 0;
+		psm_free(_sdrwm(NULL), oldArr);
+	}
 }
 
 #ifdef ION_HAVE_ROBUST_MUTEX
@@ -1231,7 +1348,7 @@ void	crashXn(Sdr sdrv)
 
 static int	reloadLogEntries(SdrState *sdr, int logfile)
 {
-	PsmPartition	sdrwm = _sdrwm(NULL);
+	off_t		endPos;
 	size_t		logFileLength;
 	uaddr		logEntryControl[2];	/*	Offset, length.	*/
 	size_t		lengthRead;
@@ -1247,9 +1364,17 @@ static int	reloadLogEntries(SdrState *sdr, int logfile)
 	 *	reload log entries.  So this function is executed only
 	 *	when the transaction log is written to a file.		*/
 
-	logFileLength = lseek(logfile, 0, SEEK_END);
+	endPos = lseek(logfile, 0, SEEK_END);
+	if (endPos < 0)
+	{
+		putSysErrmsg("Can't determine log file length", NULL);
+		return -1;
+	}
+
+	logFileLength = (size_t) endPos;
 	sdr->logLength = 0;
-	sm_list_clear(sdrwm, sdr->logEntries, NULL, NULL);
+	sdr->logEntryCount = 0;
+	sdr->logWritten = (logFileLength > 0) ? 1 : 0;
 	while (1)
 	{
 		if (sdr->logLength + sizeof logEntryControl > logFileLength)
@@ -1298,8 +1423,7 @@ static int	reloadLogEntries(SdrState *sdr, int logfile)
 			return 0;
 		}
 
-		if (sm_list_insert_last(sdrwm, sdr->logEntries,
-				(PsmAddress) (sdr->logLength)) == 0)
+		if (appendLogEntry(sdr, (uaddr) sdr->logLength) < 0)
 		{
 			putErrmsg("Can't reload log entry.", NULL);
 			return -1;
@@ -1437,6 +1561,12 @@ static int	restageDsFromFile(SdrState *sdr, int dsfile, char *dssm)
 	size_t	offset;
 	vast	bytesRead;
 
+	if (lseek(dsfile, 0, SEEK_SET) < 0)
+	{
+		putSysErrmsg("Can't rewind ds file", NULL);
+		return -1;
+	}
+
 	offset = 0;
 	while (bytesRemaining > 0)
 	{
@@ -1449,6 +1579,12 @@ static int	restageDsFromFile(SdrState *sdr, int dsfile, char *dssm)
 			}
 
 			putSysErrmsg("Can't read from ds file", NULL);
+			return -1;
+		}
+
+		if (bytesRead == 0)
+		{
+			putErrmsg("Unexpected EOF reading ds file.", NULL);
 			return -1;
 		}
 
@@ -1587,11 +1723,14 @@ static void	destroySdr(SdrState *sdr)
 		}
 	}
 
-	/*	Destroy list of log entries if any.			*/
+	/*	Destroy array of log entries if any.			*/
 
 	if (sdr->logEntries)
 	{
-		oK(sm_list_destroy(sdrwm, sdr->logEntries, NULL, NULL));
+		psm_free(sdrwm, sdr->logEntries);
+		sdr->logEntries = 0;
+		sdr->logEntryCount = 0;
+		sdr->logEntryCap = 0;
 	}
 
 	/*	Unload profile and destroy it.				*/
@@ -1602,6 +1741,46 @@ static void	destroySdr(SdrState *sdr)
 	}
 
 	/*	Wipe clean, in case it gets reused.			*/
+
+	memset((char *) sdr, 0, sizeof(SdrState));
+	psm_free(sdrwm, psa(sdrwm, sdr));
+	sm_SemGive(lock);
+}
+
+/*	Unload an SDR's profile without destroying its persistent
+ *	files or shared-memory dataspace/log, so that a failed
+ *	load can be retried and recovery data is not discarded.
+ *	Releases the SDR control lock, like destroySdr.		*/
+
+static void	unloadSdrKeepFiles(SdrState *sdr)
+{
+	sm_SemId	lock = _sdrlock(0);
+	PsmPartition	sdrwm = _sdrwm(NULL);
+
+	if (sdr->sdrSemaphore != SM_SEM_NONE)
+	{
+		sm_SemEnd(sdr->sdrSemaphore);
+		microsnooze(50000);
+		sm_SemDelete(sdr->sdrSemaphore);
+	}
+
+#ifdef ION_HAVE_ROBUST_MUTEX
+	destroySdrMutex(sdr);
+#endif
+	if (sdr->logEntries)
+	{
+		PsmAddress	oldArr = sdr->logEntries;
+
+		sdr->logEntries = 0;
+		sdr->logEntryCap = 0;
+		sdr->logEntryCount = 0;
+		psm_free(sdrwm, oldArr);
+	}
+
+	if (sdr->sdrsElt)
+	{
+		oK(sm_list_delete(sdrwm, sdr->sdrsElt, NULL, NULL));
+	}
 
 	memset((char *) sdr, 0, sizeof(SdrState));
 	psm_free(sdrwm, psa(sdrwm, sdr));
@@ -1654,6 +1833,7 @@ int	sdr_load_profile(char *name, int configFlags, size_t heapWords,
 	int			logfile = -1;
 	char			*logsm = NULL;
 	uaddr			logsmId;
+	int			reopenFailed = 0;
 	char			dsfilename[PATHLENMAX + 1 + 32 + 1 + 3 + 1];
 	int			dsfile = -1;
 	char			*dssm = NULL;
@@ -1775,20 +1955,11 @@ SDR heap data, the heap MUST be resident in memory.", itoa(configFlags));
 #endif
 
 	sdr->sdrOwnerTask = -1;
-	/*	logEntries is only ever accessed while the SDR transaction
-	 *	mutex (or, at load/destroy time, the control-header lock) is
-	 *	held, so its own per-list semaphore is redundant.  Create it
-	 *	unlocked: a locked logEntries would leave that inner, non-
-	 *	robust semaphore orphaned if the owner died mid-transaction,
-	 *	deadlocking robust-mutex recovery in wipeList (issue #1265).	*/
 
-	sdr->logEntries = sm_list_create_unlocked(sdrwm);
-	if (sdr->logEntries == 0)
-	{
-		putErrmsg("Can't create log entries list for SDR.", NULL);
-		destroySdr(sdr);		/*	Releases lock.	*/
-		return -1;
-	}
+	/*	logEntries is a flat growable uaddr[] array in sdrwm,
+	 *	allocated lazily on first write and protected by the
+	 *	SDR transaction lock (avoiding per-write PSM allocs
+	 *	and any inner semaphore that could be orphaned).	*/
 
 	sdr->traceKey = sm_GetUniqueKey();
 	sdr->traceSize = 0;
@@ -1958,8 +2129,59 @@ for an in-memory log.", name);
 
 	if (logfile != -1)
 	{
-		close(logfile);
+		if (sdr->logWritten)
+		{
+#ifdef HAVE_FTRUNCATE
+			if (ftruncate(logfile, 0) < 0)
+			{
+				close(logfile);
+				isprintf(logfilename, sizeof logfilename,
+						"%s%c%s.sdrlog", sdr->pathName,
+						ION_PATH_DELIMITER, name);
+				logfile = iopen(logfilename,
+						O_RDWR | O_CREAT | O_TRUNC
+						| O_APPEND, 0777);
+				if (logfile == -1)
+				{
+					reopenFailed = 1;
+				}
+			}
+#else
+			close(logfile);
+			isprintf(logfilename, sizeof logfilename,
+					"%s%c%s.sdrlog", sdr->pathName,
+					ION_PATH_DELIMITER, name);
+			logfile = iopen(logfilename,
+					O_RDWR | O_CREAT | O_TRUNC | O_APPEND,
+					0777);
+			if (logfile == -1)
+			{
+				reopenFailed = 1;
+			}
+#endif
+			if (reopenFailed)
+			{
+				/*	Recovered log bytes remain on disk;
+				 *	don't declare the log clean.	*/
+
+				putSysErrmsg("Can't reset SDR log file",
+						logfilename);
+				if (dssm) sm_ShmDetach(dssm);
+				if (dsfile != -1) close(dsfile);
+				unloadSdrKeepFiles(sdr);/*	Releases lock.	*/
+				return -1;
+			}
+		}
+
+		if (logfile != -1)
+		{
+			close(logfile);
+		}
 	}
+
+	sdr->logLength = 0;
+	sdr->logEntryCount = 0;
+	sdr->logWritten = 0;
 
 	if (dssm)
 	{
@@ -2044,6 +2266,11 @@ int	sdr_reload_profile(char *name, int configFlags, size_t heapWords,
 		microsnooze(50000);
 		sm_SemDelete(sdr->sdrSemaphore);
 #endif
+		if (sdr->logEntries)
+		{
+			psm_free(sdrwm, sdr->logEntries);
+		}
+
 		psm_free(sdrwm, sdrAddress);
 		oK(sm_list_delete(sdrwm, elt, NULL, NULL));
 	}
@@ -2621,48 +2848,85 @@ int sdrBoundaryViolated(SdrView *sdrv, SdrAddress offset, size_t length)
 
 #endif
 
-static int	writeToLog(const char *file, int line, Sdr sdrv, char *from,
+static int	writeLogEntry(const char *file, int line, Sdr sdrv,
+			const uaddr logEntryControl[2], const char *oldData,
 			size_t length)
 {
 	SdrState	*sdr = sdrv->sdr;
-	ssize_t		bytesWritten; /* Added for safe write() check. */
+	size_t		ctlLen = sizeof(uaddr) * 2;
+	size_t		totalLen = ctlLen + length;
+	ssize_t		bytesWritten;
 
 	if (sdr->logSize == 0)		/*	Log is in file.		*/
 	{
-		bytesWritten = write(sdrv->logfile, from, length);
-		if (bytesWritten < 0 || (size_t)bytesWritten != length)
+		sdr->logWritten = 1;
+		if (length <= LOG_COALESCE_MAX)
 		{
-			_putSysErrmsg(file, line, "Can't write log entry",
-					itoa(length));
-			return -1;
+			char	stackBuf[sizeof(uaddr) * 2 + LOG_COALESCE_MAX];
+
+			memcpy(stackBuf, logEntryControl, ctlLen);
+			memcpy(stackBuf + ctlLen, oldData, length);
+			bytesWritten = write(sdrv->logfile, stackBuf, totalLen);
+			if (bytesWritten < 0 || (size_t) bytesWritten != totalLen)
+			{
+				_putSysErrmsg(file, line,
+						"Can't write log entry",
+						itoa(totalLen));
+				return -1;
+			}
+		}
+		else
+		{
+			bytesWritten = write(sdrv->logfile, logEntryControl,
+					ctlLen);
+			if (bytesWritten < 0 || (size_t) bytesWritten != ctlLen)
+			{
+				_putSysErrmsg(file, line,
+						"Can't write logEntryControl",
+						itoa(ctlLen));
+				return -1;
+			}
+
+			bytesWritten = write(sdrv->logfile, oldData, length);
+			if (bytesWritten < 0 || (size_t) bytesWritten != length)
+			{
+				_putSysErrmsg(file, line,
+						"Can't write log entry",
+						itoa(length));
+				return -1;
+			}
 		}
 	}
 	else				/*	Log is in memory.	*/
 	{
-		if (sdr->logLength + length > sdr->logSize)
+		if (totalLen < length
+		|| (size_t) sdr->logLength + totalLen > sdr->logSize)
 		{
-			char buf[320];
+			char	buf[320];
+
 			isprintf(buf, sizeof(buf), "Log max size exceeded \
 (SDR '%s', logSize %lu, logLength %lu, needed %lu, depth %d). Increase \
 'logSize' in .ionconfig (observed max via 'sdrwatch -s'), or set 'logSize 0' \
 for an unbounded file log.", sdr->name, (unsigned long) sdr->logSize,
 					(unsigned long) sdr->logLength,
-					(unsigned long) (sdr->logLength + length),
+					(unsigned long) ((size_t) sdr->logLength
+							+ totalLen),
 					sdr->xnDepth);
 			_putErrmsg(file, line, buf, NULL);
 			return -1;
 		}
 
-		memcpy(sdrv->logsm + sdr->logLength, (char *) from, length);
+		memcpy(sdrv->logsm + sdr->logLength, logEntryControl, ctlLen);
+		memcpy(sdrv->logsm + sdr->logLength + ctlLen, oldData, length);
 	}
 
-	sdr->logLength += length;
-	if ( sdr->logLength > sdr->maxLogLength )
+	sdr->logLength += totalLen;
+	if (sdr->logLength > sdr->maxLogLength)
 	{
 		sdr->maxLogLength = sdr->logLength;
 	}
 
-	return length;
+	return 0;
 }
 
 void _sdrput(const char *file, int line, Sdr sdrv, SdrAddress into, char *from,
@@ -2734,25 +2998,22 @@ void _sdrput(const char *file, int line, Sdr sdrv, SdrAddress into, char *from,
 #endif
 	if (sdr->configFlags & SDR_REVERSIBLE)
 	{
-		logOffset = sdr->logLength;	/*	Before writing.	*/
-		logEntryControl[0] = into;
-		logEntryControl[1] = length;
-		if (writeToLog(file, line, sdrv, (char *) logEntryControl,
-				sizeof logEntryControl) < 0)
+		if (ensureLogEntryCap(sdr) < 0)
 		{
-			_putSysErrmsg(file, line, "Can't write logEntryControl",
-					NULL);
+			_putErrmsg(file, line, "Can't note transaction log \
+entry.", NULL);
 			crashXn(sdrv);
 			return;
 		}
 
+		logOffset = sdr->logLength;	/*	Before writing.	*/
+		logEntryControl[0] = into;
+		logEntryControl[1] = length;
 		if (sdr->configFlags & SDR_IN_DRAM)
 		{
-			if (writeToLog(file, line, sdrv, sdrv->dssm + into,
-					length) < 0)
+			if (writeLogEntry(file, line, sdrv, logEntryControl,
+					sdrv->dssm + into, length) < 0)
 			{
-				_putSysErrmsg(file, line, "Can't write log \
-entry", itoa(length));
 				crashXn(sdrv);
 				return;
 			}
@@ -2787,11 +3048,10 @@ log entry.", itoa(length));
 				return;
 			}
 
-			if (writeToLog(file, line, sdrv, buffer, length) < 0)
+			if (writeLogEntry(file, line, sdrv, logEntryControl,
+					buffer, length) < 0)
 			{
 				MRELEASE(buffer);
-				_putSysErrmsg(file, line, "Can't write log \
-entry", itoa(length));
 				crashXn(sdrv);
 				return;
 			}
@@ -2801,14 +3061,8 @@ entry", itoa(length));
 
 		/*	Store location of newly written log entry.	*/
 
-		if (sm_list_insert_last(_sdrwm(NULL), sdr->logEntries,
-				(PsmAddress) logOffset) == 0)
-		{
-			_putErrmsg(file, line, "Can't note transaction log \
-entry.", NULL);
-			crashXn(sdrv);
-			return;
-		}
+		((uaddr *) psp(_sdrwm(NULL), sdr->logEntries))
+				[sdr->logEntryCount++] = (uaddr) logOffset;
 	}
 
 	if (sdr->configFlags & SDR_IN_FILE)

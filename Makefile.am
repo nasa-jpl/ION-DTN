@@ -677,7 +677,7 @@ endif
 libici_la_SOURCES += ici/library/ion_atomic.c
 
 libici_la_CFLAGS = $(icicflags) $(AM_CFLAGS)
-libici_la_LIBADD = $(CRYPTO_LIBS) -lm -lrt
+libici_la_LIBADD = $(CRYPTO_LIBS) -lm $(XLSA_LIBS)
 
 # --- Utility Programs --- #
 

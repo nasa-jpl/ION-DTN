@@ -151,7 +151,10 @@ typedef struct sdr_str
 	int		xnCanceled;		/*	Boolean.	*/
 	int		logLength;		/*	All entries.	*/
 	int		maxLogLength;		/*	Max Log Length  */
-	PsmAddress	logEntries;		/*	Offsets in log.	*/
+	int		logWritten;		/*	File log dirty.	*/
+	PsmAddress	logEntries;		/*	uaddr[] in sdrwm*/
+	size_t		logEntryCount;
+	size_t		logEntryCap;
 
 	SdrDropStats	dropStats;	/*	sdr_drop_xn accounting.	*/
 
