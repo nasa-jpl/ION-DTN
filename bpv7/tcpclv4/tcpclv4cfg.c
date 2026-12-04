@@ -16,6 +16,7 @@
 #include "platform.h" /* First: its feature-test macros. */
 // clang-format on
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -184,6 +185,36 @@ static int parseTransferMru(const char *arg, Tcpclv4Config *cfg)
 }
 
 /*
+ * Take the congestion control name of -G.  Whether this system has
+ * that algorithm, and lets this user select it, is the kernel's to say
+ * and is found out at start-up; here it only has to be a name: letters,
+ * digits, '_' and '-', short enough for the kernel's buffer.  Returns
+ * 0, or -1.
+ */
+static int parseCongestion(const char *arg, char *name)
+{
+	size_t len = strlen(arg);
+	size_t i;
+
+	if (len == 0 || len >= TCPCLV4_CC_NAME_LEN)
+	{
+		return -1;
+	}
+
+	for (i = 0; i < len; i++)
+	{
+		if (!isalnum((unsigned char) arg[i]) && arg[i] != '_' &&
+				arg[i] != '-')
+		{
+			return -1;
+		}
+	}
+
+	memcpy(name, arg, len + 1);
+	return 0;
+}
+
+/*
  * Parse optional command-line arguments.
  *
  *   -c <certfile>  end-entity certificate (PEM)  [required unless -T none]
@@ -203,6 +234,8 @@ static int parseTransferMru(const char *arg, Tcpclv4Config *cfg)
  *                  (default 262144)
  *   -r <bytes>     socket receive buffer (SO_RCVBUF; 0 = OS default)
  *   -w <bytes>     socket send buffer (SO_SNDBUF; 0 = OS default)
+ *   -G <name>      TCP congestion control (TCP_CONGESTION), such as
+ *                  bbr (default: the OS's)
  *   -L <count>     concurrently open sessions (default 64)
  *   -W <count>[:<bytes>]  transfers, and octets of them, that may await
  *                  acknowledgment on one session at once (default
@@ -365,6 +398,15 @@ int parseTcpclv4Args(int argc, char *argv[], Tcpclv4Config *cfg)
 		else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc)
 		{
 			cfg->sndBufSize = atoi(argv[++i]);
+		}
+		else if (strcmp(argv[i], "-G") == 0 && i + 1 < argc)
+		{
+			if (parseCongestion(argv[++i], cfg->congestion) < 0)
+			{
+				putErrmsg("tcpclv4: bad -G congestion control.",
+						argv[i]);
+				return -1;
+			}
 		}
 		else if (strcmp(argv[i], "-L") == 0 && i + 1 < argc)
 		{

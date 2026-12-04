@@ -80,6 +80,12 @@ extern "C" {
 #define TCPCLV4_MAX_PRIORITY_LEN	256
 
 /*
+ * Longest TCP congestion control name, NUL included: Linux's
+ * TCP_CA_NAME_MAX, which FreeBSD's TCP_CA_NAME_MAX matches.
+ */
+#define TCPCLV4_CC_NAME_LEN		16
+
+/*
  * Default bound on concurrently open sessions (RFC 9174 7.10,
  * denial of service); -L overrides it.  A connection arriving past
  * the bound is not simply dropped: RFC 9174 6.1 has a "Busy" reason
@@ -198,6 +204,8 @@ typedef struct
 	int   rcvBufSize;  /* SO_RCVBUF, bytes; 0 = OS default. */
 	int   sndBufSize;  /* SO_SNDBUF, bytes; 0 = OS default. */
 	int   maxSessions; /* Concurrently open sessions. */
+	/* TCP_CONGESTION, from -G; "" = the OS default. */
+	char  congestion[TCPCLV4_CC_NAME_LEN];
 	/*
 	 * Transfers awaiting acknowledgment; 0 = bounded by txWindowBytes
 	 * alone.

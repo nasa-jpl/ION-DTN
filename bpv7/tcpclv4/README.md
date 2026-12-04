@@ -287,9 +287,10 @@ policy (`require`/`prefer`/`none`), `-K` keepalive
 interval to propose, `-t` idle session timeout, `-S` advertised Segment MRU,
 `-M <mru>[:<window>]` advertised Transfer MRU and acquisition window,
 `-r`/`-w` socket receive/send buffer sizes in bytes
-(`SO_RCVBUF`/`SO_SNDBUF`; 0 = OS default), `-L` concurrent session limit,
-`-W` transmission window as `count[:bytes]`, `-X` transmit buffer in bytes,
-`-P` cipher policy in the TLS backend's own syntax.
+(`SO_RCVBUF`/`SO_SNDBUF`; 0 = OS default), `-G` TCP congestion control
+(`TCP_CONGESTION`, such as `bbr`; default: the OS's), `-L` concurrent session
+limit, `-W` transmission window as `count[:bytes]`, `-X` transmit buffer in
+bytes, `-P` cipher policy in the TLS backend's own syntax.
 
 The transmission window is what bounds throughput on a link with a long
 round-trip time: several transfers may await their `XFER_ACK` at once, so a
@@ -377,6 +378,21 @@ measured a reason not to: setting either one **disables Linux's socket buffer
 autotuning**, so a hand-set value is usually worse than the default, and on a
 high bandwidth-delay path it is the autotuned maximum (`net.ipv4.tcp_rmem`)
 you want to raise instead.
+
+`-G` selects every session's TCP congestion control, such as `bbr`; without
+it a session gets the system default (`net.ipv4.tcp_congestion_control`,
+usually `cubic`). The kernel must have the algorithm loaded (`modprobe
+tcp_bbr`), and a daemon without `CAP_NET_ADMIN` may select only those in
+`net.ipv4.tcp_allowed_congestion_control`. A name that fails either way stops
+`tcpclv4` at start-up instead of leaving its sessions on the default. A
+session this node dials takes the algorithm once its TCP handshake is done,
+since ION's `itcp_connect_dualstack()` makes the connection, but before any
+TCPCL message: `ss` can show the default on a connection still being set up.
+Linux and FreeBSD have `TCP_CONGESTION`; elsewhere `-G` is refused. Loss-based
+algorithms such as CUBIC read every lost packet as congestion, so the random
+loss of a radio link holds them far below its rate, while BBR paces at the
+bandwidth it measures: on a 20 Mbit/s link with 1% random loss and a 40 ms
+round trip, CUBIC carried 4.4 Mbit/s and BBR 17.7.
 
 **Two ION limits constrain the induct command**, and both fail in ways that do
 not name themselves. ION stores the command as an SDR string capped at
@@ -505,7 +521,7 @@ on `PATH`.
   peer (`peer.py`) that speaks the protocol on a plaintext socket. The bp
   test tools can drive the happy path and no more: they cannot send a
   `MSG_REJECT`, refuse a transfer, stall part way through negotiation or
-  leave a connection unanswered. Eleven phases, each asserting both what went
+  leave a connection unanswered. Twelve phases, each asserting both what went
   over the wire and what `tcpclv4` wrote to `ion.log`: an inbound
   `MSG_REJECT` is reported and never reflected (§5.1.2) while one naming
   `XFER_SEGMENT` ends the session; a transfer refused as "Completed" counts
@@ -528,6 +544,9 @@ on `PATH`.
   check what the sessions count as they end: a transfer refused as "Not
   Acceptable" counts as failed and one refused as "Completed" as sent, the
   node's own refusals as refused, and a transfer cut short as cancelled.
+  Phase 12 checks with `ss` that a session uses the congestion control `-G`
+  names, and that a name the kernel lacks stops the daemon at start-up
+  (Linux only).
 - `tests/tcpclv4-bigbundle`: reception in bounded memory: a 4 MB bundle
   through a 64 KiB acquisition window (sixty-four windows, one acquisition)
   arrives byte for byte; a bundle past the peer's Transfer MRU never goes on

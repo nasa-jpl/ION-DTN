@@ -43,6 +43,9 @@
 #  11  RFC 9174 6.1    a session whose acquisition windows cannot be
 #                      had is turned down with "Resource Exhaustion" as
 #                      it is negotiated, and the daemon carries on.
+#  12  -G              a session uses the TCP congestion control named
+#                      with -G, and a name the kernel lacks stops the
+#                      daemon at start-up (Linux only).
 #
 # Phases 2 and 8 to 10 also check the counts each session logs as it
 # ends: failed and sent, refused, delivered and cancelled transfers.
@@ -544,6 +547,56 @@ else
     fail "the daemon did not survive the shortage."
 fi
 stop_node
+
+# --- Phase 12: -G selects the TCP congestion control -------------------
+# -G is tried on the listening socket at start-up and set on every
+# session socket.  ss shows the algorithm a socket uses; the one asked
+# for is not the default, or the check would prove nothing.
+echo
+echo "Phase 12: -G selects each session's TCP congestion control..."
+if [ "$(uname -s)" != Linux ] || ! command -v ss >/dev/null 2>&1; then
+    echo "  SKIP: needs Linux and ss."
+else
+    cc=reno
+    [ "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = reno ] && cc=cubic
+    start_node "tcpclv4 -T none -E none -G $cc" || { stop_node; exit 1; }
+    peer_run nodeid 127.0.0.1 "$TCP_PORT" ipn:2.0 10 &
+    PEER_JOB=$!
+    used=""
+    for _ in 1 2 3 4 5 6 7 8 9; do
+        sleep 1
+        used=$(ss -tin state established "( sport = :$TCP_PORT )" |
+            sed -n "s/.* \($cc\) wscale.*/\1/p")
+        [ -n "$used" ] && break
+    done
+    wait $PEER_JOB
+    if [ "$used" = "$cc" ]; then
+        pass "the session used $cc, as -G asked."
+    else
+        fail "the session did not use $cc:"
+        ss -tin "( sport = :$TCP_PORT )"
+    fi
+    if grep -q "congestion control: $cc" ion.log; then
+        pass "the start-up memo names $cc."
+    else
+        fail "the start-up memo does not name $cc."
+    fi
+    stop_node
+
+    # A name this kernel has no algorithm for.
+    start_node "tcpclv4 -T none -E none -G nosuchcc" >/dev/null 2>&1
+    if pgrep -x tcpclv4 >/dev/null; then
+        fail "the daemon started with an unknown -G."
+    else
+        pass "the daemon refused an unknown -G."
+    fi
+    if grep -q "no TCP congestion control this kernel has" ion.log; then
+        pass "the refusal was reported in the log."
+    else
+        fail "the refusal was not reported in the log."
+    fi
+    stop_node
+fi
 
 echo "Cleaning up..."
 rm -f sendfile testfile* bpacq.* peer.out peer.err

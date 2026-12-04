@@ -740,11 +740,11 @@ int main(int argc, char *argv[])
 	if (ductName == NULL)
 	{
 		PUTS("Usage: tcpclv4 -c cert -k key [-n | -R crlfile] "
-		     "[-B policy] [-C cafile] [-E policy] [-K keepalive] "
-		     "[-L sessions] [-M transfermru[:window]] [-P priority] "
-		     "[-S segmentmru] [-T policy] [-W count[:bytes]] "
-		     "[-X bytes] [-r bytes] [-t idlesec] [-w bytes] "
-		     "host[:port]");
+		     "[-B policy] [-C cafile] [-E policy] [-G name] "
+		     "[-K keepalive] [-L sessions] [-M transfermru[:window]] "
+		     "[-P priority] [-S segmentmru] [-T policy] "
+		     "[-W count[:bytes]] [-X bytes] [-r bytes] [-t idlesec] "
+		     "[-w bytes] host[:port]");
 		return 0;
 	}
 
@@ -815,11 +815,18 @@ int main(int argc, char *argv[])
 
 	{
 		char txt[1024];
+		char cc[TCPCLV4_CC_NAME_LEN + 32] = "";
+
+		if (cfg.congestion[0] != '\0')
+		{
+			isprintf(cc, sizeof(cc), "; congestion control: %s",
+					cfg.congestion);
+		}
 
 		isprintf(txt, sizeof(txt),
 				"[i] tcpclv4 is running, duct '%s' (TLS "
-				"backend: %s).",
-				ductName, tcpclv4TlsBackend());
+				"backend: %s%s).",
+				ductName, tcpclv4TlsBackend(), cc);
 		writeMemo(txt);
 	}
 

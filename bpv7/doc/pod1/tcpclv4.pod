@@ -5,11 +5,11 @@ tcpclv4 - DTN TCPCLv4 convergence layer task
 =head1 SYNOPSIS
 
 B<tcpclv4> B<-c> I<cert> B<-k> I<key> [B<-n> | B<-R> I<crlfile>]
-[B<-B> I<policy>] [B<-C> I<cafile>] [B<-E> I<policy>] [B<-K> I<keepalive>]
-[B<-L> I<sessions>] [B<-M> I<transfermru>[:I<window>]] [B<-P> I<priority>]
-[B<-S> I<segmentmru>] [B<-T> I<policy>] [B<-W> I<count>[:I<bytes>]]
-[B<-X> I<bytes>] [B<-r> I<bytes>] [B<-t> I<idlesec>] [B<-w> I<bytes>]
-I<host>[:I<port>]
+[B<-B> I<policy>] [B<-C> I<cafile>] [B<-E> I<policy>] [B<-G> I<name>]
+[B<-K> I<keepalive>] [B<-L> I<sessions>] [B<-M> I<transfermru>[:I<window>]]
+[B<-P> I<priority>] [B<-S> I<segmentmru>] [B<-T> I<policy>]
+[B<-W> I<count>[:I<bytes>]] [B<-X> I<bytes>] [B<-r> I<bytes>]
+[B<-t> I<idlesec>] [B<-w> I<bytes>] I<host>[:I<port>]
 
 =head1 DESCRIPTION
 
@@ -97,6 +97,16 @@ default, and the policy section 4.4.5 recommends) terminates the session with
 allows such a session but leaves the node ID unauthenticated, and C<none>
 skips the check.  A NODE-ID that is present but does not match the node ID the
 peer claims terminates the session under every policy.
+
+=item B<-G> I<name>
+
+TCP congestion control for every session (B<TCP_CONGESTION>), such as
+B<bbr>; by default a session gets the operating system's.  The kernel must
+have the algorithm loaded, and a daemon without B<CAP_NET_ADMIN> may select
+only those Linux lists in B<net.ipv4.tcp_allowed_congestion_control>; a name
+that fails either way stops B<tcpclv4> at start-up.  Linux and FreeBSD only.
+On a link whose losses are noise rather than congestion, such as a radio
+link, B<bbr> keeps far more of the link's rate than loss-based B<cubic>.
 
 =item B<-K> I<keepalive>
 
