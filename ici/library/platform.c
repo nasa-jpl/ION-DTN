@@ -3214,6 +3214,15 @@ int	itcp_connect(char *socketSpec, unsigned short defaultPort, int *sock)
 		return -1;
 	}
 
+#ifdef TCP_NODELAY
+	{
+		int	nodelay = 1;
+
+		oK(setsockopt(*sock, IPPROTO_TCP, TCP_NODELAY,
+				(char *) &nodelay, sizeof(nodelay)));
+	}
+#endif
+
 #if defined (TCPCL_LOW_CYCLE)
 	/* set lower SYN retries */
 	int syncnt = 1;
@@ -3296,6 +3305,15 @@ int	itcp_connect_dualstack(char *socketSpec, unsigned short defaultPort,
 		putSysErrmsg("Can't open TCP socket", addrStr);
 		return -1;
 	}
+
+#ifdef TCP_NODELAY
+	{
+		int	nodelay = 1;
+
+		oK(setsockopt(*sock, IPPROTO_TCP, TCP_NODELAY,
+				(char *) &nodelay, sizeof(nodelay)));
+	}
+#endif
 
 #if defined (TCPCL_LOW_CYCLE)
 	/*	Set lower SYN retries					*/
