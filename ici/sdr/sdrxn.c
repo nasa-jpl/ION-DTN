@@ -851,17 +851,22 @@ static int	ensureLogEntryCap(SdrState *sdr)
 	PsmPartition	sdrwm;
 	size_t		newCap;
 	PsmAddress	newArr;
+	PsmAddress	oldArr;
+	size_t		oldCap;
 
-	if (sdr->logEntryCount < sdr->logEntryCap)
+	/*	A null array with nonzero capacity can result from an
+	 *	interrupted reset; treat it as capacity zero.		*/
+
+	oldArr = sdr->logEntries;
+	oldCap = (oldArr == 0) ? 0 : sdr->logEntryCap;
+	if (oldArr != 0 && sdr->logEntryCount < oldCap)
 	{
 		return 0;
 	}
 
 	sdrwm = _sdrwm(NULL);
-	newCap = (sdr->logEntryCap == 0)
-			? LOG_ENTRIES_INIT_CAP
-			: sdr->logEntryCap * 2;
-	if (newCap < sdr->logEntryCap
+	newCap = (oldCap == 0) ? LOG_ENTRIES_INIT_CAP : oldCap * 2;
+	if (newCap < oldCap
 	|| newCap > ((size_t) -1) / sizeof(uaddr))
 	{
 		return -1;
@@ -873,15 +878,25 @@ static int	ensureLogEntryCap(SdrState *sdr)
 		return -1;
 	}
 
-	if (sdr->logEntries != 0)
+	if (oldArr != 0)
 	{
-		memcpy(psp(sdrwm, newArr), psp(sdrwm, sdr->logEntries),
+		memcpy(psp(sdrwm, newArr), psp(sdrwm, oldArr),
 				sdr->logEntryCount * sizeof(uaddr));
-		psm_free(sdrwm, sdr->logEntries);
 	}
+
+	/*	Publish the replacement array before releasing the old
+	 *	one, so that an owner death in between leaks the old
+	 *	array instead of leaving logEntries dangling.  The
+	 *	pointer is updated before the capacity so that the
+	 *	capacity never exceeds the published allocation.	*/
 
 	sdr->logEntries = newArr;
 	sdr->logEntryCap = newCap;
+	if (oldArr != 0)
+	{
+		psm_free(sdrwm, oldArr);
+	}
+
 	return 0;
 }
 
@@ -1106,9 +1121,16 @@ static void	clearTransaction(Sdr sdrv)
 	sdr->logWritten = 0;
 	if (sdr->logEntryCap > LOG_ENTRIES_MAX_RETAIN && sdr->logEntries != 0)
 	{
-		psm_free(_sdrwm(NULL), sdr->logEntries);
+		PsmAddress	oldArr = sdr->logEntries;
+
+		/*	Detach before freeing so that owner death
+		 *	cannot leave a freed array published.  A
+		 *	null array with nonzero capacity is handled
+		 *	by ensureLogEntryCap.				*/
+
 		sdr->logEntries = 0;
 		sdr->logEntryCap = 0;
+		psm_free(_sdrwm(NULL), oldArr);
 	}
 }
 
@@ -1725,6 +1747,46 @@ static void	destroySdr(SdrState *sdr)
 	sm_SemGive(lock);
 }
 
+/*	Unload an SDR's profile without destroying its persistent
+ *	files or shared-memory dataspace/log, so that a failed
+ *	load can be retried and recovery data is not discarded.
+ *	Releases the SDR control lock, like destroySdr.		*/
+
+static void	unloadSdrKeepFiles(SdrState *sdr)
+{
+	sm_SemId	lock = _sdrlock(0);
+	PsmPartition	sdrwm = _sdrwm(NULL);
+
+	if (sdr->sdrSemaphore != SM_SEM_NONE)
+	{
+		sm_SemEnd(sdr->sdrSemaphore);
+		microsnooze(50000);
+		sm_SemDelete(sdr->sdrSemaphore);
+	}
+
+#ifdef ION_HAVE_ROBUST_MUTEX
+	destroySdrMutex(sdr);
+#endif
+	if (sdr->logEntries)
+	{
+		PsmAddress	oldArr = sdr->logEntries;
+
+		sdr->logEntries = 0;
+		sdr->logEntryCap = 0;
+		sdr->logEntryCount = 0;
+		psm_free(sdrwm, oldArr);
+	}
+
+	if (sdr->sdrsElt)
+	{
+		oK(sm_list_delete(sdrwm, sdr->sdrsElt, NULL, NULL));
+	}
+
+	memset((char *) sdr, 0, sizeof(SdrState));
+	psm_free(sdrwm, psa(sdrwm, sdr));
+	sm_SemGive(lock);
+}
+
 /*	Conservative default size for a DRAM-only heap's in-memory
  *	reversibility log.  The log only ever holds a single open
  *	transaction's logged volume, so it is bounded by a fraction of the
@@ -1771,6 +1833,7 @@ int	sdr_load_profile(char *name, int configFlags, size_t heapWords,
 	int			logfile = -1;
 	char			*logsm = NULL;
 	uaddr			logsmId;
+	int			reopenFailed = 0;
 	char			dsfilename[PATHLENMAX + 1 + 32 + 1 + 3 + 1];
 	int			dsfile = -1;
 	char			*dssm = NULL;
@@ -2078,6 +2141,10 @@ for an in-memory log.", name);
 				logfile = iopen(logfilename,
 						O_RDWR | O_CREAT | O_TRUNC
 						| O_APPEND, 0777);
+				if (logfile == -1)
+				{
+					reopenFailed = 1;
+				}
 			}
 #else
 			close(logfile);
@@ -2087,7 +2154,23 @@ for an in-memory log.", name);
 			logfile = iopen(logfilename,
 					O_RDWR | O_CREAT | O_TRUNC | O_APPEND,
 					0777);
+			if (logfile == -1)
+			{
+				reopenFailed = 1;
+			}
 #endif
+			if (reopenFailed)
+			{
+				/*	Recovered log bytes remain on disk;
+				 *	don't declare the log clean.	*/
+
+				putSysErrmsg("Can't reset SDR log file",
+						logfilename);
+				if (dssm) sm_ShmDetach(dssm);
+				if (dsfile != -1) close(dsfile);
+				unloadSdrKeepFiles(sdr);/*	Releases lock.	*/
+				return -1;
+			}
 		}
 
 		if (logfile != -1)
