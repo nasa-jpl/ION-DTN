@@ -157,14 +157,14 @@ to rely on C17 features --- for example,
 a build with the following configuration may fail:
 
 ```console
-$ CFLAGS="-std=c99" ./configure
+$ ./configure CFLAGS="-std=c99"
 ```
 
 However, it must be possible to pass an appropriate set of flags
 to enable a successful C99 build:
 
 ```console
-$ CFLAGS="-std=c99" ./configure --some-flags
+$ ./configure CFLAGS="-std=c99" --some-flags
 ```
 
 The necessary configuration to build with C99 and C99 compatible options
