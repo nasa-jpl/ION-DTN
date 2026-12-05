@@ -37,6 +37,8 @@
 #include "tcpclv4tlslock.h"
 #include "tcpclv4x509.h"
 #if MBEDTLS_VERSION_MAJOR < 4
+#include <mbedtls/md.h>
+#include <mbedtls/private_access.h>
 #include <mbedtls/psa_util.h>
 #endif
 
@@ -305,6 +307,104 @@ static int setCiphersuites(Tcpclv4TlsCreds *creds, const char *priority)
 	return 0;
 }
 
+/*
+ * Whether the trust anchor signed the revocation list, and may sign
+ * one: the list names it as its issuer, as the CA wrote that name,
+ * byte for byte, and the anchor's key usage, if it has one, allows
+ * cRLSign.  Mbed TLS has no call for this, so the signature is checked
+ * as the handshake checks it, with the parts of the list the library
+ * keeps to itself.  Mbed TLS 4 changed those parts and the call that
+ * weighs them; there the signature is left to the handshake, which
+ * refuses every certificate the anchor issued while the list held
+ * under its name does not verify.
+ */
+
+static int anchorSigned(mbedtls_x509_crt *anchor, const mbedtls_x509_crl *crl)
+{
+#if MBEDTLS_VERSION_MAJOR < 4
+	const mbedtls_md_info_t *md;
+	unsigned char		 hash[MBEDTLS_MD_MAX_SIZE];
+#endif
+
+	if (anchor->version == 0 ||
+			anchor->subject_raw.len != crl->issuer_raw.len ||
+			memcmp(anchor->subject_raw.p, crl->issuer_raw.p,
+					crl->issuer_raw.len) != 0 ||
+			mbedtls_x509_crt_check_key_usage(anchor,
+					MBEDTLS_X509_KU_CRL_SIGN) != 0)
+	{
+		return 0;
+	}
+
+#if MBEDTLS_VERSION_MAJOR < 4
+	md = mbedtls_md_info_from_type(crl->MBEDTLS_PRIVATE(sig_md));
+	if (md == NULL || mbedtls_md(md, crl->tbs.p, crl->tbs.len, hash) != 0)
+	{
+		return 0;
+	}
+
+	return mbedtls_pk_verify_ext(crl->MBEDTLS_PRIVATE(sig_pk),
+			       crl->MBEDTLS_PRIVATE(sig_opts), &anchor->pk,
+			       crl->MBEDTLS_PRIVATE(sig_md), hash,
+			       mbedtls_md_get_size(md),
+			       crl->MBEDTLS_PRIVATE(sig).p,
+			       crl->MBEDTLS_PRIVATE(sig).len) == 0;
+#else
+	return 1;
+#endif
+}
+
+/*
+ * Whether a trust anchor signed each revocation list loaded.  Mbed TLS
+ * takes a list in unchecked, and at the handshake looks only for one
+ * whose issuer issued the certificate at hand: one no anchor signed
+ * would sit there withdrawing nothing they issued, while the node
+ * believed it checked revocation.  GnuTLS checks a list against the
+ * anchors as it loads it, and this does the same.  Returns 0 when
+ * every list was so signed, else -1 with the reason in why.
+ */
+
+static int checkCrlIssuers(Tcpclv4TlsCreds *creds, char *why, int cap)
+{
+	const mbedtls_x509_crl *crl;
+
+	for (crl = &creds->crl; crl != NULL; crl = crl->next)
+	{
+		mbedtls_x509_crt *anchor;
+		char		  issuer[128];
+
+		if (crl->version == 0)
+		{
+			continue; /* Room left for a list that never came. */
+		}
+
+		for (anchor = &creds->ca; anchor != NULL; anchor = anchor->next)
+		{
+			if (anchorSigned(anchor, crl))
+			{
+				break;
+			}
+		}
+
+		if (anchor == NULL)
+		{
+			if (mbedtls_x509_dn_gets(issuer, sizeof issuer,
+					    &crl->issuer) < 0)
+			{
+				istrcpy(issuer, "an issuer it cannot name",
+						sizeof issuer);
+			}
+
+			isprintf(why, cap,
+					"no trust anchor signed the list of %s",
+					issuer);
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
 Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 {
 	Tcpclv4TlsCreds *creds = MTAKE(sizeof(Tcpclv4TlsCreds));
@@ -418,7 +518,9 @@ Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 		 * to be told when it is not happening: a file that
 		 * cannot be read, or that holds no list, leaves the
 		 * node believing it checks revocation when it does
-		 * not.  So this is fatal rather than a warning.
+		 * not, and so does a list no trusted CA signed, which
+		 * withdraws nothing they issued.  So this is fatal
+		 * rather than a warning.
 		 */
 
 		if (rc != 0 || creds->crl.version == 0)
@@ -426,6 +528,13 @@ Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 			putErrmsg("tcpclv4: can't load CRL file.",
 					rc != 0 ? tlsErr(rc, err, sizeof err) :
 						  cfg->crlFile);
+			credsDestroy(creds);
+			return NULL;
+		}
+
+		if (checkCrlIssuers(creds, err, sizeof err) < 0)
+		{
+			putErrmsg("tcpclv4: can't load CRL file.", err);
 			credsDestroy(creds);
 			return NULL;
 		}

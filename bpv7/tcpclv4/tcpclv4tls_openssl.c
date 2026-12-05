@@ -394,6 +394,95 @@ static int setCiphersuites(SSL_CTX *ctx, const char *priority)
 	return 0;
 }
 
+/*
+ * Whether a trust anchor that may sign revocation lists signed each
+ * list in the store.  OpenSSL takes a list in unchecked, and at the
+ * handshake looks only for those whose issuer issued the certificate
+ * at hand: one no anchor signed would sit there withdrawing nothing
+ * they issued, while the node believed it checked revocation.  GnuTLS
+ * checks a list against the anchors as it loads it, and this does the
+ * same.  The lists are gathered first, since looking an anchor up by
+ * name may add it to the store being walked.  Returns 0 when every
+ * list was so signed, else -1 with the reason in why.
+ */
+
+static int checkCrlIssuers(X509_STORE *store, char *why, int cap)
+{
+	STACK_OF(X509_OBJECT) *objects = X509_STORE_get0_objects(store);
+	STACK_OF(X509_CRL) *crls = sk_X509_CRL_new_null();
+	X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+	int		result = 0;
+	int		i;
+
+	if (crls == NULL || ctx == NULL ||
+			X509_STORE_CTX_init(ctx, store, NULL, NULL) != 1)
+	{
+		istrcpy(why, "no memory to check the lists", cap);
+		result = -1;
+	}
+
+	for (i = 0; result == 0 && i < sk_X509_OBJECT_num(objects); i++)
+	{
+		X509_OBJECT *object = sk_X509_OBJECT_value(objects, i);
+		X509_CRL    *crl = X509_OBJECT_get0_X509_CRL(object);
+
+		if (crl == NULL)
+		{
+			continue; /* A trust anchor. */
+		}
+
+		if (X509_CRL_up_ref(crl) != 1)
+		{
+			istrcpy(why, "no memory to check the lists", cap);
+			result = -1;
+		}
+		else if (sk_X509_CRL_push(crls, crl) < 1)
+		{
+			X509_CRL_free(crl);
+			istrcpy(why, "no memory to check the lists", cap);
+			result = -1;
+		}
+	}
+
+	for (i = 0; result == 0 && i < sk_X509_CRL_num(crls); i++)
+	{
+		X509_CRL *crl = sk_X509_CRL_value(crls, i);
+		STACK_OF(X509) * anchors;
+		int signedBy = 0;
+		int j;
+
+		anchors = X509_STORE_CTX_get1_certs(ctx,
+				X509_CRL_get_issuer(crl));
+		for (j = 0; !signedBy && j < sk_X509_num(anchors); j++)
+		{
+			X509	 *anchor = sk_X509_value(anchors, j);
+			EVP_PKEY *key = X509_get0_pubkey(anchor);
+
+			signedBy = (X509_get_key_usage(anchor) & KU_CRL_SIGN) &&
+					key != NULL &&
+					X509_CRL_verify(crl, key) == 1;
+		}
+
+		sk_X509_pop_free(anchors, X509_free);
+		if (!signedBy)
+		{
+			char issuer[128];
+
+			X509_NAME_oneline(X509_CRL_get_issuer(crl), issuer,
+					sizeof issuer);
+			isprintf(why, cap,
+					"no trust anchor signed the list of %s",
+					issuer);
+			result = -1;
+		}
+	}
+
+	sk_X509_CRL_pop_free(crls, X509_CRL_free);
+	X509_STORE_CTX_free(ctx);
+	ERR_clear_error();
+	return result;
+}
+
 Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 {
 	Tcpclv4TlsCreds *creds = MTAKE(sizeof(Tcpclv4TlsCreds));
@@ -533,7 +622,9 @@ Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 		 * to be told when it is not happening: a file that
 		 * cannot be read, or that holds no list, leaves the
 		 * node believing it checks revocation when it does
-		 * not.  So this is fatal rather than a warning.
+		 * not, and so does a list no trusted CA signed, which
+		 * withdraws nothing they issued.  So this is fatal
+		 * rather than a warning.
 		 */
 
 		if (lookup == NULL ||
@@ -542,6 +633,13 @@ Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 		{
 			putErrmsg("tcpclv4: can't load CRL file.",
 					tlsErr(NULL, err, sizeof err));
+			credsDestroy(creds);
+			return NULL;
+		}
+
+		if (checkCrlIssuers(store, err, sizeof err) < 0)
+		{
+			putErrmsg("tcpclv4: can't load CRL file.", err);
 			credsDestroy(creds);
 			return NULL;
 		}

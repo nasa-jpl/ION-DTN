@@ -228,11 +228,24 @@ deployment that *can* reach a responder is exactly the one that should follow
 §4.4.5 and enable OCSP, which this CLA does not yet do.
 
 A file named by `-R` that cannot be read, or that holds no list, **stops the
-daemon**. An operator who asked for revocation checking has to be told when it
-is not happening; carrying on would leave the node believing it checks
-revocation when it does not, which is worse than never having asked. `-R` with
-`-n` is rejected for the same reason: revocation is a question about a
-certificate one is checking at all.
+daemon**, and so does one holding a list no trust anchor signed. An operator
+who asked for revocation checking has to be told when it is not happening;
+carrying on would leave the node believing it checks revocation when it does
+not, which is worse than never having asked - and a list from a CA the node
+does not trust, or one forged in a trusted CA's name, withdraws nothing the
+anchors issued. `-R` with `-n` is rejected for the same reason: revocation is
+a question about a certificate one is checking at all.
+
+Every backend checks each list as it loads it: its issuer must be one of the
+trust anchors, one whose key usage, if it has one, allows `cRLSign`, and its
+signature must verify against that anchor's key. GnuTLS does this itself and
+reports only `Error in the CRL verification`; the OpenSSL and Mbed TLS
+backends do it once the library has read the file, and name the issuer. Two
+differences remain. Under Mbed TLS 4 the backend leaves the signature to the
+handshake, which refuses every certificate that anchor issued while the list
+does not verify. GnuTLS takes a list past its next update as not verifying,
+and stops; OpenSSL and Mbed TLS load it, and then refuse at the handshake
+every certificate it covers, as stale.
 
 ### Certificate profile
 
@@ -598,7 +611,10 @@ on `PATH`.
   does not name carries a bundle; the same certificate, once the CA has
   revoked it and reissued the CRL, establishes no session and the log says
   why; and a `-R` file that is not a CRL stops the daemon instead of leaving
-  it to believe it is checking.
+  it to believe it is checking. So do a CRL that a CA the node does not trust
+  signed, and one forged in the trusted CA's name with another key; the
+  latter is skipped under Mbed TLS 4, which leaves that signature to the
+  handshake.
 - `tests/tcpclv4-nodeid`: RFC 9174 §4.4.4.3: with a certificate carrying no
   NODE-ID, `-E require` refuses the session with "Contact Failure" and no
   bundle gets through, while `-E prefer` keeps the session but marks the
@@ -665,7 +681,7 @@ wording is deliberately stable:
 | `peer's certificate carries no id-kp-bundleSecurity` | usable, but does not say it is for TCPCL (§4.4.5); refused under `-B require` |
 | `peer's certificate key usage does not allow the signature` | its key usage withholds `digitalSignature` (§4.4.4.1, RFC 5280 §4.2.1.3) |
 | `peer's certificate has been revoked by its issuer` | it appears on a list loaded by `-R` (§4.4.4.1, RFC 5280 §6.3) |
-| `can't load CRL file` | `-R` named something unusable; the daemon stops rather than run without the check |
+| `can't load CRL file` | `-R` named something unusable, or a list no trust anchor signed (the reason follows in brackets); the daemon stops rather than run without the check |
 
 ## Verified by inspection
 

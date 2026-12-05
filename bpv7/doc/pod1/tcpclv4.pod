@@ -191,8 +191,14 @@ disconnected node can be given in advance, where an OCSP responder may be
 unreachable.
 
 A file that cannot be read, or that holds no list, stops the daemon rather
-than leaving it to run as though revocation were being checked.  Giving
-B<-R> together with B<-n> is an error.
+than leaving it to run as though revocation were being checked, and so does
+a list no trust anchor signed, which would withdraw nothing they issued: a
+list's issuer must be a trust anchor whose key usage, if it has one, allows
+cRLSign, and the list's signature must verify against its key.  Under Mbed
+TLS 4 the signature is left to the handshake, which then refuses every
+certificate that anchor issued.  Under GnuTLS a list past its next update
+stops the daemon too; the other backends refuse at the handshake every
+certificate it covers.  Giving B<-R> together with B<-n> is an error.
 
 =item B<-r> I<bytes>
 

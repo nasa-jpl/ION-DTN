@@ -13,7 +13,7 @@
 # list is a file, and a file can reach a disconnected node where an OCSP
 # responder cannot.
 #
-# Three phases against a real CA, since a self-signed certificate has no
+# Five phases against a real CA, since a self-signed certificate has no
 # issuer to withdraw it:
 #
 #   valid        the CRL names nothing; the session comes up and carries
@@ -23,6 +23,14 @@
 #   broken CRL   -R names a file that is not a CRL.  The daemon must
 #                refuse to start rather than run on believing it checks
 #                revocation when it does not.
+#   foreign CRL  -R names a CRL that a CA the node does not trust
+#                signed.  Refused too: nothing vouches for it, and it
+#                would withdraw nothing the trusted CA issued.
+#   forged CRL   -R names a CRL that names the trusted CA as its issuer
+#                but was signed with another key.  Refused at start-up
+#                as well.  Mbed TLS 4 leaves this one to the handshake,
+#                which refuses every peer the CA issued for, so the
+#                phase is skipped under it.
 #
 # Requires openssl plus the standard bp test tools.
 #
@@ -44,6 +52,9 @@ CA="$CADIR/ca.pem"
 CERT="$CADIR/n.pem"
 KEY="$CADIR/n.key"
 CRL="$CADIR/crl.pem"
+OCA="$CADIR/oca.pem"
+OCRL="$CADIR/ocrl.pem"
+FCRL="$CADIR/fcrl.pem"
 
 echo "########################################"
 echo
@@ -159,9 +170,25 @@ openssl ca -batch -config "$CADIR/ca.cnf" -extensions node_ext \
     -in "$CADIR/n.csr" -out "$CERT" >/dev/null 2>&1
 openssl ca -batch -config "$CADIR/ca.cnf" -gencrl -out "$CRL" >/dev/null 2>&1
 
-if [ ! -s "$CA" ] || [ ! -s "$CERT" ] || [ ! -s "$KEY" ] || [ ! -s "$CRL" ]
-then
-    echo "SKIP: could not build a CA, certificate and CRL."
+# Another CA, which the node does not trust, and a list it signed.
+openssl req -x509 -config "$CADIR/ca.cnf" -extensions ca_ext \
+    -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$CADIR/oca.key" -out "$OCA" -days 2 \
+    -subj "/CN=tcpclv4-other-ca" >/dev/null 2>&1
+openssl ca -batch -config "$CADIR/ca.cnf" -gencrl -cert "$OCA" \
+    -keyfile "$CADIR/oca.key" -out "$OCRL" >/dev/null 2>&1
+
+# A CA by the trusted one's name but with a key of its own, and a list
+# it signed: the issuer named is trusted, the signature is not its.
+openssl req -x509 -config "$CADIR/ca.cnf" -extensions ca_ext \
+    -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+    -keyout "$CADIR/fca.key" -out "$CADIR/fca.pem" -days 2 \
+    -subj "/CN=tcpclv4-test-ca" >/dev/null 2>&1
+openssl ca -batch -config "$CADIR/ca.cnf" -gencrl -cert "$CADIR/fca.pem" \
+    -keyfile "$CADIR/fca.key" -out "$FCRL" >/dev/null 2>&1
+if [ ! -s "$CA" ] || [ ! -s "$CERT" ] || [ ! -s "$KEY" ] ||
+        [ ! -s "$CRL" ] || [ ! -s "$OCRL" ] || [ ! -s "$FCRL" ]; then
+    echo "SKIP: could not build the CAs, the certificate and the CRLs."
     exit 2
 fi
 
@@ -221,6 +248,7 @@ if ! start_node "$CRL"; then
 fi
 
 send_bundle && DELIVERED=1 || DELIVERED=0
+BACKEND=$(sed -n 's/.*(TLS backend: \(.*\))\.$/\1/p' ion.log | head -1)
 
 if grep -q "session established" ion.log; then
     pass "session established with revocation checking enabled."
@@ -290,6 +318,47 @@ else
         tr '\n' ' '))."
 fi
 stop_node
+
+# --- Phase 4: a CRL nothing vouches for --------------------------------
+echo "Phase 4: a CRL from a CA the node does not trust stops the daemon..."
+: > ion.log
+if start_node "$OCRL"; then
+    fail "the daemon started with a CRL no trusted CA signed."
+    stop_node
+else
+    pass "the daemon refused to start."
+fi
+if grep -q "can't load CRL file" ion.log; then
+    pass "the reason was reported."
+else
+    fail "no reason was reported ($(tail -3 ion.log 2>/dev/null |
+        tr '\n' ' '))."
+fi
+stop_node
+
+# --- Phase 5: a CRL forged in the trusted CA's name --------------------
+echo "Phase 5: a CRL the trusted CA did not sign stops the daemon..."
+case $BACKEND in
+"Mbed TLS 4."*)
+    echo "  SKIP: $BACKEND leaves the list's signature to the handshake."
+    ;;
+*)
+    : > ion.log
+    if start_node "$FCRL"; then
+        fail "the daemon started with a CRL whose signature is not the CA's."
+        stop_node
+    else
+        pass "the daemon refused to start."
+    fi
+    if grep -q "can't load CRL file" ion.log; then
+        pass "the reason was reported."
+    else
+        fail "no reason was reported ($(tail -3 ion.log 2>/dev/null |
+            tr '\n' ' '))."
+    fi
+    stop_node
+    ;;
+esac
 
 echo "Cleaning up..."
 rm -f testfile* sendfile bpacq.*

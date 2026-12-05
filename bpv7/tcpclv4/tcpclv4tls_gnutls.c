@@ -103,14 +103,19 @@ Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 	 * something it may have no way to reach.
 	 *
 	 * The lists have to be loaded after the trust anchors, which
-	 * GnuTLS requires, and the check is turned on only when at
-	 * least one list was loaded, so that a node without -R
-	 * behaves exactly as before.
+	 * GnuTLS requires, and the check is turned on only with -R, so
+	 * that a node without it behaves exactly as before.  The flag
+	 * goes first: GnuTLS checks each list against the anchors as it
+	 * is added, and only with the flag already set.
 	 */
 
 	if (cfg->crlFile[0] != '\0')
 	{
-		int rc = gnutls_certificate_set_x509_crl_file(creds->cred,
+		int rc;
+
+		gnutls_certificate_set_flags(creds->cred,
+				GNUTLS_CERTIFICATE_VERIFY_CRLS);
+		rc = gnutls_certificate_set_x509_crl_file(creds->cred,
 				cfg->crlFile, GNUTLS_X509_FMT_PEM);
 
 		/*
@@ -118,7 +123,9 @@ Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 		 * to be told when it is not happening: a file that
 		 * cannot be read, or that holds no list, leaves the
 		 * node believing it checks revocation when it does
-		 * not.  So this is fatal rather than a warning.
+		 * not, and so does a list no trusted CA signed, which
+		 * withdraws nothing they issued.  So this is fatal
+		 * rather than a warning.
 		 */
 
 		if (rc < 1)
@@ -130,9 +137,6 @@ Tcpclv4TlsCreds *tcpclv4TlsCredsNew(const Tcpclv4Config *cfg, int isServer)
 			MRELEASE(creds);
 			return NULL;
 		}
-
-		gnutls_certificate_set_flags(creds->cred,
-				GNUTLS_CERTIFICATE_VERIFY_CRLS);
 	}
 
 	/*
