@@ -163,6 +163,26 @@ static int exchangeContact(Tcpclv4Conn *conn, int *enableTls)
 }
 
 /*
+ * Log that the peer of a session this node dialled is some other node
+ * than the one dialled, naming both and the address: the cause is a
+ * plan that routes the node to an address where another node answers.
+ * Each field is cut short, so that the line stays one memo long.
+ */
+
+static void noteWrongNode(const Tcpclv4Conn *conn, const char *claimed,
+		int authenticated)
+{
+	char txt[256];
+
+	isprintf(txt, sizeof(txt),
+			"[?] tcpclv4 dialled %.40s at %.56s, but the peer there"
+			" is %.40s (%s); ending the session.",
+			conn->dialNodeId, conn->dialDuct, claimed,
+			authenticated ? "authenticated" : "not authenticated");
+	writeMemo(txt);
+}
+
+/*
  * Apply the peer's SESS_INIT: negotiate the session parameters
  * (RFC 9174 4.7) and adopt the peer's node ID (RFC 9174 4.6).
  * Returns 0 on success, -1 when the session is unacceptable.
@@ -288,6 +308,34 @@ static int applySessInit(Tcpclv4Conn *conn, const Tcpclv4SessInit *peer)
 		}
 	}
 
+	/*
+	 * RFC 9174 4.6: a session this node dialled is for the node it
+	 * was dialled for - the node the egress plan routes to that
+	 * address, or the proximate node of a bundle in an outduct no
+	 * plan cites.  A session whose peer gives another node ID "MAY
+	 * be allowed to be established", but only as one to the node it
+	 * names, which is of no use to the bundles it was dialled for:
+	 * they would find no session to their node and dial again, each
+	 * time for another session to the other node, kept up by
+	 * keepalives for good while -t is 0.  So it is ended with
+	 * "Contact Failure", as every SESS_INIT this node turns down is,
+	 * and the dial counts as failed, which backs off the next one.
+	 *
+	 * That holds even when the certificate authenticated the other
+	 * node ID: the peer is then who it says, and the plan is what
+	 * is wrong.  The log says which, and names both nodes and the
+	 * address, for the operator who has to correct the plan.  A peer
+	 * that gives no node ID at all leaves the plan's (below).
+	 */
+
+	if (conn->activeRole && tcpclv4NodeIdIsSet(claimed) &&
+			!tcpclv4NodeIdMatches(claimed, conn->dialNodeId))
+	{
+		noteWrongNode(conn, claimed, authenticated);
+		oK(tcpclv4SendSessTerm(conn, TMSG_TERM_CONTACT_FAILURE, 0));
+		return -1;
+	}
+
 	pthread_mutex_lock(&e->mutex);
 	conn->segmentMtu = peer->segmentMru;
 	conn->transferMtu = peer->transferMru;
@@ -308,9 +356,9 @@ static int applySessInit(Tcpclv4Conn *conn, const Tcpclv4SessInit *peer)
 	{
 		/*
 		 * RFC 9174 4.6: the session is associated with the node
-		 * ID the peer actually gave, even if that is not the
-		 * one we dialled - now that the certificate says the
-		 * peer is entitled to it.
+		 * ID the peer gave, now that the certificate says the
+		 * peer is entitled to it.  Had this node dialled some
+		 * other node, the session would have been ended above.
 		 */
 
 		istrcpy(conn->routeNodeId, claimed, sizeof(conn->routeNodeId));
@@ -319,26 +367,13 @@ static int applySessInit(Tcpclv4Conn *conn, const Tcpclv4SessInit *peer)
 	{
 		/*
 		 * We opened this session, so its node ID came from the
-		 * egress plan and not from the wire.  Keep it - unless
-		 * the peer answers with a different node ID, which
-		 * nothing here can check and so nothing here will
-		 * route on.
+		 * egress plan and not from the wire, and the peer has
+		 * claimed that node ID or none (a different one ended
+		 * the session above).
 		 */
 
-		if (tcpclv4NodeIdIsSet(claimed) &&
-				!tcpclv4NodeIdMatches(claimed, conn->dialNodeId))
-		{
-			writeMemoNote("[?] tcpclv4: peer claims an"
-				      " unauthenticated node ID that is not"
-				      " the one dialled; not routing to it;",
-					conn->peerName);
-			conn->routeNodeId[0] = '\0';
-		}
-		else
-		{
-			istrcpy(conn->routeNodeId, conn->dialNodeId,
-					sizeof(conn->routeNodeId));
-		}
+		istrcpy(conn->routeNodeId, conn->dialNodeId,
+				sizeof(conn->routeNodeId));
 	}
 	else if (e->cfg.eidPolicy == TCPCLV4_EIDPOL_NONE &&
 			tcpclv4NodeIdIsSet(claimed))

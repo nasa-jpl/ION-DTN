@@ -48,6 +48,16 @@ cannot collect another node's traffic by claiming to be it.  A node ID that is
 not a URI at all - no scheme, or a control character, space, NUL or non-ASCII
 octet in it - ends the session with "Contact Failure" (section 4.6).
 
+A session B<tcpclv4> opens is for the node it dialled: the one the egress
+plan routes to that address, or, for an outduct no plan cites, the bundle's
+proximate node.  If the peer's SESS_INIT gives some other node ID,
+B<tcpclv4> logs the address and both node IDs, ends the session with
+"Contact Failure", and counts the dial as failed, so that it backs off before
+dialling that node again.  It does so even when the certificate authenticates
+the other node ID: section 4.6 would let the session be established, but only
+as one to the node the peer names, which the bundles it was dialled for
+cannot use.
+
 Note two ION limits on the induct's command text: it is stored as an SDR
 string of at most 255 characters and is truncated past that, and it may
 contain at most 11 arguments including the duct name ION appends.  Keep

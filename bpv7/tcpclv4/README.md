@@ -89,6 +89,7 @@ reused for both directions, whether `tcpclv4` accepted it or opened it.
 | Reconnection backoff, contact timeout (§4.1) | implemented (randomized binary backoff, capped at 60 s, reset only by an established session) |
 | Session limit and "Busy" refusal (§6.1, §7.10) | implemented (`-L`, plus a per-address cap on concurrent negotiations) |
 | Peer node ID (§4.6) | any EID scheme; sessions are keyed on the node ID, not on an ipn node number; one that is not a URI ends the session |
+| Peer node ID other than the one dialled (§4.6) | session ended with `SESS_TERM` "Contact Failure" and the dial counted as failed, authenticated or not (the RFC permits either) |
 | NODE-ID authentication (§4.4.1, §4.4.4.3, §7.9) | implemented (`-E`); an unauthenticated node ID never attracts egress |
 | Network-level (DNS-ID / IPADDR-ID) authentication (§4.4.4.2) | implemented via the TLS hostname check; not separately configurable |
 | Certificate profile, key usage and EKU (§4.4.2, §4.4.4.1) | implemented; a certificate restricted to other purposes is refused, `-B` applies the §4.4.5 policy |
@@ -185,9 +186,21 @@ authenticated is never used to route bundles to the peer**: a session this
 node accepted is marked *inbound only* and will not be selected to carry
 bundles outward. A session this node opened keeps the node ID from its
 egress plan, which came from configuration rather than from the wire, so
-egress works even in plaintext - but if such a peer answers claiming a
-*different* node ID that cannot be authenticated, that session is dropped from
-egress selection too.
+egress works even in plaintext.
+
+A session this node opened is for the node it dialled: the one its egress
+plan routes to that address, or, for an outduct no plan cites, the bundle's
+proximate node. If the peer's `SESS_INIT` gives a *different* node ID,
+`tcpclv4` logs the address and both node IDs, ends the session with
+`SESS_TERM` "Contact Failure", and counts the dial as failed, so the
+reconnection backoff spaces out the next one. It does so whether or not the
+certificate authenticates the other node ID: §4.6 lets such a session be
+established, but only as one to the node the peer names, which the bundles it
+was dialled for cannot use. They would dial again, each time for another
+session to the other node, and keepalives would hold every one of those up
+for as long as idle termination (`-t`) is off. An authenticated node ID only
+tells the operator that the plan, rather than the peer, is wrong. A peer that
+gives no node ID keeps the plan's.
 
 Because `-n` is a decision not to authenticate the peer at all, it implies
 `-E none` unless `-E` is given explicitly - a NODE-ID in an unvalidated
@@ -445,6 +458,8 @@ tests/tcpclv4-unit-x509/         certificate decoding unit tests
 tests/tcpclv4-loopback/          single-node loopback over TLS (.optional)
 tests/tcpclv4-loopback-notls/    single-node plaintext loopback (.optional)
 tests/tcpclv4-nodeid/            NODE-ID authentication policy (.optional)
+tests/tcpclv4-wrongnode/         three nodes: a plan whose address reaches
+                               another node (.optional)
 tests/tcpclv4-certprofile/       certificate profile / key usage (.optional)
 tests/tcpclv4-revocation/        path validation against a CRL (.optional)
 tests/tcpclv4-bigbundle/         bundles past the acquisition window
@@ -589,6 +604,17 @@ on `PATH`.
   bundle gets through, while `-E prefer` keeps the session but marks the
   accepted side inbound only, so a merely claimed node ID cannot attract
   egress.
+- `tests/tcpclv4-wrongnode`: RFC 9174 §4.6, three nodes: node 1's plan routes
+  node 2 to the address where node 3 answers. In plaintext, while node 1
+  sends a bundle a second for 28 s, each session it dials must be ended at
+  once (node 3 sees every one end), its log must name the address and both
+  nodes, and the dials must back off (at most six, where the sender's own
+  pause would allow eight). Once the operator points the plan at node 2's
+  address, a bundle must reach node 2, in plaintext and again over TLS, where
+  node 3's certificate authenticates it as node 3 and that session is ended
+  all the same. Before, the session with node 3 was kept, and it stood for
+  node 2 when node 1 looked for a session to dial, so nothing reached node 2
+  even after the plan was corrected.
 
 The scripted `tcpclv4-*` tests are marked `.optional`: those over TLS need
 `openssl` to generate throwaway certificates, and the protocol and network
@@ -633,7 +659,7 @@ wording is deliberately stable:
 | `has more than one session to node` | two nodes dialled each other; senders settle on one and the other falls idle |
 | `no session took the bundle, will retry` | said once per run of refusals, not once per attempt |
 | `got a malformed node ID from` | the peer's `SESS_INIT` node ID is not a URI - no scheme, or a control character, space, NUL or non-ASCII octet in it - so it is refused with "Contact Failure" before it is anybody's identity or reaches this log (§4.6) |
-| `peer claims an unauthenticated node ID that is not the one dialled` | the session will not be used for egress (§7.9) |
+| `dialled ... at ..., but the peer there is ...` | a session this node opened reached another node than the one dialled, as the peer claims (`not authenticated`) or as its certificate proves (`authenticated`); the session is ended with "Contact Failure" and the dial backs off (§4.6). The plan routes the node to the wrong address |
 | `peer's certificate is not valid for this role` | its extended key usage leaves out the purpose this handshake needs (§4.4.2); the session is refused |
 | `peer's certificate carries no extended key usage` | unrestricted, so usable, but not the profile §4.4.2 asks for |
 | `peer's certificate carries no id-kp-bundleSecurity` | usable, but does not say it is for TCPCL (§4.4.5); refused under `-B require` |

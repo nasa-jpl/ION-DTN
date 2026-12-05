@@ -305,6 +305,7 @@ tests/tcpclv4-*/client*.out
 tests/tcpclv4-*/probe.out
 tests/tcpclv4-*/asan.*
 tests/tcpclv4-*/ubsan.*
+tests/tcpclv4-*/node[0-9]/
 
 # Produced test support
 tests/retest

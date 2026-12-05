@@ -217,6 +217,8 @@ typedef struct Tcpclv4Conn
 	char peerNodeId[TCPCLV4_MAX_NODEID_LEN]; /* What the peer claims. */
 	/* From the egress plan; empty when we accepted. */
 	char dialNodeId[TCPCLV4_MAX_NODEID_LEN];
+	/* The outduct name dialled; empty when we accepted. */
+	char dialDuct[TCPCLV4_MAX_HOST_LEN];
 	/* Node this session may carry bundles to; empty means inbound only. */
 	char routeNodeId[TCPCLV4_MAX_NODEID_LEN];
 	int  peerAuthenticated;	  /* Certificate chain validated. */
