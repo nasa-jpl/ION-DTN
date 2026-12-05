@@ -65,7 +65,10 @@ reused for both directions, whether `tcpclv4` accepted it or opened it.
 - **Termination** (§6): `SESS_TERM` with the REPLY flag exchanged on shutdown,
   no new transfer begun once one has been sent, and optional idle session
   termination (`-t`).  A connection arriving past the session limit (`-L`) is
-  told `SESS_TERM` "Busy" rather than simply dropped.
+  told `SESS_TERM` "Busy" rather than simply dropped.  Stopping `tcpclv4`
+  doesn't wait for a peer that doesn't answer: it interrupts a dial under way
+  and cuts short a sender's pause before its next try, since `bpStop` kills a
+  convergence layer that hasn't ended 5 s after it was asked to.
 
 ## Conformance to RFC 9174
 
@@ -521,7 +524,7 @@ on `PATH`.
   peer (`peer.py`) that speaks the protocol on a plaintext socket. The bp
   test tools can drive the happy path and no more: they cannot send a
   `MSG_REJECT`, refuse a transfer, stall part way through negotiation or
-  leave a connection unanswered. Twelve phases, each asserting both what went
+  leave a connection unanswered. Thirteen phases, each asserting both what went
   over the wire and what `tcpclv4` wrote to `ion.log`: an inbound
   `MSG_REJECT` is reported and never reflected (§5.1.2) while one naming
   `XFER_SEGMENT` ends the session; a transfer refused as "Completed" counts
@@ -546,7 +549,9 @@ on `PATH`.
   node's own refusals as refused, and a transfer cut short as cancelled.
   Phase 12 checks with `ss` that a session uses the congestion control `-G`
   names, and that a name the kernel lacks stops the daemon at start-up
-  (Linux only).
+  (Linux only). Phase 13 stops ION while `tcpclv4` dials a peer whose full
+  accept queue drops every SYN, and checks that `tcpclv4` ends of itself
+  rather than being killed 5 s after `bpStop`'s SIGTERM (Linux only).
 - `tests/tcpclv4-bigbundle`: reception in bounded memory: a 4 MB bundle
   through a 64 KiB acquisition window (sixty-four windows, one acquisition)
   arrives byte for byte; a bundle past the peer's Transfer MRU never goes on

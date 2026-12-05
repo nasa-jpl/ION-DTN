@@ -677,7 +677,7 @@ int tcpclv4EngineSendTo(Tcpclv4Engine *e, const char *nodeId,
 	pthread_mutex_lock(&e->mutex);
 	for (;;)
 	{
-		if (!TCPCLV4_GET(e->running))
+		if (!TCPCLV4_GET(e->running) || e->releasing)
 		{
 			pthread_mutex_unlock(&e->mutex);
 			return -1;

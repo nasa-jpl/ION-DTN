@@ -46,6 +46,9 @@
 #  12  -G              a session uses the TCP congestion control named
 #                      with -G, and a name the kernel lacks stops the
 #                      daemon at start-up (Linux only).
+#  13  stop            a stop interrupts a dial to a peer that does not
+#                      answer, so tcpclv4 ends before bpStop kills it
+#                      (Linux only).
 #
 # Phases 2 and 8 to 10 also check the counts each session logs as it
 # ends: failed and sent, refused, delivered and cancelled transfers.
@@ -595,6 +598,54 @@ else
     else
         fail "the refusal was not reported in the log."
     fi
+    stop_node
+fi
+
+# --- Phase 13: a stop interrupts a dial ---------------------------------
+# bpStop sends tcpclv4 SIGTERM and kills it if it has not ended 5 s
+# later, and a CLA killed while another of its threads holds the SDR
+# transaction can wedge the node.  The peer here never answers a dial:
+# its accept queue is full, so the kernel drops each SYN, and the dial
+# would hang in connect() for some two minutes.
+echo
+echo "Phase 13: a stop interrupts a dial to a peer that does not answer..."
+if [ "$(uname -s)" != Linux ] || ! command -v ss >/dev/null 2>&1; then
+    echo "  SKIP: needs Linux and ss."
+else
+    python3 "$PEER" silent "$PEER_PORT" 60 > peer.out 2>peer.err &
+    PEER_JOB=$!
+    start_node "tcpclv4 -T none -E none" || { stop_node; exit 1; }
+    bpsendfile ipn:1.1 ipn:2.1 sendfile >/dev/null 2>&1
+
+    # True once a sender's connect() to the peer is under way.
+    # shellcheck disable=SC2317
+    dialling()
+    {
+        [ "$(ss -Htn state syn-sent "( dport = :$PEER_PORT )" |
+            wc -l)" -ge 1 ]
+    }
+
+    if waitForPredicate dialling 10000 200 2>/dev/null; then
+        pass "the node is dialling a peer that does not answer."
+        _t0=$(date +%s)
+        bpadmin . >/dev/null 2>&1
+        _secs=$(($(date +%s) - _t0))
+        if grep -q "not responding to SIGTERM" ion.log; then
+            fail "tcpclv4 was killed: it did not end within 5 s of \
+SIGTERM (bpStop took ${_secs} s)."
+        elif grep -q "tcpclv4 duct has ended" ion.log; then
+            pass "tcpclv4 ended within 5 s of SIGTERM (bpStop took \
+${_secs} s)."
+        else
+            fail "tcpclv4 did not report its end (bpStop took ${_secs} s)."
+            tail -10 ion.log
+        fi
+    else
+        fail "the node never dialled the peer, or the dial did not hang."
+        sed 's/^/    peer: /' peer.out peer.err
+    fi
+    kill "$PEER_JOB" 2>/dev/null
+    wait "$PEER_JOB" 2>/dev/null
     stop_node
 fi
 

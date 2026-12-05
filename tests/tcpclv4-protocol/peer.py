@@ -669,6 +669,25 @@ def cmd_listen(port, seconds):
     return 0
 
 
+def cmd_silent(port, seconds):
+    """A peer that never answers a dial, as one that is down would not.
+
+    The listener's backlog is the least the kernel allows, and one
+    connection of its own, never accepted, fills it; the kernel then
+    drops every SYN to the port, so a dial hangs in connect() until the
+    kernel gives up on it some two minutes later."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", port))
+    listener.listen(0)
+    filler = socket.create_connection(("127.0.0.1", port), timeout=5)
+    result("silent", "ready")
+    time.sleep(seconds)
+    filler.close()
+    listener.close()
+    return 0
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -694,6 +713,8 @@ def main(argv):
             return cmd_empty(argv[2], int(argv[3]))
         if command == "listen":
             return cmd_listen(int(argv[2]), int(argv[3]))
+        if command == "silent":
+            return cmd_silent(int(argv[2]), int(argv[3]))
         if command == "oversize":
             return cmd_oversize(argv[2], int(argv[3]), argv[4], int(argv[5]))
         if command == "cutshort":

@@ -478,6 +478,24 @@ static void txDone(void *user, SdrObject bundle, int succeeded)
 }
 
 /*
+ * Wait seconds before the next bundle, or less if the outduct is
+ * stopped meanwhile: a stop joins the sender, and bpStop kills a CLA
+ * that has not ended 5 s after it was asked to.
+ */
+
+static void pauseSender(Tcpclv4Neighbor *nb, int seconds)
+{
+	int tenths;
+
+	for (tenths = 10 * seconds;
+			tenths > 0 && !sm_SemEnded(nb->vduct->semaphore);
+			tenths--)
+	{
+		microsnooze(100000);
+	}
+}
+
+/*
  * Drain one tcpclv4 outduct, handing each bundle to the session to the
  * neighbour (opening one on demand, or reusing an accepted one).
  * The hand-off does not wait for the bundle to be written, let alone
@@ -566,8 +584,10 @@ static void *senderThread(void *parm)
 		}
 
 		refusals++;
-		snooze(refusals < TCPCLV4_RETRY_MAX_SEC ? refusals :
-							  TCPCLV4_RETRY_MAX_SEC);
+		pauseSender(nb,
+				refusals < TCPCLV4_RETRY_MAX_SEC ?
+						refusals :
+						TCPCLV4_RETRY_MAX_SEC);
 	}
 
 	nb->vduct->hasThread = 0;
@@ -860,6 +880,13 @@ int main(int argc, char *argv[])
 
 	pthread_mutex_unlock(&NeighborsMutex);
 
+	/*
+	 * A sender may be dialling a peer that does not answer, or
+	 * waiting for a session that is coming up.  SIGTERM's handler
+	 * only notes the stop, which is under way.
+	 */
+
+	tcpclv4EngineReleaseSenders(Engine, SIGTERM);
 	for (nb = Neighbors; nb != NULL; nb = nb->next)
 	{
 		if (nb->hasSender)

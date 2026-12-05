@@ -26,6 +26,7 @@
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1092,6 +1093,91 @@ Tcpclv4Engine *tcpclv4EngineStart(const Tcpclv4Config *cfg,
 }
 
 /*
+ * A sender thread in a dial, on the engine's list of them while it
+ * connects, so that tcpclv4EngineReleaseSenders can interrupt it.
+ */
+
+typedef struct Tcpclv4Dialer
+{
+	pthread_t	      thread;
+	struct Tcpclv4Dialer *next;
+} Tcpclv4Dialer;
+
+/*
+ * Put the calling thread on the list of those dialling, unless the
+ * senders have been released.  Returns 0 if it may dial.
+ */
+
+static int beginDial(Tcpclv4Engine *e, Tcpclv4Dialer *self)
+{
+	pthread_mutex_lock(&e->mutex);
+	if (e->releasing)
+	{
+		pthread_mutex_unlock(&e->mutex);
+		return -1;
+	}
+
+	self->thread = pthread_self();
+	self->next = e->dialers;
+	e->dialers = self;
+	pthread_mutex_unlock(&e->mutex);
+	return 0;
+}
+
+/*
+ * Take the calling thread off that list.  Returns -1 if the senders
+ * were released meanwhile: the connect may have been interrupted, and
+ * its outcome tells nothing about the peer.
+ */
+
+static int endDial(Tcpclv4Engine *e, Tcpclv4Dialer *self)
+{
+	Tcpclv4Dialer **link;
+	int		released;
+
+	pthread_mutex_lock(&e->mutex);
+	for (link = &e->dialers; *link != NULL; link = &(*link)->next)
+	{
+		if (*link == self)
+		{
+			*link = self->next;
+			break;
+		}
+	}
+
+	released = e->releasing;
+	pthread_mutex_unlock(&e->mutex);
+	return released ? -1 : 0;
+}
+
+void tcpclv4EngineReleaseSenders(Tcpclv4Engine *e, int signum)
+{
+	Tcpclv4Dialer *d;
+
+	if (e == NULL)
+	{
+		return;
+	}
+
+	pthread_mutex_lock(&e->mutex);
+	e->releasing = 1;
+	pthread_cond_broadcast(&e->cond);
+	while (e->dialers != NULL)
+	{
+		for (d = e->dialers; d != NULL; d = d->next)
+		{
+			oK(pthread_kill(d->thread, signum));
+		}
+
+		pthread_mutex_unlock(&e->mutex);
+		microsnooze(100000);
+		pthread_mutex_lock(&e->mutex);
+	}
+
+	pthread_mutex_unlock(&e->mutex);
+}
+
+/*
  * Open a session to a peer, honouring the reconnection backoff of
  * RFC 9174 4.1.  Returns 0 when a session attempt was started, -1
  * otherwise.
@@ -1099,13 +1185,14 @@ Tcpclv4Engine *tcpclv4EngineStart(const Tcpclv4Config *cfg,
 
 int tcpclv4OpenSession(Tcpclv4Engine *e, const char *nodeId, const char *ductName)
 {
-	Tcpclv4Dial *dial;
-	Tcpclv4Conn *conn;
-	char	     spec[TCPCLV4_MAX_HOST_LEN + 16];
-	char	     host[TCPCLV4_MAX_HOST_LEN];
-	int	     port = e->cfg.port;
-	int	     sock = -1;
-	int	     result;
+	Tcpclv4Dial  *dial;
+	Tcpclv4Conn  *conn;
+	Tcpclv4Dialer self;
+	char	      spec[TCPCLV4_MAX_HOST_LEN + 16];
+	char	      host[TCPCLV4_MAX_HOST_LEN];
+	int	      port = e->cfg.port;
+	int	      sock = -1;
+	int	      result;
 
 	pthread_mutex_lock(&e->mutex);
 
@@ -1164,8 +1251,23 @@ int tcpclv4OpenSession(Tcpclv4Engine *e, const char *nodeId, const char *ductNam
 	}
 
 	istrcpy(spec, ductName, sizeof(spec));
+	if (beginDial(e, &self) < 0)
+	{
+		return -1;
+	}
+
 	result = itcp_connect_dualstack(spec, (unsigned short) e->cfg.port,
 			&sock, NULL);
+	if (endDial(e, &self) < 0)
+	{
+		if (result == 1)
+		{
+			closesocket(sock);
+		}
+
+		return -1;
+	}
+
 	if (result < 1)
 	{
 		pthread_mutex_lock(&e->mutex);

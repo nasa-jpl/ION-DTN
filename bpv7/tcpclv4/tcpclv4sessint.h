@@ -398,6 +398,11 @@ struct Tcpclv4Engine
 	/* Clock thread scratch, maxSessions + TCPCLV4_BUSY_SLACK entries. */
 	Tcpclv4Tick *ticks;
 	unsigned int randState; /* Backoff randomization (4.1). */
+
+	/* Senders must give up; under mutex. */
+	int		      releasing;
+	/* Threads in a dial; under mutex. */
+	struct Tcpclv4Dialer *dialers;
 };
 
 /* *       *       tcpclv4io.c: session I/O        *       *       * */
