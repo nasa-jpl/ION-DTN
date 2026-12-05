@@ -1,0 +1,272 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026 Sebastian Jennen
+#
+# Loopback test for the TCPCLv4 CLA (tcpclv4), RFC 9174 over TLS.
+#
+# A single ION node sends to itself over TCPCLv4 and exercises: the
+# contact header / TLS / SESS_INIT establishment sequence with full
+# certificate validation and RFC 9174 4.4.4.3 NODE-ID authentication, a
+# single segment transfer, a multi-segment transfer (a bundle larger than
+# the default 64 KiB Segment MRU), multiple streamed bundles, KEEPALIVE on
+# an idle session, and a graceful SESS_TERM exchange on shutdown.
+#
+# The certificate is self-signed and is also handed to the daemon as its
+# own trust anchor (-C), so the chain really is validated rather than
+# waved through with -n; it carries an id-on-bundleEID otherName naming
+# ipn:1.0, which is what lets the node ID be authenticated.
+#
+# Requires openssl plus the standard bp test tools.
+#
+
+# Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
+trap 'killm f >/dev/null 2>&1' EXIT
+
+TCP_PORT="${TCPCLV4_PORT:-4756}"
+TCPDUCT="127.0.0.1:${TCP_PORT}"
+CONFIGDIR="./config"
+
+# ION stores an induct's command as an SDR string, capped at MAX_SDRSTRING
+# (255) characters, and truncates silently past that.  Three absolute
+# certificate paths under a deep source tree overrun it and the daemon then
+# fails to open a half-a-path, so keep the credentials somewhere short.
+CERTDIR="${TMPDIR:-/tmp}/tcpclv4-test"
+CERT="$CERTDIR/n.pem"
+KEY="$CERTDIR/n.key"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing the TCPCLv4 CLA (session establishment over TLS,"
+echo "         segmentation, multiple bundles, keepalive, termination)."
+echo
+echo "########################################"
+
+FAIL=0
+fail() { echo "FAILURE: $1"; FAIL=1; }
+
+# Wait for a delivered copy of $1 rather than sleeping a fixed span:
+# loopback delivery takes a fraction of a second, where the fixed waits
+# this replaces were five to eight of them.  $2 caps the wait in seconds
+# (default 6).  $3, when given, is a marker in ion.log meaning the bundle
+# is not coming, so a phase that expects a refusal need not wait the cap
+# out.
+await_file()
+{
+    _af_src="$1"
+    _af_marker="${3:-}"
+    waitForPredicate _af_done $((${2:-6} * 1000)) 100 2>/dev/null
+    [ -f testfile1 ] && cmp -s "$_af_src" testfile1
+}
+
+# True once the copy is complete, or the marker says it is not coming.
+# It is called through waitForPredicate.
+# shellcheck disable=SC2317
+_af_done()
+{
+    { [ -f testfile1 ] && cmp -s "$_af_src" testfile1; } ||
+        { [ -n "$_af_marker" ] &&
+            grep -q "$_af_marker" ion.log 2>/dev/null; }
+}
+
+for t in tcpclv4 openssl bpsendfile bprecvfile bpdriver bpcounter; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+echo "Killing old ION..."
+killm f >/dev/null 2>&1
+pkill -9 -x tcpclv4 2>/dev/null
+./cleanup 2>/dev/null
+sleep 1
+rm -f ion.log testfile* sendfile bigfile counter.out
+rm -rf "$CERTDIR"
+mkdir -p "$CERTDIR" || { echo "SKIP: cannot create $CERTDIR."; exit 2; }
+
+echo "Generating self-signed certificate with a NODE-ID..."
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -keyout "$KEY" -out "$CERT" -days 1 -nodes -subj "/CN=localhost" \
+    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,\
+otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:1.0" \
+    -addext "extendedKeyUsage=serverAuth,clientAuth,1.3.6.1.5.5.7.3.35" \
+    >/dev/null 2>&1
+if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
+    echo "SKIP: could not generate a certificate (openssl 1.1.1+ needed"
+    echo "      for -addext)."
+    exit 2
+fi
+if ! openssl x509 -in "$CERT" -outform DER 2>/dev/null |
+        od -A n -t x1 | tr -d ' \n' | grep -q '06082b0601050507080b'; then
+    echo "SKIP: openssl did not encode the id-on-bundleEID otherName."
+    exit 2
+fi
+
+sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|CERT|${CERT}|g" -e "s|KEY|${KEY}|g" \
+    "${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
+
+# Fail loudly rather than let ION truncate or refuse the command.  ION
+# stores it as an SDR string (255 chars) and its spawn helper accepts at
+# most 11 arguments, the duct name ION appends included.
+CMD=$(sed -n "s/^a induct .*'\(.*\)'$/\1/p" \
+    "${CONFIGDIR}/loopback_runtime.bprc")
+CMDLEN=$(printf '%s' "$CMD" | wc -c)
+CMDARGS=$(printf '%s' "$CMD" | wc -w)
+if [ "$CMDLEN" -gt 255 ]; then
+    echo "SKIP: induct command is ${CMDLEN} chars, over ION's 255-char"
+    echo "      SDR string limit; run from a shorter path."
+    exit 2
+fi
+if [ "$((CMDARGS + 1))" -gt 11 ]; then
+    echo "SKIP: induct command has $((CMDARGS + 1)) arguments (the duct"
+    echo "      name included), over ION's limit of 11."
+    exit 2
+fi
+sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+    "${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+echo "Starting ION..."
+ionadmin "${CONFIGDIR}/loopback.ionrc"
+sleep 1
+bpadmin "${CONFIGDIR}/loopback_runtime.bprc"
+
+echo "Waiting for the TCPCLv4 CLA daemon to start..."
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if pgrep -x tcpclv4 >/dev/null; then
+        echo "TCPCLv4 CLA daemon is running."
+        break
+    fi
+    sleep 1
+done
+sleep 2
+
+if ! pgrep -x tcpclv4 >/dev/null; then
+    echo "ERROR: TCPCLv4 CLA daemon did not start."
+    tail -30 ion.log 2>/dev/null
+    ionstop; killm f
+    exit 1
+fi
+
+# --- Phase 1: single-segment transfer ----------------------------------
+echo "Phase 1: single-segment file..."
+dd if=/dev/urandom of=sendfile bs=64 count=1 2>/dev/null
+rm -f testfile*
+bprecvfile ipn:1.2 & RP=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 sendfile
+await_file sendfile 6
+if [ -f testfile1 ] && cmp -s sendfile testfile1; then
+    echo "  PASS: single-segment bundle delivered."
+else
+    fail "single-segment bundle not delivered."
+fi
+kill $RP 2>/dev/null; wait $RP 2>/dev/null
+
+# --- Phase 2: session establishment, TLS and NODE-ID -------------------
+echo "Phase 2: session established with TLS and an authenticated node ID..."
+if grep -q "tcpclv4 session established" ion.log; then
+    echo "  PASS: TCPCL session established."
+else
+    fail "no established session logged."
+fi
+if grep "session established" ion.log | grep -q "no TLS"; then
+    fail "session did not negotiate TLS."
+else
+    echo "  PASS: session negotiated TLS."
+fi
+# RFC 9174 4.4.4.3: the certificate NODE-ID must authenticate the node ID
+# the peer claims in its SESS_INIT, and only then may the session carry
+# bundles outward (RFC 9174 7.9).
+if grep "session established" ion.log | grep -q "node ID authenticated"; then
+    echo "  PASS: peer node ID authenticated from the certificate."
+else
+    fail "peer node ID was not authenticated ($(grep -o \
+        'session established.*' ion.log | tail -1))."
+fi
+if grep "session established" ion.log | grep -q "bidirectional"; then
+    echo "  PASS: session usable in both directions."
+else
+    fail "session not marked bidirectional."
+fi
+
+# --- Phase 3: multi-segment transfer (200 KB > 64 KiB Segment MRU) -----
+echo "Phase 3: multi-segment file (~200 KB, default Segment MRU 64 KiB)..."
+dd if=/dev/urandom of=bigfile bs=200000 count=1 2>/dev/null
+rm -f testfile*
+bprecvfile ipn:1.2 & RP=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 bigfile
+await_file bigfile 10
+if [ -f testfile1 ] && cmp -s bigfile testfile1; then
+    echo "  PASS: multi-segment bundle reassembled."
+else
+    fail "multi-segment bundle not reassembled."
+fi
+kill $RP 2>/dev/null; wait $RP 2>/dev/null
+
+# --- Phase 4: multiple streamed bundles --------------------------------
+echo "Phase 4: 50 streamed bundles..."
+bpcounter ipn:1.2 50 > counter.out 2>&1 & CP=$!
+sleep 1
+bpdriver 50 ipn:1.1 ipn:1.2 -1024 >/dev/null 2>&1
+n=0
+while [ $n -lt 30 ] && kill -0 "$CP" 2>/dev/null; do
+    sleep 1
+    n=$((n + 1))
+done
+kill -9 $CP 2>/dev/null
+if grep -q "bundles received: 50" counter.out; then
+    echo "  PASS: 50 bundles received."
+else
+    fail "did not receive 50 bundles ($(grep -o 'received: [0-9]*' \
+        counter.out | tail -1))."
+fi
+
+# --- Phase 5: idle session survives on KEEPALIVEs ----------------------
+# The negotiated keepalive is 5 s (-K 5); an idle session must still be
+# usable well past twice that, which it is only if KEEPALIVEs flow.
+echo "Phase 5: idle session kept alive (negotiated interval 5 s)..."
+sleep 14
+rm -f testfile*
+bprecvfile ipn:1.2 & RP=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 sendfile
+await_file sendfile 6
+if [ -f testfile1 ] && cmp -s sendfile testfile1; then
+    echo "  PASS: session survived an idle period."
+else
+    fail "session did not survive an idle period."
+fi
+kill $RP 2>/dev/null; wait $RP 2>/dev/null
+if grep -q "tcpclv4 session timed out" ion.log; then
+    fail "session timed out while idle."
+fi
+
+# --- Phase 6: graceful SESS_TERM on shutdown ---------------------------
+# One daemon owns both ends of the loopback session, so stopping it sends
+# a SESS_TERM on each established session and the peer end replies.
+echo "Phase 6: graceful SESS_TERM..."
+pkill -TERM -x tcpclv4 2>/dev/null
+sleep 3
+if grep -q "tcpclv4 sending SESS_TERM" ion.log; then
+    echo "  PASS: SESS_TERM sent on shutdown."
+else
+    fail "no SESS_TERM observed on shutdown."
+fi
+
+echo "Cleaning up..."
+pkill -9 -x tcpclv4 2>/dev/null
+sleep 1
+ionstop
+sleep 1
+killm f
+
+rm -f testfile* sendfile bigfile counter.out bpdriverAduFile bpacq.*
+rm -rf "$CERTDIR"
+rm -f "${CONFIGDIR}/loopback_runtime.bprc" "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+exit $FAIL

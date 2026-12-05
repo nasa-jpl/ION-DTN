@@ -1,0 +1,321 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026 Sebastian Jennen
+#
+# Wrong-node test for the TCPCLv4 CLA (tcpclv4).
+#
+# Node 1's egress plan routes node 2 to an address where node 3 answers.
+# A session tcpclv4 dials is for the node the plan names; a peer whose
+# SESS_INIT gives another node ID may have its session established (RFC
+# 9174 4.6), but only as one to that node, which the plan cannot use.
+#
+# Until this was fixed, node 1 kept such a session.  It carried nothing
+# for node 2, yet it stood for node 2 when node 1 looked for a session to
+# dial: held up by keepalives (idle termination is off by default), it
+# kept every later dial to node 2 from happening, so every bundle for
+# node 2 was declined for as long as node 1 ran, even once the operator
+# had pointed the plan at node 2's address.
+#
+# Three phases, three nodes each:
+#
+#   1. Plaintext, so node 3's node ID is only a claim, for SEND_SECS
+#      seconds of a bundle a second.  Node 1 must log the address and
+#      both node IDs and end each session at once (node 3 sees every one
+#      end), and count each dial as failed, so that the dial backoff
+#      spaces out the next.  With the backoff, a dial comes no sooner
+#      than 0, 1, 3, 6, 10, 17 and 32 s after the first, so at most six
+#      fit in 28 s; without it, the sender's own pause after a refusal
+#      (1 s, then 2, 3, 4 and 5 s) lets eight in.
+#   2. Plaintext again: once the operator points the plan at node 2's
+#      address, a bundle reaches node 2.
+#   3. TLS, each node's certificate carrying its NODE-ID, so node 1
+#      authenticates node 3 as node 3.  That session is ended too, and
+#      node 2 is reached once the plan points at it.
+#
+# Requires openssl (1.1.1+ for -addext) plus the standard bp test tools.
+#
+
+# Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
+trap 'killm f >/dev/null 2>&1' EXIT
+
+HERE=$PWD
+export ION_NODE_LIST_DIR="$HERE"
+
+PORT1="${TCPCLV4_PORT:-4766}"        # node 1's induct
+PORT2="${TCPCLV4_PEER_PORT:-4767}"   # node 2's induct
+PORT3="${TCPCLV4_WRONG_PORT:-4768}"  # node 3's, node 1's plan for node 2
+SEND_SECS=28
+MAX_DIALS=6
+CONFIGDIR="./config"
+
+# Short path: ION caps an induct command at 255 characters.
+CERTDIR="${TMPDIR:-/tmp}/tcpclv4-wrongnode"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing that tcpclv4 ends a session it dialled whose peer"
+echo "         is not the node its plan names, backs off redialling, and"
+echo "         reaches the right node once the plan is corrected."
+echo
+echo "########################################"
+
+FAIL=0
+fail() { echo "FAILURE: $1"; FAIL=1; }
+pass() { echo "  PASS: $1"; }
+
+for t in tcpclv4 openssl ionadmin bpadmin ipnadmin killm bpsource \
+        bprecvfile; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+echo "Killing old ION..."
+./cleanup
+sleep 1
+
+# One self-signed certificate per node, each naming its node in an
+# id-on-bundleEID otherName (RFC 9174 4.4.1), and one file of all three
+# that every node trusts.
+rm -rf "$CERTDIR"
+mkdir -p "$CERTDIR" || { echo "SKIP: cannot create $CERTDIR."; exit 2; }
+echo "Generating a certificate with a NODE-ID for each node..."
+for n in 1 2 3; do
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$CERTDIR/$n.key" -out "$CERTDIR/$n.pem" -days 1 -nodes \
+        -subj "/CN=node$n" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,\
+otherName:1.3.6.1.5.5.7.8.11;IA5:ipn:$n.0" \
+        -addext "extendedKeyUsage=serverAuth,clientAuth,1.3.6.1.5.5.7.3.35" \
+        >/dev/null 2>&1
+    if [ ! -f "$CERTDIR/$n.pem" ] || [ ! -f "$CERTDIR/$n.key" ]; then
+        echo "SKIP: could not generate a certificate (openssl 1.1.1+"
+        echo "      needed for -addext)."
+        exit 2
+    fi
+    if ! openssl x509 -in "$CERTDIR/$n.pem" -outform DER 2>/dev/null |
+            od -A n -t x1 | tr -d ' \n' | grep -q '06082b0601050507080b'
+    then
+        echo "SKIP: openssl did not encode the id-on-bundleEID otherName."
+        exit 2
+    fi
+    cat "$CERTDIR/$n.pem" >> "$CERTDIR/ca.pem"
+done
+
+# clicmd <plain|tls> <node>: node n's tcpclv4 command line.  Neither
+# gives -t, so idle sessions are never ended: the default.
+clicmd()
+{
+    if [ "$1" = plain ]; then
+        echo "tcpclv4 -T none"
+    else
+        echo "tcpclv4 -c $CERTDIR/$2.pem -k $CERTDIR/$2.key -C $CERTDIR/ca.pem"
+    fi
+}
+
+# subst <template> <node> <mode>: a config template with this run's
+# values.
+subst()
+{
+    sed -e "s|NODE|$2|g" -e "s|PORT1|${PORT1}|g" -e "s|PORT2|${PORT2}|g" \
+        -e "s|PORT3|${PORT3}|g" -e "s|CLICMD|$(clicmd "$3" "$2")|g" "$1"
+}
+
+# setup <mode>: each node's configuration, from the templates.
+setup()
+{
+    rm -rf node1 node2 node3 ion_nodes
+    for n in 1 2 3; do
+        mkdir -p "node$n"
+        subst "${CONFIGDIR}/node.ionconfig" $n "$1" > "node$n/node.ionconfig"
+        subst "${CONFIGDIR}/node.ionrc" $n "$1" > "node$n/node.ionrc"
+        subst "${CONFIGDIR}/node$n.bprc" $n "$1" > "node$n/node.bprc"
+    done
+    subst "${CONFIGDIR}/node1.ipnrc" 1 "$1" > node1/node.ipnrc
+    subst "${CONFIGDIR}/repoint.bprc" 1 "$1" > node1/repoint.bprc
+
+    # Fail loudly rather than let ION truncate the command.
+    _su_len=$(clicmd "$1" 1 | wc -c)
+    if [ "$_su_len" -gt 255 ]; then
+        echo "SKIP: induct command is ${_su_len} chars, over ION's 255-char"
+        echo "      SDR string limit; run from a shorter TMPDIR."
+        exit 2
+    fi
+}
+
+start_node()
+{
+    (
+        cd "node$1" || exit 1
+        ionadmin node.ionrc >/dev/null
+        ionadmin ../config/global.ionrc >/dev/null
+        bpadmin node.bprc >/dev/null
+        [ -f node.ipnrc ] && ipnadmin node.ipnrc >/dev/null
+    )
+}
+
+# await_node <n>: until node n's forwarder and tcpclv4 are running.
+await_node()
+{
+    waitForLog "ipnfw is running" "node$1/ion.log" 10000 2>/dev/null &&
+        waitForLog "tcpclv4 is running" "node$1/ion.log" 10000 2>/dev/null
+}
+
+# start_all <mode>: nodes 3, 2 and 1, and a receiver on node 2.
+start_all()
+{
+    setup "$1"
+    for n in 3 2 1; do
+        start_node $n
+        if ! await_node $n; then
+            echo "ERROR: node $n did not start."
+            tail -20 "node$n/ion.log" 2>/dev/null
+            ./cleanup
+            exit 1
+        fi
+    done
+
+    (cd node2 && exec bprecvfile ipn:2.1) &
+    RP=$!
+}
+
+# stop_all: each node's BP first, so that tcpclv4 ends as it would in
+# service.
+stop_all()
+{
+    kill "$RP" 2>/dev/null
+    wait "$RP" 2>/dev/null
+    for n in 1 2 3; do
+        (cd "node$n" && bpadmin . >/dev/null 2>&1)
+    done
+    killm f >/dev/null 2>&1
+    sleep 1
+}
+
+# send: one bundle from node 1 to node 2.
+i=0
+send()
+{
+    i=$((i + 1))
+    (cd node1 && bpsource ipn:2.1 "for node 2, $i" -t600 >/dev/null 2>&1)
+}
+
+# send_for <seconds>: a bundle a second.
+send_for()
+{
+    _sf_end=$(($(date +%s) + $1))
+    while [ "$(date +%s)" -lt "$_sf_end" ]; do
+        send
+        sleep 1
+    done
+}
+
+# send_until_received <seconds>: a bundle a second until node 2 has one.
+send_until_received()
+{
+    _sr_end=$(($(date +%s) + $1))
+    while [ "$(date +%s)" -lt "$_sr_end" ]; do
+        [ -f node2/testfile1 ] && return 0
+        send
+        sleep 1
+    done
+
+    [ -f node2/testfile1 ]
+}
+
+# The memo node 1 writes as it ends a session to the wrong node.
+WRONG="dialled ipn:2\.0 at 127\.0\.0\.1:${PORT3}, but the peer there is \
+ipn:3\.0"
+
+# repoint <mode>: the operator corrects the plan; a bundle must then
+# reach node 2.
+repoint()
+{
+    echo "   The operator points the plan for node 2 at node 2's address..."
+    (cd node1 && bpadmin repoint.bprc >/dev/null 2>&1)
+    if send_until_received 40; then
+        pass "a bundle reached node 2 once the plan named its address."
+    else
+        fail "no bundle reached node 2 in 40 s after the plan was corrected."
+        grep "tcpclv4" node1/ion.log | tail -20 | sed 's/^/      | /'
+    fi
+    if grep "session established with '127.0.0.1' (node 'ipn:2.0'" \
+            node1/ion.log | grep -q "$1"; then
+        pass "node 1's session with node 2 is $1."
+    else
+        fail "node 1 has no session with node 2 that is $1."
+    fi
+}
+
+# --- Phase 1: a merely claimed node ID; ended, dials backed off ---------
+echo "Phase 1: plaintext; node 3 claims to be node 3, not node 2..."
+start_all plain
+echo "   Node 1 sends a bundle a second to ipn:2.1 for ${SEND_SECS} s..."
+send_for "$SEND_SECS"
+
+wrong=$(grep -c "$WRONG (not authenticated)" node1/ion.log)
+opened=$(grep -c "session established" node1/ion.log)
+dials=$((wrong + opened))
+if [ "$wrong" -ge 1 ] && [ "$opened" -eq 0 ]; then
+    pass "node 1 named the address and both nodes, for all $dials dials."
+else
+    fail "of $dials dials, $wrong were found to reach node 3, not node 2."
+    grep "tcpclv4" node1/ion.log | sed 's/^/      | /'
+fi
+
+# Read node 3's log a little after node 1's, so that every session node 1
+# has counted has had time to end there.
+sleep 2
+ended=$(grep -c "session ended with" node3/ion.log)
+if [ "$dials" -ge 1 ] && [ "$ended" -ge "$dials" ]; then
+    pass "node 3 saw every session dialled end ($ended)."
+else
+    fail "node 3 saw $ended sessions end of $dials dialled."
+fi
+
+if [ "$dials" -le "$MAX_DIALS" ]; then
+    pass "$dials dials in ${SEND_SECS} s (backed off: at most ${MAX_DIALS})."
+else
+    fail "$dials dials in ${SEND_SECS} s; backed off, at most ${MAX_DIALS}."
+fi
+stop_all
+
+# --- Phase 2: the plan corrected, node 2 is reached ---------------------
+echo "Phase 2: plaintext; the plan is corrected..."
+start_all plain
+send_for 4
+if grep -q "$WRONG (not authenticated)" node1/ion.log; then
+    pass "node 1 found node 3 at the plan's address."
+else
+    fail "node 1 did not find node 3 at the plan's address."
+fi
+repoint "no TLS"
+stop_all
+
+# --- Phase 3: an authenticated node ID --------------------------------
+echo "Phase 3: TLS; node 3's certificate proves it is node 3..."
+start_all tls
+send_for 4
+if grep -q "$WRONG (authenticated)" node1/ion.log; then
+    pass "node 1 found node 3, authenticated, at the plan's address."
+else
+    fail "node 1 did not report node 3 as authenticated there."
+    grep "tcpclv4" node1/ion.log | sed 's/^/      | /'
+fi
+if grep -q "session established" node1/ion.log; then
+    fail "node 1 kept a session with node 3."
+else
+    pass "node 1 kept no session with node 3."
+fi
+repoint "node ID authenticated"
+stop_all
+
+echo "Cleaning up..."
+./cleanup
+
+exit $FAIL

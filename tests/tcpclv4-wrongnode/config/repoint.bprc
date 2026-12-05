@@ -1,0 +1,3 @@
+# The operator's fix: node 1's plan for node 2 now names node 2's address.
+d planduct tcpclv4 127.0.0.1:PORT3
+a planduct ipn:2.0 tcpclv4 127.0.0.1:PORT2

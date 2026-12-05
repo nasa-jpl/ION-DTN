@@ -1,0 +1,8 @@
+#!/bin/sh
+pkill -9 -x tcpclv4 2>/dev/null
+pkill -9 -f "netfuzz.py" 2>/dev/null
+ionstop >/dev/null 2>&1
+killm f >/dev/null 2>&1
+rm -f ion.log client*.out probe.out asan.* ubsan.*
+rm -f config/fuzz_runtime.bprc config/fuzz_runtime.ipnrc
+exit 0

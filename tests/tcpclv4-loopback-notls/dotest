@@ -1,0 +1,205 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026 Sebastian Jennen
+#
+# Plaintext loopback test for the TCPCLv4 CLA (tcpclv4 -T none).
+#
+# RFC 9174 4.3 negotiates Enable TLS as the logical AND of the two
+# contact headers' CAN_TLS flags, then applies local policy; "-T none"
+# clears our flag, so the session must come up without TLS and still
+# transfer bundles.  This test also exercises idle session termination
+# (RFC 9174 6.2) with "-t 8", and the counts each session logs as it
+# ends.
+#
+# Needs no certificate, so it runs wherever the bp test tools do.
+#
+
+# Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
+trap 'killm f >/dev/null 2>&1' EXIT
+
+TCP_PORT="${TCPCLV4_PORT:-4757}"
+TCPDUCT="127.0.0.1:${TCP_PORT}"
+CONFIGDIR="./config"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing the TCPCLv4 CLA without TLS (CAN_TLS negotiation,"
+echo "         bundle transfer, idle session termination)."
+echo
+echo "########################################"
+
+FAIL=0
+fail() { echo "FAILURE: $1"; FAIL=1; }
+
+# Wait for a delivered copy of $1 rather than sleeping a fixed span:
+# loopback delivery takes a fraction of a second, where the fixed waits
+# this replaces were five to eight of them.  $2 caps the wait in seconds
+# (default 6).  $3, when given, is a marker in ion.log meaning the bundle
+# is not coming, so a phase that expects a refusal need not wait the cap
+# out.
+await_file()
+{
+    _af_src="$1"
+    _af_marker="${3:-}"
+    waitForPredicate _af_done $((${2:-6} * 1000)) 100 2>/dev/null
+    [ -f testfile1 ] && cmp -s "$_af_src" testfile1
+}
+
+# True once the copy is complete, or the marker says it is not coming.
+# It is called through waitForPredicate.
+# shellcheck disable=SC2317
+_af_done()
+{
+    { [ -f testfile1 ] && cmp -s "$_af_src" testfile1; } ||
+        { [ -n "$_af_marker" ] &&
+            grep -q "$_af_marker" ion.log 2>/dev/null; }
+}
+
+for t in tcpclv4 bpsendfile bprecvfile bpdriver bpcounter; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+echo "Killing old ION..."
+killm f >/dev/null 2>&1
+pkill -9 -x tcpclv4 2>/dev/null
+./cleanup 2>/dev/null
+sleep 1
+rm -f ion.log testfile* sendfile counter.out
+
+sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+    "${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
+sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+    "${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+echo "Starting ION..."
+ionadmin "${CONFIGDIR}/loopback.ionrc"
+sleep 1
+bpadmin "${CONFIGDIR}/loopback_runtime.bprc"
+
+echo "Waiting for the TCPCLv4 CLA daemon to start..."
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if pgrep -x tcpclv4 >/dev/null; then
+        echo "TCPCLv4 CLA daemon is running."
+        break
+    fi
+    sleep 1
+done
+sleep 2
+
+if ! pgrep -x tcpclv4 >/dev/null; then
+    echo "ERROR: TCPCLv4 CLA daemon did not start."
+    tail -30 ion.log 2>/dev/null
+    ionstop; killm f
+    exit 1
+fi
+
+# --- Phase 1: plaintext session establishment --------------------------
+echo "Phase 1: transfer over a plaintext session..."
+dd if=/dev/urandom of=sendfile bs=4000 count=1 2>/dev/null
+rm -f testfile*
+bprecvfile ipn:1.2 & RP=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 sendfile
+await_file sendfile 6
+if [ -f testfile1 ] && cmp -s sendfile testfile1; then
+    echo "  PASS: bundle delivered over a plaintext session."
+else
+    fail "bundle not delivered over a plaintext session."
+fi
+kill $RP 2>/dev/null; wait $RP 2>/dev/null
+
+if grep "session established" ion.log | grep -q "no TLS"; then
+    echo "  PASS: session negotiated Enable TLS = false."
+else
+    fail "session did not report a plaintext session."
+fi
+
+# --- Phase 2: multiple streamed bundles --------------------------------
+echo "Phase 2: 30 streamed bundles..."
+bpcounter ipn:1.2 30 > counter.out 2>&1 & CP=$!
+sleep 1
+bpdriver 30 ipn:1.1 ipn:1.2 -1024 >/dev/null 2>&1
+n=0
+while [ $n -lt 30 ] && kill -0 "$CP" 2>/dev/null; do
+    sleep 1
+    n=$((n + 1))
+done
+kill -9 $CP 2>/dev/null
+if grep -q "bundles received: 30" counter.out; then
+    echo "  PASS: 30 bundles received."
+else
+    fail "did not receive 30 bundles ($(grep -o 'received: [0-9]*' \
+        counter.out | tail -1))."
+fi
+
+# --- Phase 3: idle session termination (RFC 9174 6.2) ------------------
+# "-t 8" terminates a session after 8 s without a non-KEEPALIVE message.
+echo "Phase 3: idle session terminated after 8 s..."
+sleep 14
+if grep -q "tcpclv4 terminating idle session" ion.log; then
+    echo "  PASS: idle session terminated with SESS_TERM."
+else
+    fail "idle session was not terminated."
+fi
+
+# Sum one count over every session summary in ion.log; $1 is a sed
+# pattern whose \1 is the count.
+sum_summaries()
+{
+    sed -n "s/.*tcpclv4 session .*$1.*/\\1/p" ion.log |
+        awk '{ s += $1 } END { print s + 0 }'
+}
+
+# The summary each session logs as it ends must account for every
+# bundle phases 1 and 2 sent - the file, bpdriver's pilot bundle and its
+# 30 - as 32 sent, 32 delivered, none failed or left unsent.
+echo "Phase 3b: session summaries account for the 32 bundles..."
+sent=0; delivered=0; lost=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sent=$(sum_summaries 'out: \([0-9][0-9]*\) sent')
+    delivered=$(sum_summaries 'in: \([0-9][0-9]*\) delivered')
+    [ "$delivered" -ge 32 ] && break
+    sleep 1
+done
+lost=$(( $(sum_summaries ' \([0-9][0-9]*\) failed') +
+    $(sum_summaries ' \([0-9][0-9]*\) unsent') ))
+if [ "$sent" -eq 32 ] && [ "$delivered" -eq 32 ] && [ "$lost" -eq 0 ]; then
+    echo "  PASS: 32 sent, 32 delivered, none failed or unsent."
+else
+    fail "session summaries say $sent sent, $delivered delivered,\
+ $lost failed or unsent."
+    grep "tcpclv4 session" ion.log
+fi
+
+# A new bundle must still get through: the session is re-established.
+echo "Phase 4: session re-established after idle termination..."
+rm -f testfile*
+bprecvfile ipn:1.2 & RP=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 sendfile
+sleep 6
+if [ -f testfile1 ] && cmp -s sendfile testfile1; then
+    echo "  PASS: bundle delivered on a re-established session."
+else
+    fail "bundle not delivered after idle termination."
+fi
+kill $RP 2>/dev/null; wait $RP 2>/dev/null
+
+echo "Cleaning up..."
+pkill -9 -x tcpclv4 2>/dev/null
+sleep 1
+ionstop
+sleep 1
+killm f
+
+rm -f testfile* sendfile counter.out bpdriverAduFile bpacq.*
+rm -f "${CONFIGDIR}/loopback_runtime.bprc" "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+exit $FAIL

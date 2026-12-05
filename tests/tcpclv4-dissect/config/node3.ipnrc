@@ -1,0 +1,2 @@
+# Node 3 sends to itself over the session it dials.
+a plan 3 tcpclv4/127.0.0.1:PORT3

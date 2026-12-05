@@ -1,0 +1,16 @@
+# bprc for the TCPCLv4 CLA big-bundle test.  TCPDUCT and CLIOPTS are
+# substituted by dotest, one set per phase.
+1
+# The bundles here are far larger than maxAcqInHeap's default of 560
+# bytes; raising it keeps the acquisition in the heap rather than
+# spooling every bundle through a file, which is the same advice the
+# README gives an operator.
+m heapmax 1000000
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:1.1 q
+a endpoint ipn:1.2 q
+a protocol tcpclv4
+a induct  tcpclv4 TCPDUCT 'tcpclv4 -T none CLIOPTS'
+a outduct tcpclv4 TCPDUCT ''
+r 'ipnadmin config/big_runtime.ipnrc'
+s
