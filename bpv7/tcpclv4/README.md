@@ -123,23 +123,26 @@ the tree is configured:
 ./configure --enable-tcpclv4                          # auto: OpenSSL, GnuTLS, Mbed TLS
 ./configure --enable-tcpclv4 --with-tcpclv4-tls=openssl # OpenSSL >= 3.0
 ./configure --enable-tcpclv4 --with-tcpclv4-tls=gnutls  # GnuTLS >= 3.6.5
-./configure --enable-tcpclv4 --with-tcpclv4-tls=mbedtls # Mbed TLS 3.6 or 4.x
+./configure --enable-tcpclv4 --with-tcpclv4-tls=mbedtls # Mbed TLS >= 3.6.1, or 4.x
 ```
 
 OpenSSL needs 3.0 or later (`libssl-dev`); it has had TLS 1.3 since 1.1.1, but
 that line is long out of support. Another OpenSSL is named with
 `OPENSSL_CFLAGS` / `OPENSSL_LIBS` or through `PKG_CONFIG_PATH`. GnuTLS needs
-3.6.5 or later (TLS 1.3). Mbed TLS needs 3.6 or 4.x, built with
+3.6.5 or later (TLS 1.3). Mbed TLS needs 3.6.1 or later, or 4.x, built with
 `MBEDTLS_SSL_PROTO_TLS1_3` - TLS 1.3 arrived in 3.x and can still be compiled
 out - and with `MBEDTLS_THREADING_C`, since the CLA shares one TLS
 configuration between the handshakes of concurrent sessions and that is what
 the library's threading layer makes safe (from 4.0 on that option, with
 `MBEDTLS_THREADING_PTHREAD`, is set in TF-PSA-Crypto's `psa/crypto_config.h`).
 `configure` asks the headers for all three rather than trusting a version
-number. Debian, Ubuntu and Fedora package Mbed TLS 3.6 on their recent
-releases (Ubuntu 24.04 still ships 2.28); Arch, Alpine, FreeBSD and openSUSE
-Tumbleweed package 4.x. Where the packaged one is older, build 3.6 or 4.x and
-name it with `MBEDTLS_CFLAGS` / `MBEDTLS_LIBS` or through `PKG_CONFIG_PATH`.
+number. 3.6.0 will not do: it refuses a TLS 1.3-only client whose verify mode
+is optional, as this CLA's is, since it judges the peer's certificate itself,
+so every session it dials fails at setup. Debian, Ubuntu and Fedora package
+Mbed TLS 3.6 on their recent releases (Ubuntu 24.04 still ships 2.28); Arch,
+Alpine, FreeBSD and openSUSE Tumbleweed package 4.x. Where the packaged one is
+older, build 3.6.1 or later, or 4.x, and name it with `MBEDTLS_CFLAGS` /
+`MBEDTLS_LIBS` or through `PKG_CONFIG_PATH`.
 `auto` tries
 the three in the order above, so a system with OpenSSL gets OpenSSL.
 `tcpclv4` names the backend it is running with in its start-up line in
