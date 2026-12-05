@@ -64,8 +64,11 @@ reused for both directions, whether `tcpclv4` accepted it or opened it.
   agree about its state.
 - **Termination** (§6): `SESS_TERM` with the REPLY flag exchanged on shutdown,
   no new transfer begun once one has been sent, and optional idle session
-  termination (`-t`).  A connection arriving past the session limit (`-L`) is
-  told `SESS_TERM` "Busy" rather than simply dropped.  Stopping `tcpclv4`
+  termination (`-t`).  Each end sends one `SESS_TERM`: its own, or the REPLY
+  to the peer's should that arrive before its own is written, even when its
+  idle timer or shutdown has already decided to end the session.  A
+  connection arriving past the session limit (`-L`) is told `SESS_TERM`
+  "Busy" rather than simply dropped.  Stopping `tcpclv4`
   doesn't wait for a peer that doesn't answer: it interrupts a dial under way
   and cuts short a sender's pause before its next try, since `bpStop` kills a
   convergence layer that hasn't ended 5 s after it was asked to.
@@ -473,6 +476,8 @@ tests/tcpclv4-loopback-notls/    single-node plaintext loopback (.optional)
 tests/tcpclv4-nodeid/            NODE-ID authentication policy (.optional)
 tests/tcpclv4-wrongnode/         three nodes: a plan whose address reaches
                                another node (.optional)
+tests/tcpclv4-dissect/           Wireshark's tcpcl dissector reads a captured
+                               session (.optional)
 tests/tcpclv4-certprofile/       certificate profile / key usage (.optional)
 tests/tcpclv4-revocation/        path validation against a CRL (.optional)
 tests/tcpclv4-bigbundle/         bundles past the acquisition window
@@ -631,10 +636,31 @@ on `PATH`.
   all the same. Before, the session with node 3 was kept, and it stood for
   node 2 when node 1 looked for a session to dial, so nothing reached node 2
   even after the plan was corrected.
+- `tests/tcpclv4-dissect`: two nodes run a plaintext session (`-T none`) and
+  Wireshark's own TCPCL dissector, an RFC 9174 implementation written apart
+  from this one, must decode its capture: both contact headers (version 4,
+  `CAN_TLS` clear), both `SESS_INIT`s with the nodes' IDs and the `-S` Segment
+  MRU, a bundle as `XFER_SEGMENT`s no longer than that, `START` and the
+  Transfer Length item on the first and `END` on the last, an `XFER_ACK` the
+  dissector relates to each segment, the last for the whole bundle, and node
+  2's idle-timer `SESS_TERM` answered by node 1's `REPLY`, with no frame
+  malformed or marked as an error. Then node 3, which dials itself, idles out
+  ten sessions with `-t 1` at both ends, so that both ends' timers run out in
+  the same tick of its clock thread; in every session each end must send
+  exactly one `SESS_TERM`, never a `REPLY` first. Two that cross, which §6.1
+  allows, pass (the dissector flags the second, so its analysis is left out
+  there). Before, the clock thread counted a `SESS_TERM` it had yet to write
+  as sent, and an end that read the peer's in the meantime took it for the
+  answer to its own and closed: in about half the sessions, the dialling end
+  sent no `SESS_TERM` at all. It captures with `dumpcap` where the user may
+  (the `wireshark` group, or the capabilities that private user and network
+  namespaces give) and with `tcpdump` otherwise, and SKIPs without `tshark`
+  or either. No sample capture is shipped to fall back on: dissecting one
+  would test Wireshark, not the `tcpclv4` being built.
 
 The scripted `tcpclv4-*` tests are marked `.optional`: those over TLS need
-`openssl` to generate throwaway certificates, and the protocol and network
-fuzz tests need `python3`.
+`openssl` to generate throwaway certificates, the protocol and network fuzz
+tests need `python3`, and the dissection test needs `tshark`.
 
 ## Observing traffic in Wireshark
 
@@ -653,6 +679,15 @@ export SSLKEYLOGFILE=/tmp/tcpclv4.keys
 dumpcap -i lo -f 'tcp port 4556' -w /tmp/tcpclv4.pcap
 tshark -o tls.keylog_file:/tmp/tcpclv4.keys -r /tmp/tcpclv4.pcap
 ```
+
+Have tshark read a capture in two passes (`-2`). In one, the dissector's
+sequence analysis marks every segment of a frame that carries several as
+unacknowledged, and all but the last as missing `END`, since the
+acknowledgments come in later frames. In two, tshark 4.2 dissects only the
+first of those segments unless transfer reassembly is off
+(`-o tcpcl.desegment_transfer:FALSE`). `tests/tcpclv4-dissect` (see
+"Testing") reads its capture that way and checks every message a plaintext
+session carries.
 
 ## Diagnostics
 

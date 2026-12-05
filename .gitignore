@@ -306,6 +306,9 @@ tests/tcpclv4-*/probe.out
 tests/tcpclv4-*/asan.*
 tests/tcpclv4-*/ubsan.*
 tests/tcpclv4-*/node[0-9]/
+tests/tcpclv4-*/*.pcap
+tests/tcpclv4-*/capture.err
+tests/tcpclv4-*/tshark.err
 
 # Produced test support
 tests/retest

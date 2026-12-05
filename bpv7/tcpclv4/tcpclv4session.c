@@ -744,11 +744,10 @@ static void clockTick(Tcpclv4Engine *e)
 		}
 
 		if (e->cfg.idleSec > 0 && conn->state == TCS_ESTABLISHED &&
-				!conn->termSent && !TCPCLV4_GET(conn->txActive) &&
+				!TCPCLV4_GET(conn->txActive) &&
 				!TCPCLV4_GET(conn->rxActive) &&
 				TCPCLV4_GET(conn->secSinceData) >= e->cfg.idleSec)
 		{
-			conn->termSent = 1;
 			conn->state = TCS_ENDING;
 			tick[count].sendTerm = 1;
 		}
@@ -782,7 +781,10 @@ static void clockTick(Tcpclv4Engine *e)
 
 			/*
 			 * RFC 9174 6.1: no new transfer may begin once
-			 * a SESS_TERM has gone out.
+			 * a SESS_TERM has gone out.  Should the peer's
+			 * have been read meanwhile - both ends' timers
+			 * may run out together - the receiver has
+			 * answered it, and this one is not sent.
 			 */
 
 			tcpclv4TxStop(conn);
@@ -1366,17 +1368,9 @@ void tcpclv4EngineStop(Tcpclv4Engine *e)
 	/*
 	 * RFC 9174 6.1: terminate cleanly where we can, then drop the
 	 * connection.  The receiver threads unblock on the shutdown.
-	 */
-
-	pthread_mutex_lock(&e->mutex);
-	for (conn = e->conns; conn != NULL; conn = conn->next)
-	{
-		conn->termSent = 1;
-	}
-
-	pthread_mutex_unlock(&e->mutex);
-
-	/*
+	 * One that meanwhile reads the peer's SESS_TERM answers it, and
+	 * the session then gets no second one from below.
+	 *
 	 * Release any sender still waiting for window room, so that
 	 * the sessions can be taken down.
 	 */
