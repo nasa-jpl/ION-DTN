@@ -1062,10 +1062,12 @@ static int	reverseTransaction(SdrState *sdr, int logfile, char *logsm,
 	return 0;
 }
 
-static void	clearTransaction(Sdr sdrv)
+static int	clearTransaction(Sdr sdrv)
 {
 	SdrState	*sdr = sdrv->sdr;
 	char		logfilename[PATHLENMAX + 1 + 32 + 1 + 6 + 1];
+
+	sdrv->knownObjects.count = 0;
 
 	if ((sdr->configFlags & SDR_REVERSIBLE) && sdr->logSize == 0)
 	{
@@ -1104,6 +1106,7 @@ static void	clearTransaction(Sdr sdrv)
 				{
 					putSysErrmsg("Can't open log file",
 							logfilename);
+					return -1;
 				}
 			}
 		}
@@ -1113,8 +1116,6 @@ static void	clearTransaction(Sdr sdrv)
 		close(sdrv->logfile);
 		sdrv->logfile = -1;
 	}
-
-	sdrv->knownObjects.count = 0;
 
 	sdr->logLength = 0;
 	sdr->logEntryCount = 0;
@@ -1132,6 +1133,43 @@ static void	clearTransaction(Sdr sdrv)
 		sdr->logEntryCap = 0;
 		psm_free(_sdrwm(NULL), oldArr);
 	}
+
+	return 0;
+}
+
+/*	Fence off an SDR whose file-backed transaction log could not be
+ *	reset, keeping the stale log and counters intact and rejecting
+ *	all waiting and future transactions until sdr_reload_profile().	*/
+
+static void	markSdrUnavailable(SdrState *sdr)
+{
+	putErrmsg("SDR transaction log could not be reset; marking SDR \
+unavailable until profile reload.", sdr->name);
+	sdr->sdrOwnerTask = -1;
+	sdr->sdrOwnerThread = 0;
+#ifdef ION_HAVE_ROBUST_MUTEX
+	ion_ipc_atomic_set(&sdr->sdrXnEnded, 1);
+	oK(pthread_mutex_unlock(&sdr->sdrMutex));
+#else
+	if (sdr->sdrSemaphore != -1)
+	{
+		sm_SemEnd(sdr->sdrSemaphore);
+	}
+#endif
+}
+
+static int	finishTransaction(Sdr sdrv)
+{
+	SdrState	*sdr = sdrv->sdr;
+
+	if (clearTransaction(sdrv) < 0)
+	{
+		markSdrUnavailable(sdr);
+		return -1;
+	}
+
+	unlockSdr(sdr);
+	return 0;
 }
 
 #ifdef ION_HAVE_ROBUST_MUTEX
@@ -1178,7 +1216,12 @@ non-reversible SDR; cannot recover.", NULL);
 	/*	Discard the dead owner's transaction bookkeeping so the
 	 *	recovering caller starts from a clean slate.		*/
 
-	clearTransaction(sdrv);
+	if (clearTransaction(sdrv) < 0)
+	{
+		putErrmsg("Can't clear orphaned transaction.", NULL);
+		return -1;
+	}
+
 	sdr->xnDepth = 0;
 	sdr->xnCanceled = 0;
 	sdr->modified = 0;
@@ -1209,15 +1252,13 @@ modifications were made (modified=1), faulty implementation or bug.", NULL);
 	sm_Abort();
 }
 
-static void	terminateXn(Sdr sdrv)
+static int	terminateXn(Sdr sdrv)
 {
 	SdrState	*sdr = sdrv->sdr;
 
 	if (sdr->xnCanceled == 0)
 	{
-		clearTransaction(sdrv);
-		unlockSdr(sdr);
-		return;
+		return finishTransaction(sdrv);
 	}
 
 	/*	Transaction was canceled.  If cancellation has already
@@ -1225,7 +1266,7 @@ static void	terminateXn(Sdr sdrv)
 
 	if (!(sdr_in_xn(sdrv)))
 	{
-		return;
+		return 0;
 	}
 
 	/*	Initiate cancellation procedure.			*/
@@ -1240,9 +1281,7 @@ static void	terminateXn(Sdr sdrv)
 			handleUnrecoverableError(sdrv);
 		}
 
-		clearTransaction(sdrv);
-		unlockSdr(sdr);
-		return;
+		return finishTransaction(sdrv);
 	}
 
 	/*  Check if need to reverse modification.		 */
@@ -1260,9 +1299,7 @@ static void	terminateXn(Sdr sdrv)
 
 			/*	In case not aborted....				*/
 
-			clearTransaction(sdrv);
-			unlockSdr(sdr);
-			return;
+			return finishTransaction(sdrv);
 		}
 	}
 	else
@@ -1277,9 +1314,7 @@ static void	terminateXn(Sdr sdrv)
 	{
 		/*	No restart utility, so can't do any more.	*/
 
-		clearTransaction(sdrv);
-		unlockSdr(sdr);
-		return;
+		return finishTransaction(sdrv);
 	}
 
 	/*	Restart utility provided.				*/
@@ -1290,9 +1325,7 @@ static void	terminateXn(Sdr sdrv)
 		writeMemoNote("[!] Can't execute restart command",
 				sdr->restartCmd);
 		sdr->halted = 0;
-		clearTransaction(sdrv);
-		unlockSdr(sdr);
-		return;
+		return finishTransaction(sdrv);
 	}
 
 	/*	Restart utility is running; give it time to hijack the
@@ -1318,10 +1351,10 @@ static void	terminateXn(Sdr sdrv)
 	 *	release the mutex cleanly now; the restarted ION simply
 	 *	re-acquires it.						*/
 
-	clearTransaction(sdrv);
-	unlockSdr(sdr);
+	return finishTransaction(sdrv);
+#else
+	return 0;
 #endif
-	return;
 }
 
 void	crashXn(Sdr sdrv)
@@ -1340,7 +1373,7 @@ void	crashXn(Sdr sdrv)
 		putErrmsg("Transaction aborted.", NULL);
 		sdr->xnCanceled = 1; /*	 Force reversal, if applicable. */
 		sdr->xnDepth = 0;	/*	Unlock is immediate.	*/
-		terminateXn(sdrv);
+		oK(terminateXn(sdrv));
 	}
 }
 
@@ -1757,15 +1790,15 @@ static void	unloadSdrKeepFiles(SdrState *sdr)
 	sm_SemId	lock = _sdrlock(0);
 	PsmPartition	sdrwm = _sdrwm(NULL);
 
+#ifdef ION_HAVE_ROBUST_MUTEX
+	destroySdrMutex(sdr);
+#else
 	if (sdr->sdrSemaphore != SM_SEM_NONE)
 	{
 		sm_SemEnd(sdr->sdrSemaphore);
 		microsnooze(50000);
 		sm_SemDelete(sdr->sdrSemaphore);
 	}
-
-#ifdef ION_HAVE_ROBUST_MUTEX
-	destroySdrMutex(sdr);
 #endif
 	if (sdr->logEntries)
 	{
@@ -2116,7 +2149,7 @@ for an in-memory log.", name);
 				if (logfile != -1) close(logfile);
 				if (logsm) sm_ShmDetach(logsm);
 				putErrmsg("Can't load ds from file.", NULL);
-				destroySdr(sdr);
+				unloadSdrKeepFiles(sdr);/*	Releases lock.	*/
 				return -1;
 			}
 		}
@@ -2612,12 +2645,11 @@ void	sdr_exit_xn(Sdr sdrv)
 				writeMemo("[?] sdr_exit_xn called with \
 modifications; triggering cancellation.");
 				sdr->xnCanceled = 1;
-				terminateXn(sdrv);
+				oK(terminateXn(sdrv));
 				return;
 			}
 
-			clearTransaction(sdrv);
-			unlockSdr(sdr);
+			oK(finishTransaction(sdrv));
 		}
 	}
 }
@@ -2634,7 +2666,7 @@ void	sdr_cancel_xn(Sdr sdrv)
 		sdr->xnDepth--;
 		if (sdr->xnDepth == 0)
 		{
-			terminateXn(sdrv);
+			oK(terminateXn(sdrv));
 		}
 	}
 }
@@ -2667,7 +2699,7 @@ int	sdr_end_xn(Sdr sdrv)
 				return 0;
 			}
 #endif
-			terminateXn(sdrv);
+			return terminateXn(sdrv);
 		}
 
 		return 0;
@@ -2691,7 +2723,7 @@ void	sdr_eject_xn(Sdr sdrv)
 	{
 		sdr->xnCanceled = 1;
 		sdr->xnDepth = 0;
-		terminateXn(sdrv);
+		oK(terminateXn(sdrv));
 	}
 }
 
