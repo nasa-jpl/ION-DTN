@@ -212,7 +212,11 @@ void	ltpei_discard_extensions(Lyst extsList)
 	LystElt			elt;
 	LtpExtensionInbound	*ext;
 
-	CHKVOID(extsList);
+	if (extsList == NULL)
+	{
+		return;
+	}
+
 	while ((elt = lyst_first(extsList)) != NULL)
 	{
 		ext = (LtpExtensionInbound *) lyst_data(elt);
