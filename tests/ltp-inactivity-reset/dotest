@@ -120,7 +120,8 @@ for i in range(5):
     time.sleep(1.0)
 sock.sendto(make_red_seg(3, 2, 101, 1, 50, b"B" * 10, ckpt=1, rpt=0), dest)
 if not drain_and_ack_rs(sock, dest, 101, timeout=3.0):
-    print("WARN: Did not receive RS for active session 101", file=sys.stderr)
+    print("FAIL: Did not receive RS for active session 101", file=sys.stderr)
+    sys.exit(1)
 
 time.sleep(0.5)
 
@@ -149,7 +150,8 @@ time.sleep(5.0)
 # Complete session 303 (remaining 50 bytes, total 60 bytes).
 sock.sendto(make_red_seg(3, 2, 303, 1, 10, b"D" * 50, ckpt=1, rpt=0), dest)
 if not drain_and_ack_rs(sock, dest, 303, timeout=3.0):
-    print("WARN: Did not receive RS for zero-limit session 303", file=sys.stderr)
+    print("FAIL: Did not receive RS for zero-limit session 303", file=sys.stderr)
+    sys.exit(1)
 
 sock.close()
 PYEOF
