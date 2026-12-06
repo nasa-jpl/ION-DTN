@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Cleanup script for ltp-inactivity-reset test
+
+export ION_NODE_LIST_DIR="$PWD"
+killm f >/dev/null 2>&1
+rm -f ion_nodes
+rm -f 3.ipn.ltp/ion.log 3.ipn.ltp/node3.stdout 3.ipn.ltp/ltpcounter.out 3.ipn.ltp/ltpblock.*

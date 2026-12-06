@@ -836,6 +836,7 @@ int	clearSpanOverride(uvast engineId)
 	}
 
 	vspan->sessionInactivityLimit = 0;
+	ltpCancelSpanInactivityEvents(vspan);
 	computeRetransmissionLimits(vspan);
 	if (sdr_end_xn(sdr) < 0)
 	{
@@ -3213,6 +3214,34 @@ static void	cancelInactivityEvent(SdrObject eventElt)
 		eventObj = sdr_list_data(sdr, eventElt);
 		sdr_free(sdr, eventObj);
 		sdr_list_delete(sdr, eventElt, NULL, NULL);
+	}
+}
+
+void	ltpCancelSpanInactivityEvents(LtpVspan *vspan)
+{
+	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpSpan, span);
+	SdrObject		elt;
+	SdrObject		sessionObj;
+	LtpImportSession	sessionBuf;
+
+	CHKVOID(ionLocked());
+	CHKVOID(vspan);
+	GET_OBJ_POINTER(sdr, LtpSpan, span,
+			sdr_list_data(sdr, vspan->spanElt));
+	for (elt = sdr_list_first(sdr, span->importSessions); elt;
+			elt = sdr_list_next(sdr, elt))
+	{
+		sessionObj = sdr_list_data(sdr, elt);
+		sdr_stage(sdr, (char *) &sessionBuf, sessionObj,
+				sizeof(LtpImportSession));
+		if (sessionBuf.inactivityEvent != 0)
+		{
+			cancelInactivityEvent(sessionBuf.inactivityEvent);
+			sessionBuf.inactivityEvent = 0;
+			sdr_write(sdr, sessionObj, (char *) &sessionBuf,
+					sizeof(LtpImportSession));
+		}
 	}
 }
 
@@ -7489,9 +7518,10 @@ putErrmsg("Check point not acted on.", itoa(sessionNbr));
 		}
 	}
 
-	/*	Reset inactivity timer if enabled.			*/
+	/*	Reset or cancel inactivity timer as configured.		*/
 
-	if (vspan->sessionInactivityLimit > 0)
+	if (vspan->sessionInactivityLimit > 0
+	|| sessionBuf.inactivityEvent != 0)
 	{
 		if (setInactivityEvent(&sessionBuf, vspan) < 0)
 		{
@@ -10512,7 +10542,8 @@ putErrmsg("Retransmission limit exceeded.", itoa(sessionNbr));
 	return 0;
 }
 
-int	ltpHandleStaleImportSession(uvast engineId, unsigned int sessionNbr)
+int	ltpHandleStaleImportSession(uvast engineId, unsigned int sessionNbr,
+		SdrObject eventElt)
 {
 	Sdr			sdr = getIonsdr();
 	LtpVspan		*vspan = NULL;
@@ -10540,6 +10571,26 @@ putErrmsg("Session is gone.", itoa(sessionNbr));
 
 	sdr_stage(sdr, (char *) &sessionBuf, sessionObj,
 			sizeof(LtpImportSession));
+
+	/*	Ignore stale duplicate events (e.g., retained in an SDR
+	 *	timeline across an upgrade) that no longer match the
+	 *	session's currently scheduled inactivity timer.		*/
+
+	if (sessionBuf.inactivityEvent != eventElt)
+	{
+		return sdr_end_xn(sdr);
+	}
+
+	/*	Honor a live change disabling the inactivity timeout:
+	 *	clear the fired event handle without canceling.		*/
+
+	if (vspan->sessionInactivityLimit == 0)
+	{
+		sessionBuf.inactivityEvent = 0;
+		sdr_write(sdr, sessionObj, (char *) &sessionBuf,
+				sizeof(LtpImportSession));
+		return sdr_end_xn(sdr);
+	}
 
 	/*	Session is still active - cancel it due to inactivity.	*/
 

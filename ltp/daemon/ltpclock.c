@@ -108,7 +108,7 @@ static int dispatchEvents(Sdr sdr, SdrObject events, time_t currentTime)
 #endif
 		case LtpStaleImportSession:
 			result = ltpHandleStaleImportSession(event.refNbr1,
-					event.refNbr2);
+					event.refNbr2, elt);
 			break;		/*	Out of switch.		*/
 
 		default:		/*	Spurious event.		*/
