@@ -3204,10 +3204,14 @@ int	handleFault(CfdpTransactionId *transactionId, CfdpCondition fault,
 		if (memcmp(transactionId->sourceEntityNbr.buffer,
 				cfdpdb.ownEntityNbr.buffer, 8) == 0)
 		{
+#if CFDPDEBUG
 			printf("canceling outFdu?\n");
+#endif
 			return cancelOutFdu(transactionId, fault, 0);
 		}
+#if CFDPDEBUG
 		printf("canceling inFdu!\n");
+#endif
 		return completeInFdu(&inFdu, fduObj, fduElt, fault, 0);
 
 	case CfdpSuspend:
