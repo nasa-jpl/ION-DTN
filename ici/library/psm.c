@@ -68,7 +68,8 @@
 
 typedef struct
 {
-	void		*map;		/*	PartitionMap * held.	*/
+	int		partId;		/*	Mapping-independent ID.	*/
+	void		*unlockMap;	/*	Original PartitionMap *.*/
 	int		depth;		/*	Nested lock count.	*/
 } PsmHeldLock;
 
@@ -187,7 +188,7 @@ typedef struct			/*	Global view in shared memory.	*/
 	pthread_mutex_t	partLock;
 	int		partLockCreated;	/*	Boolean.	*/
 #endif
-	int		ownerTask;	/*	Reserved (layout).	*/
+	int		partitionId;	/*	Immutable while MANAGED.*/
 	pthread_t	ownerThread;	/*	Reserved (layout).	*/
 	int		depth;		/*	Reserved (layout).	*/
 	int		desperate;
@@ -231,13 +232,13 @@ static char	*_noTraceMsg()
 
 /*	*	Non-platform-specific implementation	*	*	*/
 
-static PsmHeldLock	*findHeldLock(PartitionMap *map, int *isExtra, int *idx)
+static PsmHeldLock	*findHeldLock(int partId, int *isExtra, int *idx)
 {
 	int	i;
 
 	for (i = _psmTlsLocks.inlineCount - 1; i >= 0; i--)
 	{
-		if (_psmTlsLocks.inlineSlots[i].map == (void *) map)
+		if (_psmTlsLocks.inlineSlots[i].partId == partId)
 		{
 			if (isExtra) *isExtra = 0;
 			if (idx) *idx = i;
@@ -247,7 +248,7 @@ static PsmHeldLock	*findHeldLock(PartitionMap *map, int *isExtra, int *idx)
 
 	for (i = _psmTlsLocks.extraCount - 1; i >= 0; i--)
 	{
-		if (_psmTlsLocks.extra[i].map == (void *) map)
+		if (_psmTlsLocks.extra[i].partId == partId)
 		{
 			if (isExtra) *isExtra = 1;
 			if (idx) *idx = i;
@@ -258,14 +259,15 @@ static PsmHeldLock	*findHeldLock(PartitionMap *map, int *isExtra, int *idx)
 	return NULL;
 }
 
-static void	pushHeldLock(PartitionMap *map)
+static void	pushHeldLock(int partId, PartitionMap *map)
 {
 	if (_psmTlsLocks.inlineCount < PSM_TLS_INLINE_SLOTS)
 	{
 		PsmHeldLock	*slot = &_psmTlsLocks.inlineSlots[
 					_psmTlsLocks.inlineCount++];
 
-		slot->map = (void *) map;
+		slot->partId = partId;
+		slot->unlockMap = (void *) map;
 		slot->depth = 1;
 		return;
 	}
@@ -295,7 +297,8 @@ static void	pushHeldLock(PartitionMap *map)
 		_psmTlsLocks.extraCap = newCap;
 	}
 
-	_psmTlsLocks.extra[_psmTlsLocks.extraCount].map = (void *) map;
+	_psmTlsLocks.extra[_psmTlsLocks.extraCount].partId = partId;
+	_psmTlsLocks.extra[_psmTlsLocks.extraCount].unlockMap = (void *) map;
 	_psmTlsLocks.extra[_psmTlsLocks.extraCount].depth = 1;
 	_psmTlsLocks.extraCount++;
 }
@@ -357,13 +360,18 @@ static void	removeHeldLock(int isExtra, int idx)
  ******************************************************************************/
 static void lockPartition(PartitionMap *map)
 {
-	CHKVOID(map->status == MANAGED);
+	int	partId;
 
-	/*	Re-entrant call by this thread; just increment depth.	*/
+	CHKVOID(map->status == MANAGED);
+	partId = map->partitionId;
+
+	/*	Re-entrant call by this thread (possibly through a
+	 *	different mapping of the same partition); increment
+	 *	depth using the mapping-independent partitionId.	*/
 
 	if (_psmTlsLocks.inlineCount > 0)
 	{
-		PsmHeldLock	*held = findHeldLock(map, NULL, NULL);
+		PsmHeldLock	*held = findHeldLock(partId, NULL, NULL);
 
 		if (held != NULL)
 		{
@@ -438,41 +446,46 @@ previous holder died mid-operation). Aborting.", map->name);
 	oK(sm_SemTake(map->semaphore));
 #endif
 
-	pushHeldLock(map);
+	pushHeldLock(partId, map);
 }
 
 
 /******************************************************************************
  *  unlockPartition
  *
- *  If the calling thread owns the partition, decrements its thread-local
- *  re-entrant depth.  Once depth reaches zero, removes the TLS entry and
- *  releases cross-process ownership (via robust mutex or sm_SemGive()).
+ *  If the calling thread owns the partition (matched by mapping-independent
+ *  partitionId), decrements its thread-local re-entrant depth.  Once depth
+ *  reaches zero, removes the TLS entry and releases cross-process ownership
+ *  via the original acquisition mapping (robust mutex or sm_SemGive()).
  ******************************************************************************/
 static void unlockPartition(PartitionMap *map)
 {
+	int		partId;
 	int		isExtra = 0;
 	int		idx = 0;
 	PsmHeldLock	*held;
+	PartitionMap	*unlockMap;
 
 	if (_psmTlsLocks.inlineCount == 0)
 	{
 		return;		/*	Thread holds no partition lock.	*/
 	}
 
+	partId = map->partitionId;
+
 	/*	LIFO fast path: most unlocks match the newest inline
 	 *	entry when no overflow entries are present.		*/
 
 	if (_psmTlsLocks.extraCount == 0
-	&& _psmTlsLocks.inlineSlots[_psmTlsLocks.inlineCount - 1].map
-			== (void *) map)
+	&& _psmTlsLocks.inlineSlots[_psmTlsLocks.inlineCount - 1].partId
+			== partId)
 	{
 		idx = _psmTlsLocks.inlineCount - 1;
 		held = &_psmTlsLocks.inlineSlots[idx];
 	}
 	else
 	{
-		held = findHeldLock(map, &isExtra, &idx);
+		held = findHeldLock(partId, &isExtra, &idx);
 		if (held == NULL)
 		{
 			return;	/*	Not owned by this thread.	*/
@@ -485,21 +498,22 @@ static void unlockPartition(PartitionMap *map)
 		return;
 	}
 
+	unlockMap = (PartitionMap *) held->unlockMap;
 	removeHeldLock(isExtra, idx);
-	if (map->status != MANAGED)
+	if (unlockMap->status != MANAGED)
 	{
 		return;
 	}
 
 #ifdef ION_HAVE_ROBUST_MUTEX
-	if (map->partLockCreated)
+	if (unlockMap->partLockCreated)
 	{
-		oK(pthread_mutex_unlock(&map->partLock));
+		oK(pthread_mutex_unlock(&unlockMap->partLock));
 	}
 #else
-	if (map->semaphore != -1)
+	if (unlockMap->semaphore != -1)
 	{
-		sm_SemGive(map->semaphore);
+		sm_SemGive(unlockMap->semaphore);
 	}
 #endif
 }
@@ -670,7 +684,21 @@ actual name.", map->name);
 	}
 #endif
 
-	map->ownerTask = -1;
+	map->partitionId = sm_GetUniqueKey();
+	if (map->partitionId == SM_NO_KEY || map->partitionId == 0)
+	{
+#ifdef ION_HAVE_ROBUST_MUTEX
+		oK(pthread_mutex_destroy(&map->partLock));
+		map->partLockCreated = 0;
+#else
+		sm_SemDelete(map->semaphore);
+		map->semaphore = SM_SEM_NONE;
+#endif
+		discard(partition);
+		putErrmsg("Can't assign unique ID to partition.", name);
+		return -1;
+	}
+
 	map->depth = 0;
 	map->status = MANAGED;
 	*psmp = partition;
