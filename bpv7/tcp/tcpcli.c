@@ -583,7 +583,7 @@ static void	stopAdminThread(TcpclSession *session)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
+		shutdown(session->sock, SHUT_RDWR);
 		close(session->sock);
 		session->sock = -1;
 	}
@@ -599,7 +599,7 @@ static void	stopSenderThread(TcpclSession *session)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
+		shutdown(session->sock, SHUT_RDWR);
 		close(session->sock);
 		session->sock = -1;
 	}
@@ -704,7 +704,7 @@ static void	closeSession(TcpclSession *session)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
+		shutdown(session->sock, SHUT_RDWR);
 		close(session->sock);
 		session->sock = -1;
 	}
@@ -1139,7 +1139,7 @@ static void	*sendBundles(void *parm)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
+		shutdown(session->sock, SHUT_RDWR);
 		close(session->sock);
 		session->sock = -1;
 	}
@@ -1232,7 +1232,7 @@ lost (keepalive)", tag);
 					 *	recv() on a half-dead
 					 *	socket, before we exit.		*/
 
-					shutdown(session->sock, SD_BOTH);
+					shutdown(session->sock, SHUT_RDWR);
 					running = 0;
 					break;
 				}
@@ -1256,7 +1256,7 @@ lost (keepalive)", tag);
 				/*	Unblock the receiver thread (see
 				 *	the keepalive path above).	*/
 
-				shutdown(session->sock, SD_BOTH);
+				shutdown(session->sock, SHUT_RDWR);
 				running = 0;
 				break;
 			}
@@ -2807,7 +2807,7 @@ static void	checkSession(TcpclSession *session)
 		if (session->secSinceReception > 2 * session->keepaliveInterval)
 		{
 			session->secSinceReception = 0;
-			shutdown(sock, SD_BOTH);
+			shutdown(sock, SHUT_RDWR);
 			if (neighbor->vplan)
 			{
 				eid = neighbor->vplan->neighborEid;

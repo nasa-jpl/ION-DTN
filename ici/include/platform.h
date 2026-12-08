@@ -317,9 +317,10 @@ extern int			rtems_shell_main_cp(int argc, char *argv[]);
 #define irecv(a,b,c,d)		recv(a,b,c,d)
 #define isendto(a,b,c,d,e,f)	sendto(a,b,c,d,e,f)
 #define irecvfrom(a,b,c,d,e,f)	recvfrom(a,b,c,d,e,f)
-#endif
 
+/* SD_BOTH is deprecated, use SHUT_RDWR. */
 #define	SD_BOTH			SHUT_RDWR
+#endif
 
 /*
 ** End of Standard Headers

@@ -279,7 +279,7 @@ static void	*spawnReceivers(void *parm)
 
 		parms = (ReceiverThreadParms *) lyst_data(elt);
 		thread = parms->thread;
-		shutdown(parms->bundleSocket, SD_BOTH);
+		shutdown(parms->bundleSocket, SHUT_RDWR);
 		pthread_mutex_unlock(&mutex);
 		pthread_join(thread, NULL);
 	}
