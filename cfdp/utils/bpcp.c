@@ -565,7 +565,7 @@ char* read_remote_dir(int dir, int index, char* buf, int size){
 	memset(buf, 0, size);
 
 	/*Open temporary directory file*/
-	fd=iopen(tmp_files[dir], O_RDONLY, 0);
+	fd = open(tmp_files[dir], O_RDONLY, 0);
 	if (fd<0)
 	{
 		dbgprintf(0, "Error: Couldn't get directory listing\n");
@@ -655,7 +655,7 @@ int read_remote_dir_v2(int dir, int index, BpcpDirEntry *out)
 
 	memset(out, 0, sizeof *out);
 
-	fd = iopen(tmp_files[dir], O_RDONLY, 0);
+	fd = open(tmp_files[dir], O_RDONLY, 0);
 	if (fd < 0)
 	{
 		dbgprintf(0, "Error: Couldn't get directory listing\n");

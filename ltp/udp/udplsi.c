@@ -134,7 +134,7 @@ int	main(int argc, char *argv[])
 	addr_len = sizeof(rtp.local_addr.addr);
 	if (getsockname(rtp.linkSocket, (struct sockaddr*)&rtp.local_addr.addr, &addr_len) < 0)
 	{
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putSysErrmsg("LSI can't get socket name", NULL);
 		return 1;
 	}
@@ -152,7 +152,7 @@ int	main(int argc, char *argv[])
 	if (pthread_begin(&receiverThread, NULL, udplsa_handle_datagrams,
 			&rtp, "udplsi_receiver"))
 	{
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putSysErrmsg("udplsi can't create receiver thread", NULL);
 		return 1;
 	}
@@ -218,7 +218,7 @@ int	main(int argc, char *argv[])
 			pthread_join(receiverThread, NULL);
 		}
 
-		closesocket(fd);
+		close(fd);
 	}
 	else
 	{
@@ -227,7 +227,7 @@ int	main(int argc, char *argv[])
 		pthread_join(receiverThread, NULL);
 	}
 
-	closesocket(rtp.linkSocket);
+	close(rtp.linkSocket);
 	ion_atomic_mutex_destroy(&rtp.running);
 	writeErrmsgMemos();
 	writeMemo("[i] udplsi has ended.");

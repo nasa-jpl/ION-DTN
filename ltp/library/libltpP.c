@@ -6380,13 +6380,13 @@ static int createBlockFile(LtpSpan *span, SdrObject sessionObj,
 	/*	Always create a new file, never open an existing one.
 	 *	While the name is taken, append "-1", "-2", and so on.	*/
 
-	fd = iopen(name, O_WRONLY | O_CREAT | O_EXCL, 0666);
+	fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0666);
 	for (tries = 1; fd < 0 && errno == EEXIST && tries < LTP_BLOCK_FILE_TRIES;
 			tries++)
 	{
 		isprintf(name + baseLength, sizeof name - baseLength, "-%d",
 				tries);
-		fd = iopen(name, O_WRONLY | O_CREAT | O_EXCL, 0666);
+		fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0666);
 	}
 
 	if (fd < 0)
@@ -6966,7 +6966,7 @@ putErrmsg("Discarded data segment: can't start new session.", itoa(sessionNbr));
 
 		/*	Now write to the reception buffer file.		*/
 
-		fd = iopen(sessionBuf->fileBufferPath, O_WRONLY, 0666);
+		fd = open(sessionBuf->fileBufferPath, O_WRONLY, 0666);
 		if (fd < 0)
 		{
 			putSysErrmsg("Can't open block file",

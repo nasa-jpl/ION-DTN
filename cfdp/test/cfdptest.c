@@ -1801,7 +1801,7 @@ static void	displayDirListing(const char *filename)
 	ssize_t bytesRead;
 	int entryCount = 0;
 
-	fd = iopen(filename, O_RDONLY, 0);
+	fd = open(filename, O_RDONLY, 0);
 	if (fd < 0)
 	{
 		PUTS_FMT("Cannot open directory listing file: %s", filename);

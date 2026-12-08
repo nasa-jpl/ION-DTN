@@ -1001,7 +1001,7 @@ static void	clearTransaction(Sdr sdrv)
 			isprintf(logfilename, sizeof logfilename,
 					"%s%c%s.sdrlog", sdrv->sdr->pathName,
 					ION_PATH_DELIMITER, sdrv->sdr->name);
-			sdrv->logfile = iopen(logfilename,
+			sdrv->logfile = open(logfilename,
 					O_RDWR | O_CREAT | O_TRUNC, 0777);
 			if (sdrv->logfile == -1)
 			{
@@ -1371,7 +1371,7 @@ static int	createDsFile(SdrState *sdr, char *dsfilename)
 	}
 
 	memset(buffer, 0 , bufsize);
-	dsfile = iopen(dsfilename, O_RDWR | O_CREAT, 0777);
+	dsfile = open(dsfilename, O_RDWR | O_CREAT, 0777);
 	if (dsfile == -1)
 	{
 		MRELEASE(buffer);
@@ -1844,7 +1844,7 @@ in file and transaction reversibility", sdr->pathName);
 			isprintf(logfilename, sizeof logfilename,
 					"%s%c%s.sdrlog", sdr->pathName,
 					ION_PATH_DELIMITER, name);
-			logfile = iopen(logfilename,
+			logfile = open(logfilename,
 					O_RDWR | O_CREAT | O_APPEND, 0777);
 			if (logfile == -1)
 			{
@@ -1889,7 +1889,7 @@ for an in-memory log.", name);
 	{
 		isprintf(dsfilename, sizeof dsfilename, "%s%c%s.sdr",
 				sdr->pathName, ION_PATH_DELIMITER, name);
-		dsfile = iopen(dsfilename, O_RDWR, 0777);
+		dsfile = open(dsfilename, O_RDWR, 0777);
 		if (dsfile == -1)	/*	No dataspace file.	*/
 		{
 			dsfile = createDsFile(sdr, dsfilename);
@@ -2111,7 +2111,7 @@ Sdr	Sdr_start_using(char *name)
 	{
 		isprintf(dsfilename, sizeof dsfilename, "%s%c%s.sdr",
 				sdr->pathName, ION_PATH_DELIMITER, name);
-		sdrv->dsfile = iopen(dsfilename, O_RDWR, 0777);
+		sdrv->dsfile = open(dsfilename, O_RDWR, 0777);
 		if (sdrv->dsfile == -1)
 		{
 			sm_SemGive(lock);
@@ -2144,7 +2144,7 @@ Sdr	Sdr_start_using(char *name)
 			isprintf(logfilename, sizeof logfilename,
 					"%s%c%s.sdrlog", sdr->pathName,
 					ION_PATH_DELIMITER, name);
-			sdrv->logfile = iopen(logfilename,
+			sdrv->logfile = open(logfilename,
 					O_RDWR | O_CREAT | O_APPEND, 0777);
 			if (sdrv->logfile == -1)
 			{

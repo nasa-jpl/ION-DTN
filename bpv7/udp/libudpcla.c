@@ -41,7 +41,7 @@ int sendBytesByUDP(int *bundleSocket, char *from, int length,
 	CHKERR(socketName && bundleSocket && from);
 	while (1) /*	Continue until not interrupted.		*/
 	{
-		bytesWritten = isendto(*bundleSocket, from, length, 0,
+		bytesWritten = sendto(*bundleSocket, from, length, 0,
 				socketName, sizeof(struct sockaddr));
 		if (bytesWritten < 0)
 		{
@@ -54,7 +54,7 @@ int sendBytesByUDP(int *bundleSocket, char *from, int length,
 			case EBADF:
 			case ETIMEDOUT:
 			case ECONNRESET:
-				closesocket(*bundleSocket);
+				close(*bundleSocket);
 				*bundleSocket = -1;
 			}
 
@@ -229,7 +229,7 @@ int initUdpClaSocket(const char *endpoint, UdpClaSocket *claSock)
 			&addr_len)
 			< 0)
 	{
-		closesocket(claSock->main_socket);
+		close(claSock->main_socket);
 		putSysErrmsg("Can't get socket name", NULL);
 		return -1;
 	}
@@ -389,13 +389,13 @@ void cleanupUdpClaSocket(UdpClaSocket *claSock)
 
 	if (claSock->main_socket >= 0)
 	{
-		closesocket(claSock->main_socket);
+		close(claSock->main_socket);
 		claSock->main_socket = -1;
 	}
 
 	if (claSock->shutdown_socket >= 0)
 	{
-		closesocket(claSock->shutdown_socket);
+		close(claSock->shutdown_socket);
 		claSock->shutdown_socket = -1;
 	}
 
@@ -458,7 +458,7 @@ int sendBundleByUDPDualStack(const IonNetworkAddress *destAddr,
 
 		if (errno == EPIPE || errno == EBADF || errno == ECONNRESET)
 		{
-			closesocket(*bundleSocket);
+			close(*bundleSocket);
 			*bundleSocket = -1;
 			writeMemo("[i] Lost UDP connection; will retry when connectivity restored.");
 			return 0;

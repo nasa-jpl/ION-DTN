@@ -60,7 +60,7 @@ static void	terminateReceiverThread(ReceiverThreadParms *parms)
 	pthread_mutex_lock(parms->mutex);
 	if (parms->bundleSocket != -1)
 	{
-		closesocket(parms->bundleSocket);
+		close(parms->bundleSocket);
 		parms->bundleSocket = -1;
 	}
 
@@ -203,14 +203,14 @@ static void	*spawnReceivers(void *parm)
 
 		if (atp->running == 0)
 		{
-			closesocket(newSocket);
+			close(newSocket);
 			break;	/*	Main thread has shut down.	*/
 		}
 
 		if (watchSocket(newSocket) < 0)
 		{
 			putErrmsg("stcpcli can't watch socket.", NULL);
-			closesocket(newSocket);
+			close(newSocket);
 			ionKillMainThread(procName);
 			atp->running = 0;
 			continue;
@@ -221,7 +221,7 @@ static void	*spawnReceivers(void *parm)
 		if (parms == NULL)
 		{
 			putErrmsg("stcpcli can't allocate for thread.", NULL);
-			closesocket(newSocket);
+			close(newSocket);
 			ionKillMainThread(procName);
 			atp->running = 0;
 			continue;
@@ -235,7 +235,7 @@ static void	*spawnReceivers(void *parm)
 		{
 			putErrmsg("stcpcli can't allocate for thread.", NULL);
 			MRELEASE(parms);
-			closesocket(newSocket);
+			close(newSocket);
 			ionKillMainThread(procName);
 			atp->running = 0;
 			continue;
@@ -249,7 +249,7 @@ static void	*spawnReceivers(void *parm)
 		{
 			putSysErrmsg("stcpcli can't create new thread", NULL);
 			MRELEASE(parms);
-			closesocket(newSocket);
+			close(newSocket);
 			ionKillMainThread(procName);
 			atp->running = 0;
 			continue;
@@ -260,7 +260,7 @@ static void	*spawnReceivers(void *parm)
 		sm_TaskYield();
 	}
 
-	closesocket(atp->ductSocket);
+	close(atp->ductSocket);
 	writeErrmsgMemos();
 
 	/*	Shut down all current CLI threads cleanly.		*/
@@ -384,7 +384,7 @@ int	main(int argc, char *argv[])
 	|| listen(atp.ductSocket, 5) < 0
 	|| getsockname(atp.ductSocket, &(atp.socketName), &nameLength) < 0)
 	{
-		closesocket(atp.ductSocket);
+		close(atp.ductSocket);
 		putSysErrmsg("Can't initialize socket", NULL);
 		return 1;
 	}
@@ -393,7 +393,7 @@ int	main(int argc, char *argv[])
 
 	if (ionStartAttendant(&attendant) < 0)
 	{
-		closesocket(atp.ductSocket);
+		close(atp.ductSocket);
 		putErrmsg("Can't initialize blocking TCP reception.", NULL);
 		return 1;
 	}
@@ -411,7 +411,7 @@ int	main(int argc, char *argv[])
 	atp.running = 1;
 	if (pthread_begin(&accessThread, NULL, spawnReceivers, &atp))
 	{
-		closesocket(atp.ductSocket);
+		close(atp.ductSocket);
 		putSysErrmsg("stcpcli can't create access thread", NULL);
 		return 1;
 	}
@@ -444,7 +444,7 @@ int	main(int argc, char *argv[])
 
 		/*	Immediately discard the connected socket.	*/
 
-		closesocket(fd);
+		close(fd);
 	}
 
 	pthread_join(accessThread, NULL);

@@ -34,7 +34,7 @@ int	sendSegmentByAOS(int linkSocket, char *from, int length)
 
 	while (1)	/*	Continue until not interrupted.		*/
 	{
-		bytesWritten = isend(linkSocket, from, length, 0);
+		bytesWritten = send(linkSocket, from, length, 0);
 		if (bytesWritten < 0)
 		{
 			if (errno == EINTR)	/*	Interrupted.	*/
@@ -147,7 +147,7 @@ int	main(int argc, char *argv[])
 
 	if (connect(linkSocket, &socketName, sizeof(struct sockaddr_in)) < 0)
 	{
-		closesocket( linkSocket );
+		close( linkSocket );
 		putSysErrmsg("LSO can't connect AOS socket", NULL);
 		return 1;
 	}
@@ -222,7 +222,7 @@ int	main(int argc, char *argv[])
 		sm_TaskYield();
 	}
 
-	closesocket(linkSocket);
+	close(linkSocket);
 	writeErrmsgMemos();
 	writeMemo("[i] aoslso duct has ended.");
 	return 0;

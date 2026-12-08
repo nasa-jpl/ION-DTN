@@ -73,7 +73,7 @@ int	main(void)
 
 	PUTMEMO("Working on cycle", utoa(cycleNbr));
 	isprintf(fileName, sizeof fileName, "file_copy_%d", cycleNbr);
-	outputFile = iopen(fileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
+	outputFile = open(fileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
 	if (outputFile < 0)
 	{
 		PERROR("can't open output file");
@@ -102,7 +102,7 @@ int	main(void)
 			PUTMEMO("Working on cycle", utoa(cycleNbr));
 			isprintf(fileName, sizeof fileName, "file_copy_%d",
 					cycleNbr);
-			outputFile = iopen(fileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
+			outputFile = open(fileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
 			if (outputFile < 0)
 			{
 				PERROR("Can't open output file");

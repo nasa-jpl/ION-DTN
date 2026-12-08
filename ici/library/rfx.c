@@ -2517,7 +2517,7 @@ void	rfx_brief_contacts(uint32_t regionNbr)
 
 	isprintf(fileName, sizeof fileName,
 			"contacts." UVAST_FIELDSPEC ".ionrc", (uvast) regionNbr);
-	briefingFile = iopen(fileName, O_WRONLY | O_CREAT, 0666);
+	briefingFile = open(fileName, O_WRONLY | O_CREAT, 0666);
 	if (briefingFile == -1)
 	{
 		putSysErrmsg("Can't create briefing file", fileName);
@@ -3355,7 +3355,7 @@ void	rfx_brief_ranges(void)
 	char		buffer[256];
 	int		textLen;
 
-	briefingFile = iopen("ranges.ionrc", O_WRONLY | O_CREAT, 0666);
+	briefingFile = open("ranges.ionrc", O_WRONLY | O_CREAT, 0666);
 	if (briefingFile == -1)
 	{
 		putSysErrmsg("Can't create ranges.ionrc file", NULL);

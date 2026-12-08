@@ -57,7 +57,7 @@ static void	writeMemoToIonLog(char *text)
 					ION_PATH_DELIMITER);
 		}
 
-		ionLogFile = iopen(ionLogFileName,
+		ionLogFile = open(ionLogFileName,
 				O_WRONLY | O_APPEND | O_CREAT, 0666);
 		if (ionLogFile == -1)
 		{

@@ -308,12 +308,17 @@ extern int			rtems_shell_main_cp(int argc, char *argv[]);
 #ifndef SOCK_CLOEXEC
 #define SOCK_CLOEXEC		0
 #endif
+
+#ifdef ION_USE_LEGACY_ALIASES
+/* The following function-like macros are deprecated. */
 #define closesocket(x)		close(x)
 #define iopen(a,b,c)		open(a,b,c)
 #define isend(a,b,c,d)		send(a,b,c,d)
 #define irecv(a,b,c,d)		recv(a,b,c,d)
 #define isendto(a,b,c,d,e,f)	sendto(a,b,c,d,e,f)
 #define irecvfrom(a,b,c,d,e,f)	recvfrom(a,b,c,d,e,f)
+#endif
+
 #define	SD_BOTH			SHUT_RDWR
 
 /*

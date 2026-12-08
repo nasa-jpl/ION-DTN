@@ -77,7 +77,7 @@ static void	announceMibUpdate(AmsModule me, char *roleName,
 		}
 	}
 
-	fd = iopen(fileName, O_RDONLY, 0777);
+	fd = open(fileName, O_RDONLY, 0777);
 	if (fd < 0)
 	{
 		writeMemoNote("[?] amsmib can't open MIB file", fileName);

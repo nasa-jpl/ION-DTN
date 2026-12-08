@@ -57,7 +57,7 @@ static void	removeReceiver(TcpRcvr *rcvr)
 	pthread_mutex_lock(&sap->rcvrPoolMutex);
 	if (rcvr->fd != -1)
 	{
-		closesocket(rcvr->fd);
+		close(rcvr->fd);
 	}
 
 	if (rcvr->next)
@@ -132,7 +132,7 @@ static void	removeSender(TcpTsep *tsep)
 	TcptsSap	*sap = tsep->sap;
 
 	pthread_mutex_lock(&sap->sendPoolMutex);
-	closesocket(tsep->fd);
+	close(tsep->fd);
 	tsep->fd = -1;
 	if (tsep->next)
 	{
@@ -273,7 +273,7 @@ int	tcpAmsInit(AmsInterface *tsif, char *epspec)
 	|| getsockname(sap->accessSocket, &(sap->addrbuf), &buflen) < 0)
 	{
 		putSysErrmsg("tcpts can't configure AMS access socket", NULL);
-		closesocket(sap->accessSocket);
+		close(sap->accessSocket);
 		MRELEASE(sap);
 		return -1;
 	}
@@ -291,7 +291,7 @@ int	tcpAmsInit(AmsInterface *tsif, char *epspec)
 	if (tsif->ept == NULL)
 	{
 		putErrmsg("tcpts can't record endpoint name.", NULL);
-		closesocket(sap->accessSocket);
+		close(sap->accessSocket);
 		MRELEASE(sap);
 		return -1;
 	}
@@ -400,7 +400,7 @@ static void	*tcpAmsAccess(void *parm)
 
 		if (sap->stopped)
 		{
-			closesocket(childSocket);
+			close(childSocket);
 			break;
 		}
 
@@ -408,7 +408,7 @@ static void	*tcpAmsAccess(void *parm)
 		if (rcvr == NULL)
 		{
 			putErrmsg("tcpts out of memory.", NULL);
-			closesocket(childSocket);
+			close(childSocket);
 			break;
 		}
 
@@ -427,7 +427,7 @@ static void	*tcpAmsAccess(void *parm)
 		}
 		else
 		{
-			closesocket(sap->lastInRcvrPool->fd);
+			close(sap->lastInRcvrPool->fd);
 			sap->lastInRcvrPool->fd = -1;
 			pthread_mutex_unlock(&sap->rcvrPoolMutex);
 			pthread_join(sap->lastInRcvrPool->thread, NULL);
@@ -470,7 +470,7 @@ static void	*tcpAmsAccess(void *parm)
 	pthread_mutex_lock(&sap->rcvrPoolMutex);
 	while (sap->firstInRcvrPool)
 	{
-		closesocket(sap->firstInRcvrPool->fd);
+		close(sap->firstInRcvrPool->fd);
 		sap->firstInRcvrPool->fd = -1;
 		pthread_mutex_unlock(&sap->rcvrPoolMutex);
 		pthread_join(sap->firstInRcvrPool->thread, NULL);
@@ -480,7 +480,7 @@ static void	*tcpAmsAccess(void *parm)
 	pthread_mutex_unlock(&sap->rcvrPoolMutex);
 	if (sap->accessSocket != -1)
 	{
-		closesocket(sap->accessSocket);
+		close(sap->accessSocket);
 	}
 
 	MRELEASE(sap);
@@ -593,7 +593,7 @@ static int	tcpSendAms(AmsEndpoint *dp, AmsSAP *sap,
 
 		if (connect(tsep->fd, &buf, sizeof(struct sockaddr)) < 0)
 		{
-			closesocket(tsep->fd);
+			close(tsep->fd);
 			tsep->fd = -1;
 			putSysErrmsg("tcpts can't connect to TCP socket", NULL);
 			return -1;
@@ -713,7 +713,7 @@ static void	tcpShutdown(void *abstract_sap)
 
 		/*	Immediately discard the connected socket.	*/
 
-		closesocket(fd);
+		close(fd);
 	}
 }
 

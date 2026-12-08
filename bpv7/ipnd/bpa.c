@@ -122,7 +122,7 @@ static int	sendBeacon(Beacon *beacon, Destination *dest, int socket)
 	dest_addr.sin_addr.s_addr = inet_addr(dest->addr.ip);
 	dest_addr.sin_port = htons(dest->addr.port);
 
-	if (isendto(socket, (char *) rawBeacon,
+	if (sendto(socket, (char *) rawBeacon,
 			rawBeaconLength,
 			0,
 			(struct sockaddr *)&dest_addr,
@@ -474,7 +474,7 @@ socket.", NULL);
 				sizeof(listenAddrStruct))) < 0)
 		{
 			putSysErrmsg("receive-thread: Error binding.", NULL);
-			closesocket(listenSocket);
+			close(listenSocket);
 			listenAddrElt = lyst_next(listenAddrElt);
 			continue;
 		}
@@ -727,7 +727,7 @@ configured. IPND will not receive any beacon.");
 
 			recevingSocket = i;
 			srcAddrLen = sizeof(srcAddr);
-			if ((recvDataBufferLen = irecvfrom(recevingSocket,
+			if ((recvDataBufferLen = recvfrom(recevingSocket,
 					(char *) recvDataBuffer,
 					MAX_BEACON_SIZE, 0,
 					(struct sockaddr *) &srcAddr,

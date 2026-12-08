@@ -82,21 +82,21 @@ static int	openAccessSocket(void)
 	if (reUseAddress(accessSocket) < 0)
 	{
 		putSysErrmsg("tcputa can't make TCP socket reusable", NULL);
-		closesocket(accessSocket);
+		close(accessSocket);
 		return -1;
 	}
 
 	if (bind(accessSocket, &socketName, nameLength) < 0)
 	{
 		putSysErrmsg("tcputa can't bind TCP socket", NULL);
-		closesocket(accessSocket);
+		close(accessSocket);
 		return -1;
 	}
 
 	if (listen(accessSocket, 5) < 0)
 	{
 		putSysErrmsg("tcputa can't listen on TCP socket", NULL);
-		closesocket(accessSocket);
+		close(accessSocket);
 		return -1;
 	}
 
@@ -231,13 +231,13 @@ PDU.", itoa(remainingPduLength));
 
 		/*	The recv socket is, at minimum, disconnected.	*/
 
-		closesocket(parms->recvSocket);
+		close(parms->recvSocket);
 		parms->recvSocket = -1;
 
 		/*	Ready to accept next connection.		*/
 	}
 
-	closesocket(accessSocket);
+	close(accessSocket);
 	MRELEASE(buffer);
 	writeMemo("[i] tcputa input thread has stopped.");
 	return NULL;
@@ -265,7 +265,7 @@ static int	connectToPeerEntity(uvast destinationEntityNbr,
 	if (*xmitSocket != -1)
 	{
 		*currentPeerEntity = 0;
-		closesocket(*xmitSocket);
+		close(*xmitSocket);
 	}
 
 	*xmitSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -303,13 +303,13 @@ static int	connectToPeerEntity(uvast destinationEntityNbr,
 		case ETIMEDOUT:
 			writeMemoNote("[?] tcputa can't connect to this entity",
 					nbrBuf);
-			closesocket(*xmitSocket);
+			close(*xmitSocket);
 			*xmitSocket = -1;
 			return 0;
 
 		default:
 			putSysErrmsg("tcputa connection failed", nbrBuf);
-			closesocket(*xmitSocket);
+			close(*xmitSocket);
 			*xmitSocket = -1;
 			return -1;
 		}
@@ -483,7 +483,7 @@ terminating.");
 
 			/*	At minimum, connection is lost.		*/
 
-			closesocket(xmitSocket);
+			close(xmitSocket);
 			xmitSocket = -1;
 			currentPeerEntity = 0;
 		}
@@ -493,7 +493,7 @@ terminating.");
 
 	if (currentPeerEntity)
 	{
-		closesocket(xmitSocket);
+		close(xmitSocket);
 		xmitSocket = -1;
 		currentPeerEntity = 0;
 	}
@@ -518,7 +518,7 @@ terminating.");
 
 				if (currentPeerEntity == destinationEntityNbr)
 				{
-					closesocket(xmitSocket);
+					close(xmitSocket);
 				}
 			}
 		}

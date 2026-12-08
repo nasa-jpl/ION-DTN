@@ -68,7 +68,7 @@ static int	receiveFile(Sdr sdr, BpDelivery *dlv)
 	isprintf(progressText, sizeof progressText, "[i] bprecvfile is \
 creating '%s', size %d.", fileName, contentLength);
 	writeMemo(progressText);
-	testFile = iopen(fileName, O_WRONLY | O_CREAT, 0666);
+	testFile = open(fileName, O_WRONLY | O_CREAT, 0666);
 	if (testFile < 0)
 	{
 		putSysErrmsg("bprecvfile: can't open test file", fileName);

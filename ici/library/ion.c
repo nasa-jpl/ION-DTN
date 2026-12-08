@@ -399,7 +399,7 @@ void writeMemoToIonLog(char *text)
 	/*---------------------------------------------------------
 	 * 3) Open the log file if it's not open yet.
 	 *    - Build ionLogFileName if it's still empty.
-	 *    - Then do iopen(...).
+	 *    - Then do open(...).
 	 *---------------------------------------------------------*/
 	if (ionLogFile == -1)
 	{
@@ -420,7 +420,7 @@ void writeMemoToIonLog(char *text)
 		}
 
 		/* Attempt to open or create the file in append mode. */
-		ionLogFile = iopen(ionLogFileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
+		ionLogFile = open(ionLogFileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
 		if (ionLogFile == -1)
 		{
 			perror("Can't redirect ION error msgs to log");
@@ -682,11 +682,11 @@ static int	checkNodeListParms(IonParms *parms, char *wdName, uvast fqnn)
 			nodeListDir, ION_PATH_DELIMITER);
 	if (fqnn == 0)	/*	Just attaching.			*/
 	{
-		nodeListFile = iopen(nodeListFileName, O_RDONLY, 0);
+		nodeListFile = open(nodeListFileName, O_RDONLY, 0);
 	}
 	else			/*	Initializing the node.		*/
 	{
-		nodeListFile = iopen(nodeListFileName, O_RDWR | O_CREAT, 0666);
+		nodeListFile = open(nodeListFileName, O_RDWR | O_CREAT, 0666);
 	}
 
 	if (nodeListFile < 0)
@@ -1960,7 +1960,7 @@ int	readIonParms(char *configFileName, IonParms *parms)
 
 	/*	Get overrides from config file.				*/
 
-	configFile = iopen(configFileName, O_RDONLY, 0777);
+	configFile = open(configFileName, O_RDONLY, 0777);
 	if (configFile < 0)
 	{
 		isprintf(buffer, sizeof buffer, "[?] admin pgm can't open SDR \

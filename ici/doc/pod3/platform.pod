@@ -254,10 +254,6 @@ in exactly the same way as open() except that it fails (returning -1) if
 I<fileName> does not identify a regular file, i.e., it's a directory, a
 named pipe, etc.
 
-B<NOTE> that ION also provides iopen() which is nothing more than a
-portable wrapper for open().  iopen() can be used to open a directory, for
-example.
-
 =item char *igets(int fd, char *buffer, int buflen, int *lineLen)
 
 igets() reads a line of text, delimited by a newline character, from I<fd>

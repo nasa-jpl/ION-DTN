@@ -50,7 +50,7 @@ static void	writeCharToIonWatch(char* token_str)
 					ION_PATH_DELIMITER);
 		}
 
-		ionWatchFile = iopen(ionWatchFileName,
+		ionWatchFile = open(ionWatchFileName,
 				O_WRONLY | O_APPEND | O_CREAT, 0666);
 		if (ionWatchFile == -1)
 		{

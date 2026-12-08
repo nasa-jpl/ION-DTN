@@ -141,7 +141,7 @@ static int	connectToCLI(char *protocolName, char *ductName, int *sock)
 
 	if (watchSocket(*sock) < 0)
 	{
-		closesocket(*sock);
+		close(*sock);
 		putErrmsg("CLO can't watch socket.", ductName);
 		return -1;
 	}
@@ -171,7 +171,7 @@ void	closeStcpOutductSocket(int *ductSocket)
 		/*	Forget the outduct ID and close the socket.	*/
 
 		oK(_stcpOutductId(NULL, NULL, *ductSocket));
-		closesocket(*ductSocket);
+		close(*ductSocket);
 		*ductSocket = -1;
 	}
 }

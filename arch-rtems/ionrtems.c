@@ -670,7 +670,7 @@ static int writeSourceFile(void)
 
 	puts("Opening CFDP source file...");
 	fflush(stdout);
-	fd = iopen(CFDP_SRC_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	fd = open(CFDP_SRC_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 	{
 		putSysErrmsg("Can't create CFDP source file", CFDP_SRC_PATH);
@@ -698,7 +698,7 @@ static int verifyDestFile(void)
 	char buf[64];
 	int  got;
 
-	fd = iopen(CFDP_DST_PATH, O_RDONLY, 0);
+	fd = open(CFDP_DST_PATH, O_RDONLY, 0);
 	if (fd < 0)
 	{
 		return -1; /* Not delivered yet. */

@@ -8182,7 +8182,7 @@ int	bpContinueAcq(AcqWorkArea *work, char *bytes, int length,
 		acqCount++;
 		isprintf(fileName, sizeof fileName, "%s%cbpacq.%u.%u", cwd,
 				ION_PATH_DELIMITER, sm_TaskIdSelf(), acqCount);
-		fd = iopen(fileName, O_WRONLY | O_CREAT, 0666);
+		fd = open(fileName, O_WRONLY | O_CREAT, 0666);
 		if (fd < 0)
 		{
 			putSysErrmsg("Can't create acq file", fileName);
@@ -8207,7 +8207,7 @@ int	bpContinueAcq(AcqWorkArea *work, char *bytes, int length,
 	{
 		oK(zco_file_ref_path(sdr, work->acqFileRef, fileName,
 				sizeof fileName));
-		fd = iopen(fileName, O_WRONLY, 0666);
+		fd = open(fileName, O_WRONLY, 0666);
 		if (fd < 0)
 		{
 			putSysErrmsg("Can't reopen acq file", fileName);

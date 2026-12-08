@@ -101,7 +101,7 @@ printf("parsed endpoint spec to port %hu address %u.\n", portNbr, ipAddress);
 	|| getsockname(fd, &socketName, &nameLength) < 0)
 	{
 		putSysErrmsg("udpts can't initialize AMS SAP", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -119,7 +119,7 @@ printf("resulting ept is '%s'.\n", endpointNameText);
 	if (tsif->ept == NULL)
 	{
 		putErrmsg("Can't record endpoint name.", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -149,7 +149,7 @@ static void	*udpMamsReceiver(void *parm)
 	while (1)
 	{
 		fromSize = sizeof fromAddr;
-		length = irecvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
+		length = recvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
 				(struct sockaddr *) &fromAddr, &fromSize);
 		if (length < 2)	/*	length == 1 is "shutdown"	*/
 		{
@@ -188,7 +188,7 @@ message", NULL);
 				}
 			}
 
-			closesocket(fd);
+			close(fd);
 			MRELEASE(buffer);
 			tsif->sap = NULL;
 			return NULL;
@@ -262,7 +262,7 @@ static int	udpAmsInit(AmsInterface *tsif, char *epspec)
 	|| getsockname(fd, &socketName, &nameLength) < 0)
 	{
 		putSysErrmsg("udpts can't initialize AMS SAP", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -279,7 +279,7 @@ static int	udpAmsInit(AmsInterface *tsif, char *epspec)
 	if (tsif->ept == NULL)
 	{
 		putErrmsg("Can't record endpoint name.", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -311,7 +311,7 @@ static void	*udpAmsReceiver(void *parm)
 	while (1)
 	{
 		fromSize = sizeof fromAddr;
-		length = irecvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
+		length = recvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
 				(struct sockaddr *) &fromAddr, &fromSize);
 		if (length < 2)	/*	length == 1 is "shutdown"	*/
 		{
@@ -350,7 +350,7 @@ message", NULL);
 				}
 			}
 
-			closesocket(fd);
+			close(fd);
 			MRELEASE(buffer);
 			tsif->sap = NULL;
 			return NULL;

@@ -751,7 +751,7 @@ static int	handleMibUpdate(int contentLength, char *content)
 	int	result = 0;
 
 	isprintf(fileName, MAXPATHLEN, "amsmib.%d", sm_GetUniqueKey());
-	fd = iopen(fileName, O_WRONLY | O_CREAT, 0777);
+	fd = open(fileName, O_WRONLY | O_CREAT, 0777);
 	if (fd < 0)
 	{
 		putSysErrmsg("AMS can't open temporary MIB update file",

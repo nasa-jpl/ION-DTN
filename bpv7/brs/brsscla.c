@@ -185,7 +185,7 @@ static void	terminateReceiverThread(ReceiverThreadParms *parms)
 	pthread_mutex_lock(parms->mutex);
 	if (parms->bundleSocket != -1)
 	{
-		closesocket(parms->bundleSocket);
+		close(parms->bundleSocket);
 		parms->bundleSocket = -1;
 	}
 
@@ -559,7 +559,7 @@ static void	*spawnReceivers(void *parm)
 
 		if (atp->running == 0)
 		{
-			closesocket(newSocket);
+			close(newSocket);
 			break;	/*	Main thread has shut down.	*/
 		}
 
@@ -568,7 +568,7 @@ static void	*spawnReceivers(void *parm)
 		if (receiverParms == NULL)
 		{
 			putErrmsg("brsscla can't allocate for thread", NULL);
-			closesocket(newSocket);
+			close(newSocket);
 			ionKillMainThread(procName);
 			atp->running = 0;
 			continue;
@@ -582,7 +582,7 @@ static void	*spawnReceivers(void *parm)
 		{
 			putErrmsg("brsscla can't allocate for thread", NULL);
 			MRELEASE(receiverParms);
-			closesocket(newSocket);
+			close(newSocket);
 			ionKillMainThread(procName);
 			atp->running = 0;
 			continue;
@@ -599,7 +599,7 @@ static void	*spawnReceivers(void *parm)
 		{
 			putSysErrmsg("brsscla can't create new thread", NULL);
 			MRELEASE(receiverParms);
-			closesocket(newSocket);
+			close(newSocket);
 			ionKillMainThread(procName);
 			atp->running = 0;
 			continue;
@@ -617,7 +617,7 @@ static void	*spawnReceivers(void *parm)
 		}
 	}
 
-	closesocket(atp->ductSocket);
+	close(atp->ductSocket);
 	writeErrmsgMemos();
 
 	/*	Shut down all clients' receiver threads cleanly.	*/
@@ -723,7 +723,7 @@ static int	run_brsscla(char *ductName)
 	|| listen(atp.ductSocket, 5) < 0
 	|| getsockname(atp.ductSocket, &(atp.socketName), &nameLength) < 0)
 	{
-		closesocket(atp.ductSocket);
+		close(atp.ductSocket);
 		putSysErrmsg("Can't initialize socket (note: must be root for \
 port 80)", NULL);
 		return 1;
@@ -733,7 +733,7 @@ port 80)", NULL);
 
 	if (ionStartAttendant(&attendant) < 0)
 	{
-		closesocket(atp.ductSocket);
+		close(atp.ductSocket);
 		putErrmsg("Can't initialize blocking TCP reception.", NULL);
 		return 1;
 	}
@@ -752,7 +752,7 @@ port 80)", NULL);
 	atp.running = 1;
 	if (pthread_begin(&accessThread, NULL, spawnReceivers, &atp))
 	{
-		closesocket(atp.ductSocket);
+		close(atp.ductSocket);
 		putSysErrmsg("brsscla can't create access thread", NULL);
 		return 1;
 	}
@@ -785,7 +785,7 @@ port 80)", NULL);
 
 		/*	Immediately discard the connected socket.	*/
 
-		closesocket(fd);
+		close(fd);
 	}
 
 	pthread_join(accessThread, NULL);

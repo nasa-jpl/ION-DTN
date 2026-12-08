@@ -417,7 +417,7 @@ int	createFile(const char *filename, int flags)
 		return ERROR;
 	}
 
-	result = iopen(filename, (flags | O_CREAT | O_TRUNC), 0666);
+	result = open(filename, (flags | O_CREAT | O_TRUNC), 0666);
 	if (result < 0)
 	{
 		putSysErrmsg("can't create file", filename);
@@ -3014,7 +3014,7 @@ int	ifopen(const char *fileName, int flags, int pmode)
 	int		fd;
 	struct stat	statbuf;
 
-	fd = iopen(fileName, flags, pmode);
+	fd = open(fileName, flags, pmode);
 	if (fd < 0)
 	{
 		putSysErrmsg("Open failed.", fileName);
@@ -3242,7 +3242,7 @@ int	itcp_connect(char *socketSpec, unsigned short defaultPort, int *sock)
 
 		}
 
-		closesocket(*sock);
+		close(*sock);
 		*sock = -1;
 		return 0;
 	}
@@ -3329,7 +3329,7 @@ int	itcp_connect_dualstack(char *socketSpec, unsigned short defaultPort,
 			}
 		}
 
-		closesocket(*sock);
+		close(*sock);
 		*sock = -1;
 		return 0;
 	}
@@ -3360,7 +3360,7 @@ static ssize_t itcpSendBytes(int *sock, const void *from, size_t length)
 			return 0;
 		}
 
-		bytesWritten = isend(*sock, from, length, 0);
+		bytesWritten = send(*sock, from, length, 0);
 		if (bytesWritten < 0)
 		{
 			switch (errno)
@@ -3376,7 +3376,7 @@ static ssize_t itcpSendBytes(int *sock, const void *from, size_t length)
 				bytesWritten = 0;
 			}
 
-			putSysErrmsg("isend error on TCP socket", itoa(*sock));
+			putSysErrmsg("send error on TCP socket", itoa(*sock));
 		}
 
 		return bytesWritten;
@@ -3459,7 +3459,7 @@ int itcp_recv(int *sock, void *into, int length)
 			return 0;
 		}
 
-		bytesRead = irecv(*sock, p, bytesToRecv, 0);
+		bytesRead = recv(*sock, p, bytesToRecv, 0);
 		switch (bytesRead)
 		{
 		case -1:
@@ -3477,7 +3477,7 @@ int itcp_recv(int *sock, void *into, int length)
 			/* FALLTHROUGH */
 
 			default:
-				putSysErrmsg("irecv() error on TCP socket",
+				putSysErrmsg("recv() error on TCP socket",
 						errnoName(errno));
 				return bytesRead;
 			}
