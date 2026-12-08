@@ -17,6 +17,8 @@
 #include "ion.h"		/*	getIonsdr (used by _iEnd defense)*/
 #include "sdrxn.h"		/*	sdr_in_xn, sdr_drop_xn		*/
 
+#include <sys/types.h>
+
 /* Only for Ubuntu as of ION 4.1.2 */
 #if defined (TCPCL_LOW_CYCLE)
 #include <netinet/tcp.h>
@@ -3344,9 +3346,9 @@ int	itcp_connect_dualstack(char *socketSpec, unsigned short defaultPort,
 	return 1;	/*	Connected to remote socket.		*/
 }
 
-static int	itcpSendBytes(int *sock, char *from, int length)
+static ssize_t itcpSendBytes(int *sock, const void *from, size_t length)
 {
-	int	bytesWritten;
+	ssize_t bytesWritten;
 
 	/*	This is a single transmission.  It's in a loop only
 	 *	so that we can deal with interruptions.			*/
@@ -3381,8 +3383,9 @@ static int	itcpSendBytes(int *sock, char *from, int length)
 	}
 }
 
-int	itcp_send(int *sock, char *from, int length)
+int itcp_send(int *sock, const void *from, int length)
 {
+	const char *p = from;
 	int	totalBytesSent = 0;
 	int	bytesToSend = length;
 	int	bytesSent;
@@ -3397,7 +3400,7 @@ int	itcp_send(int *sock, char *from, int length)
 
 	while (bytesToSend > 0)
 	{
-		bytesSent = itcpSendBytes(sock, from, bytesToSend);
+		bytesSent = itcpSendBytes(sock, p, bytesToSend);
 		switch (bytesSent)
 		{
 		case -1:	/*	Big problem; shut down.		*/
@@ -3408,7 +3411,7 @@ int	itcp_send(int *sock, char *from, int length)
 
 		default:
 			totalBytesSent += bytesSent;
-			from += bytesSent;
+			p += bytesSent;
 			bytesToSend -= bytesSent;
 		}
 	}
@@ -3434,8 +3437,9 @@ static const char	*errnoName(int errnum)
 	}
 }
 
-int	itcp_recv(int *sock, char *into, int length)
+int itcp_recv(int *sock, void *into, int length)
 {
+	char   *p = into;
 	int	totalBytesReceived = 0;
 	int	bytesToRecv = length;
 	int	bytesRead;
@@ -3455,7 +3459,7 @@ int	itcp_recv(int *sock, char *into, int length)
 			return 0;
 		}
 
-		bytesRead = irecv(*sock, into, bytesToRecv, 0);
+		bytesRead = irecv(*sock, p, bytesToRecv, 0);
 		switch (bytesRead)
 		{
 		case -1:
@@ -3483,7 +3487,7 @@ int	itcp_recv(int *sock, char *into, int length)
 
 		default:
 			totalBytesReceived += bytesRead;
-			into += bytesRead;
+			p += bytesRead;
 			bytesToRecv -= bytesRead;
 		}
 	}
