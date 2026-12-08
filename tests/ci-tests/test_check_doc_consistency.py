@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for tools/check_doc_consistency.py.
 
 Dependency-free (stdlib unittest only), like the checker itself:
