@@ -214,6 +214,25 @@ tests/my-multi-node-test/
     Do not rely on `getent hosts` to diagnose address resolution issues ---
     always use `getent ipnodes` to see what ION will actually resolve.
 
+### `.DURATION` files --- auto-generated
+
+`runtests` reads `.DURATION` in the test or demo directory
+as the expected duration for the 4x per-test timeout
+(see [Per-test timeout](#per-test-timeout)).
+
+`.DURATION` files are produced by CI, not by contributors:
+
+- For PRs that add new tests or demos under `tests/**/` and `demos/**/`,
+  `.DURATION` files are auto-generated and committed by `github-actions[bot]`.
+
+- There is a monthly sync process to check
+  if updates to ION have caused `.DURATION` to deviate ≥30 seconds
+  and will regenerate them in such cases.
+  Regenerated files will have a new PR.
+
+Never add a `.DURATION` file to a PR.
+Hand-authored `.DURATION` files are not to be approved.
+
 ### The `cleanup` script
 
 The `cleanup` script is responsible for two things:
