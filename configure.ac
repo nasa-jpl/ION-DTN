@@ -755,6 +755,36 @@ else
 fi
 
 #
+# Allow user to enable the tcpclv4 TCPCLv4 convergence-layer daemon
+# (bpv7/tcpclv4, RFC 9174).  RFC 9174 4.4.3 mandates TLS 1.3; which library
+# provides it is confined to one bpv7/tcpclv4/tcpclv4tls_<backend>.c behind
+# bpv7/tcpclv4/tcpclv4tls.h, so OpenSSL, GnuTLS and Mbed TLS are all offered.
+#
+AC_ARG_ENABLE([tcpclv4],
+  [AS_HELP_STRING([--enable-tcpclv4],
+    [Build the tcpclv4 TCPCLv4 (RFC 9174) convergence-layer daemon;
+     requires OpenSSL >= 3.0, GnuTLS >= 3.6.5 or Mbed TLS >= 3.6.1 for
+     TLS 1.3])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-tcpclv4])])],
+  [enable_tcpclv4=no])
+
+AC_ARG_WITH([tcpclv4-tls],
+  [AS_HELP_STRING([--with-tcpclv4-tls=BACKEND],
+    [TLS backend for tcpclv4: openssl, gnutls, mbedtls, or auto (default:
+     auto, which tries them in that order)])],
+  [AS_CASE([$withval],
+     [openssl|gnutls|mbedtls|auto], [],
+     [AC_MSG_ERROR([--with-tcpclv4-tls: unknown backend "$withval"; use openssl, gnutls, mbedtls or auto.])])],
+  [with_tcpclv4_tls=auto])
+
+# OPENSSL_CFLAGS and OPENSSL_LIBS are declared by the OpenSSL check of
+# --enable-tcpclv4-external above, and name the OpenSSL tcpclv4 uses too.
+AC_ARG_VAR([MBEDTLS_CFLAGS], [C compiler flags for Mbed TLS (tcpclv4)])
+AC_ARG_VAR([MBEDTLS_LIBS], [linker flags for Mbed TLS (tcpclv4)])
+
+#
 # Control whether AMS debugging info is printed.
 #
 AC_ARG_ENABLE([ams-debug],
@@ -1078,6 +1108,118 @@ AM_CONDITIONAL([USING_BSL], [test "x$using_bsl" = "xyes"])
 AS_IF([test "x$with_expat" != "xno"],
   [PKG_CHECK_MODULES([EXPAT], [expat],
                      [AC_DEFINE([HAVE_EXPAT], [1], [Use expat])])])
+
+# Check for the TLS 1.3 library tcpclv4 is built against.
+tcpclv4_tls_found=
+AS_IF([test "x$enable_tcpclv4" = xyes], [
+  # OpenSSL speaks TLS 1.3 from 1.1.1 on; the backend asks for 3.0, the
+  # oldest release line the distributions still ship.  LibreSSL shares the
+  # header names but not the API, and reports itself as older than 3.0.
+  AS_IF([test "x$with_tcpclv4_tls" = xopenssl || \
+         test "x$with_tcpclv4_tls" = xauto], [
+    AS_IF([test "x$OPENSSL_LIBS" != x || test "x$OPENSSL_CFLAGS" != x],
+      [tcpclv4_openssl_cflags="$OPENSSL_CFLAGS"
+       tcpclv4_openssl_libs="$OPENSSL_LIBS"],
+      [AS_IF([test "x$PKG_CONFIG" != x && $PKG_CONFIG --exists openssl],
+        [tcpclv4_openssl_cflags=`$PKG_CONFIG --cflags openssl`
+         tcpclv4_openssl_libs=`$PKG_CONFIG --libs openssl`],
+        [tcpclv4_openssl_cflags=
+         tcpclv4_openssl_libs="-lssl -lcrypto"])])
+    AC_MSG_CHECKING([for OpenSSL >= 3.0 (TLS 1.3)])
+    tcpclv4_save_CPPFLAGS="$CPPFLAGS"
+    tcpclv4_save_LIBS="$LIBS"
+    CPPFLAGS="$CPPFLAGS $tcpclv4_openssl_cflags"
+    LIBS="$tcpclv4_openssl_libs $LIBS"
+    AC_LINK_IFELSE(
+      [AC_LANG_PROGRAM([[#include <openssl/ssl.h>
+#if OPENSSL_VERSION_NUMBER < 0x30000000L || defined(LIBRESSL_VERSION_NUMBER)
+#error "OpenSSL is older than 3.0"
+#endif
+#ifndef TLS1_3_VERSION
+#error "OpenSSL was built without TLS 1.3"
+#endif
+]], [[SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+      SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256");
+      SSL_CTX_free(ctx);]])],
+      [AC_MSG_RESULT([yes])
+       TCPCLV4_CFLAGS="$tcpclv4_openssl_cflags"
+       TCPCLV4_LIBS="$tcpclv4_openssl_libs"
+       tcpclv4_tls_found=openssl],
+      [AC_MSG_RESULT([no])])
+    CPPFLAGS="$tcpclv4_save_CPPFLAGS"
+    LIBS="$tcpclv4_save_LIBS"
+    AS_IF([test "x$tcpclv4_tls_found" = x && test "x$with_tcpclv4_tls" = xopenssl],
+      [AC_MSG_ERROR([OpenSSL >= 3.0 not found. Install libssl-dev, point at one with OPENSSL_CFLAGS/OPENSSL_LIBS or PKG_CONFIG_PATH, build against GnuTLS with --with-tcpclv4-tls=gnutls, or pass --disable-tcpclv4.])])
+  ])
+
+  # GnuTLS speaks TLS 1.3 from 3.6.5 on.
+  AS_IF([test "x$tcpclv4_tls_found" = x && \
+         { test "x$with_tcpclv4_tls" = xgnutls || test "x$with_tcpclv4_tls" = xauto; }], [
+    PKG_CHECK_MODULES([GNUTLS], [gnutls >= 3.6.5],
+      [TCPCLV4_CFLAGS="$GNUTLS_CFLAGS"
+       TCPCLV4_LIBS="$GNUTLS_LIBS"
+       tcpclv4_tls_found=gnutls],
+      [AS_IF([test "x$with_tcpclv4_tls" = xgnutls],
+         [AC_MSG_ERROR([GnuTLS >= 3.6.5 (TLS 1.3) not found. Install libgnutls28-dev, build against OpenSSL with --with-tcpclv4-tls=openssl, or pass --disable-tcpclv4.])])])
+  ])
+
+  # Mbed TLS speaks TLS 1.3 from 3.6 on, and only when the build was
+  # configured for it; its pkg-config data says neither, so the headers are
+  # asked directly.  3.6.0 will not do: its mbedtls_ssl_setup() refuses a
+  # TLS 1.3-only client whose verify mode is optional, as the backend's is,
+  # since it judges the peer's certificate itself; 3.6.1 lifted that.
+  # tcpclv4 shares one TLS configuration between the handshakes of
+  # concurrent sessions, so the threading layer has to be in the build as
+  # well - as it is in the usual distribution packages.
+  AS_IF([test "x$tcpclv4_tls_found" = x && \
+         { test "x$with_tcpclv4_tls" = xmbedtls || test "x$with_tcpclv4_tls" = xauto; }], [
+    AS_IF([test "x$MBEDTLS_LIBS" != x || test "x$MBEDTLS_CFLAGS" != x],
+      [tcpclv4_mbedtls_cflags="$MBEDTLS_CFLAGS"
+       tcpclv4_mbedtls_libs="$MBEDTLS_LIBS"],
+      [AS_IF([test "x$PKG_CONFIG" != x && $PKG_CONFIG --exists mbedtls],
+        [tcpclv4_mbedtls_cflags=`$PKG_CONFIG --cflags mbedtls mbedx509 mbedcrypto`
+         tcpclv4_mbedtls_libs=`$PKG_CONFIG --libs mbedtls mbedx509 mbedcrypto`],
+        [tcpclv4_mbedtls_cflags=
+         tcpclv4_mbedtls_libs="-lmbedtls -lmbedx509 -lmbedcrypto"])])
+    AC_MSG_CHECKING([for Mbed TLS >= 3.6.1 with TLS 1.3 and threading])
+    tcpclv4_save_CPPFLAGS="$CPPFLAGS"
+    tcpclv4_save_LIBS="$LIBS"
+    CPPFLAGS="$CPPFLAGS $tcpclv4_mbedtls_cflags"
+    LIBS="$tcpclv4_mbedtls_libs $LIBS"
+    AC_LINK_IFELSE(
+      [AC_LANG_PROGRAM([[#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
+#if MBEDTLS_VERSION_NUMBER < 0x03060100
+#error "Mbed TLS is older than 3.6.1"
+#endif
+#ifndef MBEDTLS_SSL_PROTO_TLS1_3
+#error "Mbed TLS was built without TLS 1.3"
+#endif
+#ifndef MBEDTLS_THREADING_C
+#error "Mbed TLS was built without the threading layer"
+#endif
+]], [[mbedtls_ssl_context ssl;
+      mbedtls_ssl_init(&ssl);
+      mbedtls_ssl_free(&ssl);]])],
+      [AC_MSG_RESULT([yes])
+       TCPCLV4_CFLAGS="$tcpclv4_mbedtls_cflags"
+       TCPCLV4_LIBS="$tcpclv4_mbedtls_libs"
+       tcpclv4_tls_found=mbedtls],
+      [AC_MSG_RESULT([no])])
+    CPPFLAGS="$tcpclv4_save_CPPFLAGS"
+    LIBS="$tcpclv4_save_LIBS"
+    AS_IF([test "x$tcpclv4_tls_found" = x && test "x$with_tcpclv4_tls" = xmbedtls],
+      [AC_MSG_ERROR([Mbed TLS >= 3.6.1, built with MBEDTLS_SSL_PROTO_TLS1_3 and MBEDTLS_THREADING_C, not found. Point at one with MBEDTLS_CFLAGS/MBEDTLS_LIBS or PKG_CONFIG_PATH, build against GnuTLS with --with-tcpclv4-tls=gnutls, or pass --disable-tcpclv4.])])
+  ])
+
+  AS_IF([test "x$tcpclv4_tls_found" = x],
+    [AC_MSG_ERROR([No TLS 1.3 library found for tcpclv4 (RFC 9174 4.4.3 requires one). Install libssl-dev (OpenSSL >= 3.0), libgnutls28-dev or Mbed TLS >= 3.6.1, or pass --disable-tcpclv4.])])
+])
+AC_SUBST([TCPCLV4_CFLAGS])
+AC_SUBST([TCPCLV4_LIBS])
+AM_CONDITIONAL([ENABLE_TCPCLV4], [test "x$enable_tcpclv4" = xyes])
+AM_CONDITIONAL([TCPCLV4_TLS_MBEDTLS], [test "x$tcpclv4_tls_found" = xmbedtls])
+AM_CONDITIONAL([TCPCLV4_TLS_OPENSSL], [test "x$tcpclv4_tls_found" = xopenssl])
 
 AC_CHECK_LIB(
   [pthread],
@@ -1478,6 +1620,7 @@ ION Configuration Summary
   Optional Convergence Layers:
     DGR (Datagram Retransmission):           ${enable_dgr:-no}
     IMC (Interplanetary Multicast):          ${enable_imc:-no}
+    TCPCLv4:                                 ${enable_tcpclv4:-no}${tcpclv4_tls_found:+ (TLS: $tcpclv4_tls_found)}
 
   Optional Protocols:
     DTPC (Delay Tolerant Payload Conditioning): ${enable_dtpc:-no}

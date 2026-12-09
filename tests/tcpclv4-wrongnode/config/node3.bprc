@@ -1,0 +1,8 @@
+# bprc for node 3, the node that answers at the address node 1's plan
+# names for node 2 at first.  PORT3 and CLICMD are substituted by dotest.
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:3.1 q
+a protocol tcpclv4
+a induct  tcpclv4 127.0.0.1:PORT3 'CLICMD'
+s
