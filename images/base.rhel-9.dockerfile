@@ -1,5 +1,5 @@
 # kics-scan disable=fd54f200-402c-4333-a5a4-36ef6709af2f
-FROM registry.access.redhat.com/ubi9/ubi-init:9.9-1795237124@sha256:e56c396168de22e8fcd62fdbe394fc3218a7622e764afff6b0716e81314f27e1 as build
+FROM registry.access.redhat.com/ubi9/ubi-init:9.9-1796214792@sha256:49a6c69b18986b47860cbc53773ef8513088239f023b2fafa9a9f768364ca790 as build
 
 ARG BUILD_DATE
 ARG REV

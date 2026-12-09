@@ -1,5 +1,5 @@
 # kics-scan disable=fd54f200-402c-4333-a5a4-36ef6709af2f
-FROM container-registry.oracle.com/os/oraclelinux:9-slim@sha256:5551faff05fc88267b9752c06dc7a9d366a51719de25b02ba853aecbeaa979d9 as build
+FROM container-registry.oracle.com/os/oraclelinux:9-slim@sha256:9206e92f068a97b75c0e2a90865d86bcf73ba124420cd1b0e1163c0c7c74d806 as build
 
 ARG BUILD_DATE
 ARG REV
