@@ -46,7 +46,9 @@ It needs OpenSSL 3.0 or later for TLS 1.3:
 
 On RHEL/Fedora-based systems: `sudo dnf install openssl-devel`
 
-The `tcpclv4(1)` man page describes the daemon's options and usage.
+The `tcpclv4(1)` man page describes the daemon's options and usage,
+and the [deployment guide](./deployment-guide.md#the-bpadmin-add-outduct-and-add-induct-commands)
+covers choosing the TCP congestion-control algorithm for its `-G` option.
 
 NOTE: Alternative build methods without the `automake` ecosystem are also available. See section [Alternative Build Methods without Automake](#alternative-build-methods-without-automake) for details.
 

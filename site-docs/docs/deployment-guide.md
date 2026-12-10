@@ -1360,6 +1360,16 @@ operation is initiated by _CLI_command_ at the time the duct is started.
 > For LTP, it is recommended to use the
 > `seat` command instead. See article [Configure Multiple Network Interfaces](./configure-multiple-network-interfaces.md) for more details.
 
+When the convergence-layer protocol is `tcpclv4`,
+its outduct and induct commands accept a `-G` option
+that sets the TCP congestion-control algorithm of the session;
+without it, the operating system's default is used.
+On links whose losses come from noise rather than congestion,
+this choice has a large effect on throughput.
+Sebastian Jennen's [congestion-controller analysis][tcpclv4-congestion]
+compares the algorithms across emulated space links;
+its figures come from a link emulator rather than real radios.
+
 Once all of this has been defined, the last piece needed is the egress
 plan \-- namely how do packets get transmitted to DTN nodes that are the
 local node's "neighbors" in the topology of the network.
@@ -1379,6 +1389,8 @@ that can be made regarding destinations. For a destination of node 25,
 which is not a neighbor, all node 1 can do is pass the data to its only
 neighbor, namely node 101; the "exit" command enables this operation.
 For destinations of nodes 101 and 1, the scenario is pretty simple.
+
+[tcpclv4-congestion]: https://github.com/zebastian/ION-DTN-CONTRIB/wiki/TCPv4-%E2%80%90-Congestion-controller-analysis-in-various-scenarios
 
 #### The ipnadmin Add Exit command
 
