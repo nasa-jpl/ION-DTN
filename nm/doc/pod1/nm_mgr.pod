@@ -63,6 +63,13 @@ The manager provides a text based UI as its primary interface.  The UI provides
 capabilities to list, register, or delete agents.  It can view received reports
 and tables, and be used to send commands (ARIs) to registered agents.
 
+When standard output is not a terminal,
+the manager also prints each received message group
+as an "RX from" line of ASCII-encoded CBOR HEX.
+These lines are suppressed when standard output is a terminal
+so they do not scroll the UI off screen;
+use B<-l> with B<-R> to log received messages to file instead.
+
 An experimental REST API is available if built with the configuration option "--enable-rest".  The default configuration will be accessible at http://localhost:8089/nm/api.
 
 =head1 SEE ALSO

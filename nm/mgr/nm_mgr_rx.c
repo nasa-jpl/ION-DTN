@@ -41,6 +41,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "agents.h"
 #include "nm_mgr_print.h" // For direct report file logging
@@ -314,7 +315,12 @@ void *mgr_rx_thread(void *arg)
 
 			// Convert to HEX for logging (DB & Shell)
 			char *tmp = utils_hex_to_string(buf->value, buf->length);
-			printf("RX from %s: msgs:%s\n", meta.senderEid.name, tmp);
+			// Keep raw dumps off an interactive terminal.
+			if (!isatty(STDOUT_FILENO))
+			{
+				printf("RX from %s: msgs:%s\n",
+						meta.senderEid.name, tmp);
+			}
 
 			grp = msg_grp_deserialize(buf, &success);
 			blob_release(buf, 1);
