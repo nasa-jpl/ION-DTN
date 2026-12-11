@@ -836,6 +836,7 @@ int	clearSpanOverride(uvast engineId)
 	}
 
 	vspan->sessionInactivityLimit = 0;
+	ltpCancelSpanInactivityEvents(vspan);
 	computeRetransmissionLimits(vspan);
 	if (sdr_end_xn(sdr) < 0)
 	{
@@ -3202,48 +3203,101 @@ static void cancelForgetImportEvent(SdrObject listElt)
 
 /*	*	*	Inactivity event functions	*	*	*/
 
-static int setInactivityEvent(LtpImportSession *session, SdrObject sessionObj,
-		LtpVspan *vspan)
+static void	cancelInactivityEvent(SdrObject eventElt)
 {
 	Sdr		sdr = getIonsdr();
-	time_t		currentTime;
-	LtpEvent	event;
 	SdrObject	eventObj;
 
+	CHKVOID(ionLocked());
+	if (eventElt != 0)
+	{
+		eventObj = sdr_list_data(sdr, eventElt);
+		sdr_free(sdr, eventObj);
+		sdr_list_delete(sdr, eventElt, NULL, NULL);
+	}
+}
+
+void	ltpCancelSpanInactivityEvents(LtpVspan *vspan)
+{
+	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpSpan, span);
+	SdrObject		elt;
+	SdrObject		sessionObj;
+	LtpImportSession	sessionBuf;
+
+	CHKVOID(ionLocked());
+	CHKVOID(vspan);
+	GET_OBJ_POINTER(sdr, LtpSpan, span,
+			sdr_list_data(sdr, vspan->spanElt));
+	for (elt = sdr_list_first(sdr, span->importSessions); elt;
+			elt = sdr_list_next(sdr, elt))
+	{
+		sessionObj = sdr_list_data(sdr, elt);
+		sdr_stage(sdr, (char *) &sessionBuf, sessionObj,
+				sizeof(LtpImportSession));
+		if (sessionBuf.inactivityEvent != 0)
+		{
+			cancelInactivityEvent(sessionBuf.inactivityEvent);
+			sessionBuf.inactivityEvent = 0;
+			sdr_write(sdr, sessionObj, (char *) &sessionBuf,
+					sizeof(LtpImportSession));
+		}
+	}
+}
+
+/*	Updates session->inactivityEvent in memory; caller is responsible
+ *	for persisting the modified LtpImportSession via sdr_write().	*/
+
+static int setInactivityEvent(LtpImportSession *session, LtpVspan *vspan)
+{
+	Sdr		sdr = getIonsdr();
+	time_t		newScheduledTime;
+	SdrObject	eventObj;
+	OBJ_POINTER(LtpEvent, existingEvent);
+	LtpEvent	event;
+
 	CHKERR(ionLocked());
+	if (vspan->sessionInactivityLimit == 0)
+	{
+		if (session->inactivityEvent != 0)
+		{
+			cancelInactivityEvent(session->inactivityEvent);
+			session->inactivityEvent = 0;
+		}
 
-	/*	Cancel any existing inactivity event first.		*/
+		return 0;
+	}
 
+	newScheduledTime = getCtime() + vspan->sessionInactivityLimit;
 	if (session->inactivityEvent != 0)
 	{
-		cancelEvent(LtpStaleImportSession, 0, session->sessionNbr, 0);
+		eventObj = sdr_list_data(sdr, session->inactivityEvent);
+		GET_OBJ_POINTER(sdr, LtpEvent, existingEvent, eventObj);
+		if (existingEvent->scheduledTime == newScheduledTime)
+		{
+			/*	Already scheduled for this second.	*/
+
+			return 0;
+		}
+
+		cancelInactivityEvent(session->inactivityEvent);
 		session->inactivityEvent = 0;
 	}
 
-	/*	If inactivity limit is enabled, schedule new event.	*/
-
-	if (vspan->sessionInactivityLimit > 0)
+	event.type = LtpStaleImportSession;
+	event.refNbr1 = vspan->engineId;
+	event.refNbr2 = session->sessionNbr;
+	event.refNbr3 = 0;
+	event.parm = 0;
+	event.scheduledTime = newScheduledTime;
+	eventObj = insertLtpTimelineEvent(&event);
+	if (eventObj == 0)
 	{
-		currentTime = getCtime();
-		event.type = LtpStaleImportSession;
-		event.refNbr1 = vspan->engineId;
-		event.refNbr2 = session->sessionNbr;
-		event.refNbr3 = 0;
-		event.parm = 0;
-		event.scheduledTime = currentTime
-				+ vspan->sessionInactivityLimit;
-		eventObj = insertLtpTimelineEvent(&event);
-		if (eventObj == 0)
-		{
-			putErrmsg("Can't set inactivity event.", NULL);
-			return -1;
-		}
-
-		session->inactivityEvent = eventObj;
+		putErrmsg("Can't set inactivity event.", NULL);
+		return -1;
 	}
 
-	sdr_write(sdr, sessionObj, (char *) session,
-			sizeof(LtpImportSession));
+	session->inactivityEvent = eventObj;
 	return 0;
 }
 
@@ -4210,7 +4264,7 @@ void closeImportSession(SdrObject sessionObj)
 
 	if (session->inactivityEvent != 0)
 	{
-		cancelEvent(LtpStaleImportSession, 0, session->sessionNbr, 0);
+		cancelInactivityEvent(session->inactivityEvent);
 	}
 
 	/*	Remove the rest of the import session.			*/
@@ -5528,7 +5582,7 @@ static int	cancelSessionByReceiver(LtpImportSession *session,
 
 	if (session->inactivityEvent != 0)
 	{
-		cancelEvent(LtpStaleImportSession, 0, session->sessionNbr, 0);
+		cancelInactivityEvent(session->inactivityEvent);
 		session->inactivityEvent = 0;
 	}
 
@@ -6318,6 +6372,17 @@ putErrmsg("Opened import session.", utoa(sessionNbr));
 	sessionBuf->heapBufferSize = heapBufferSize;
 	sessionBuf->heapBufferObj = importBuffer;
 
+	/*	Schedule inactivity timeout if enabled for this span.	*/
+
+	if (vspan->sessionInactivityLimit > 0)
+	{
+		if (setInactivityEvent(sessionBuf, vspan) < 0)
+		{
+			putErrmsg("Can't set inactivity event.", NULL);
+			return -1;
+		}
+	}
+
 	/*	Make sure the initialized session is recorded to
 	 *	the database.						*/
 
@@ -6331,17 +6396,6 @@ putErrmsg("Opened import session.", utoa(sessionNbr));
 	{
 		putErrmsg("Can't create volatile import session.", NULL);
 		return -1;
-	}
-
-	/*	Schedule inactivity timeout if enabled for this span.	*/
-
-	if (vspan->sessionInactivityLimit > 0)
-	{
-		if (setInactivityEvent(sessionBuf, *sessionObj, vspan) < 0)
-		{
-			putErrmsg("Can't set inactivity event.", NULL);
-			return -1;
-		}
 	}
 
 	/*	All successful.  Remove import buffer (if any) from
@@ -7464,11 +7518,12 @@ putErrmsg("Check point not acted on.", itoa(sessionNbr));
 		}
 	}
 
-	/*	Reset inactivity timer if enabled.			*/
+	/*	Reset or cancel inactivity timer as configured.		*/
 
-	if (vspan->sessionInactivityLimit > 0)
+	if (vspan->sessionInactivityLimit > 0
+	|| sessionBuf.inactivityEvent != 0)
 	{
-		if (setInactivityEvent(&sessionBuf, sessionObj, vspan) < 0)
+		if (setInactivityEvent(&sessionBuf, vspan) < 0)
 		{
 			putErrmsg("Can't reset inactivity event.", NULL);
 			sdr_cancel_xn(sdr);
@@ -10487,7 +10542,8 @@ putErrmsg("Retransmission limit exceeded.", itoa(sessionNbr));
 	return 0;
 }
 
-int	ltpHandleStaleImportSession(uvast engineId, unsigned int sessionNbr)
+int	ltpHandleStaleImportSession(uvast engineId, unsigned int sessionNbr,
+		SdrObject eventElt)
 {
 	Sdr			sdr = getIonsdr();
 	LtpVspan		*vspan = NULL;
@@ -10515,6 +10571,26 @@ putErrmsg("Session is gone.", itoa(sessionNbr));
 
 	sdr_stage(sdr, (char *) &sessionBuf, sessionObj,
 			sizeof(LtpImportSession));
+
+	/*	Ignore stale duplicate events (e.g., retained in an SDR
+	 *	timeline across an upgrade) that no longer match the
+	 *	session's currently scheduled inactivity timer.		*/
+
+	if (sessionBuf.inactivityEvent != eventElt)
+	{
+		return sdr_end_xn(sdr);
+	}
+
+	/*	Honor a live change disabling the inactivity timeout:
+	 *	clear the fired event handle without canceling.		*/
+
+	if (vspan->sessionInactivityLimit == 0)
+	{
+		sessionBuf.inactivityEvent = 0;
+		sdr_write(sdr, sessionObj, (char *) &sessionBuf,
+				sizeof(LtpImportSession));
+		return sdr_end_xn(sdr);
+	}
 
 	/*	Session is still active - cancel it due to inactivity.	*/
 
