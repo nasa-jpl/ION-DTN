@@ -57,6 +57,9 @@ def build(bld):
     ENABLE_DGR = 1
     ENABLE_TCPCL = 1
     ENABLE_AMS = 1
+    # BIBE is deprecated and off by default as of 4.2.1 (slated for removal
+    # in 4.2.2).  Set to 1 to build the legacy Bundle-in-Bundle CL.
+    ENABLE_BIBE = 0
 
     # AMS requires DGR: the test MIB uses DGR as primary transport service.
     if ENABLE_AMS == 1 and ENABLE_DGR == 0:
@@ -95,6 +98,9 @@ def build(bld):
 
     if ENABLE_TCPCL == 1:
         iondefines += ['ENABLE_TCPCL']
+
+    if ENABLE_BIBE == 1:
+        iondefines += ['ENABLE_BIBE']
 
     if ENABLE_AMS == 1:
         iondefines += ['ENABLE_AMS']
@@ -218,8 +224,6 @@ def build(bld):
         'ipnadminep.c',
         'ltpcli.c',
         'ltpclo.c',
-        'bibeadmin.c',
-        'bibeclo.c',
         'imcadminep.c',
         'imcfw.c',
     ]
@@ -248,7 +252,6 @@ def build(bld):
         'sc_value.c',
         'bpsec_util.c',
         'bpsec_asb.c',
-        'bibe.c',
         'libbp.c',
         'libbpP.c',
         'libbpnm.c',
@@ -273,6 +276,11 @@ def build(bld):
         'MurmurHash2.c',
         'libcgr.c',
     ]
+
+    # Conditionally add the deprecated BIBE convergence layer sources
+    if ENABLE_BIBE == 1:
+        bpsources += ['bibeadmin.c', 'bibeclo.c']
+        bplibsources += ['bibe.c']
 
     bpinclude = [
         './',

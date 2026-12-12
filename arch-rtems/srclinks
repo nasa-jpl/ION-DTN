@@ -81,12 +81,13 @@ ln -s ../bpv7/utils/lgagent.c .
 
 # bpv7/adm omitted; adm not included in this port
 
-# bpv7/bibe
-ln -s ../bpv7/bibe/bibe.c .
-ln -s ../bpv7/bibe/bibe.h .
-ln -s ../bpv7/bibe/bibeadmin.c .
-ln -s ../bpv7/bibe/bibeclo.c .
-ln -s ../bpv7/bibe/bibeP.h .
+# bpv7/bibe: deprecated and excluded by default as of 4.2.1 (slated for
+# removal in 4.2.2).  Uncomment to build the legacy Bundle-in-Bundle CL.
+#ln -s ../bpv7/bibe/bibe.c .
+#ln -s ../bpv7/bibe/bibe.h .
+#ln -s ../bpv7/bibe/bibeadmin.c .
+#ln -s ../bpv7/bibe/bibeclo.c .
+#ln -s ../bpv7/bibe/bibeP.h .
 
 # bpv7/bpsec/instr
 ln -s ../bpv7/bpsec/instr/bpsec_instr.c .

@@ -35,7 +35,9 @@ extern int	cpsd(int, int, int, int, int, int, int, int, int, int);
 #endif
 extern int	ltpcli(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpclo(int, int, int, int, int, int, int, int, int, int);
+#ifdef ENABLE_BIBE
 extern int	bibeclo(int, int, int, int, int, int, int, int, int, int);
+#endif
 extern int	ipnadmin(int, int, int, int, int, int, int, int, int, int);
 extern int	ipnfw(int, int, int, int, int, int, int, int, int, int);
 extern int	ipnadminep(int, int, int, int, int, int, int, int, int, int);
@@ -102,7 +104,9 @@ FUNCPTR	sm_FindFunction(char *name, int *priority, int *stackSize)
 #endif
 		{ "ltpcli",	(FUNCPTR) ltpcli,	ICI_PRIORITY,	32768 },
 		{ "ltpclo",	(FUNCPTR) ltpclo,	ICI_PRIORITY,	32768 },
+#ifdef ENABLE_BIBE
 		{ "bibeclo",	(FUNCPTR) bibeclo,	ICI_PRIORITY,	32768 },
+#endif
 		{ "ipnadmin",	(FUNCPTR) ipnadmin,	ICI_PRIORITY,	32768 },
 		{ "ipnfw",	(FUNCPTR) ipnfw,	ICI_PRIORITY,	65536 },
 		{ "ipnadminep",	(FUNCPTR) ipnadminep,	ICI_PRIORITY,	24576 },

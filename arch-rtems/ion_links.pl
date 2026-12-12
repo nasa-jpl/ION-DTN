@@ -110,8 +110,9 @@ dgr/test/tcp2file.c
 
 my @bp_sources; # Quick approach
 if ($use_bpv7) {
+# BIBE (bpv7/bibe) is deprecated and excluded by default as of 4.2.1,
+# slated for removal in 4.2.2.
 @bp_sources = qw(
-	bpv7/bibe/bibe.c
 	bpv7/dtn2/libdtn2fw.c
 	bpv7/library/libbp.c
 	bpv7/library/libbpP.c
