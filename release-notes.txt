@@ -63,6 +63,21 @@ Other changes:
   fallback.
 - The developer and contribution documentation was substantially revised.
 
+Deprecations:
+
+The in-tree Bundle-in-Bundle Encapsulation (BIBE) convergence layer is now
+DISABLED by default and must be opted into at configure time with
+--enable-bibe.  A default build no longer compiles the BIBE code into the
+BP library and no longer installs the bibeadmin or bibeclo tools; a node
+that receives a BIBE PDU or custody signal on a default build logs the
+record and discards it.
+
+BIBE is deprecated and is slated for removal in ION 4.2.2, where it may be
+replaced by a new implementation tracking the CCSDS Bundle-in-Bundle
+Encapsulation Orange Book.  Deployments that still depend on the existing
+BIBE convergence layer should configure with --enable-bibe and plan their
+migration accordingly.
+
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 = ION 4.2.1-a.1 - Security Hardening (Alpha) =
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
