@@ -1117,8 +1117,6 @@ bpcflags += -I$(BP_SRC_DIR)/imc -I$(BP_SRC_DIR)/library/ext/imc
 endif # end ENABLE_IMC
 
 bpbin = \
-	bibeadmin \
-	bibeclo \
 	bpadmin \
 	bpcancel \
 	bpclm \
@@ -1190,6 +1188,12 @@ bpbin += \
 	dgrcli \
 	dgrclo
 endif # end ENABLE_DGR
+
+if ENABLE_BIBE
+bpbin += \
+	bibeadmin \
+	bibeclo
+endif # end ENABLE_BIBE
 
 
 if ENABLE_TCPCLV4_EXTERNAL
@@ -1347,8 +1351,6 @@ bpextra += bpv7/doc/pod1/bpsecadmin.pod
 endif
 
 bpmans = \
-	bpv7/doc/bibeadmin.1 \
-	bpv7/doc/bibeclo.1 \
 	bpv7/doc/bpadmin.1 \
 	bpv7/doc/bpcancel.1 \
 	bpv7/doc/bpchat.1 \
@@ -1413,7 +1415,6 @@ bpmans = \
 	bpv7/doc/bpextensions.3 \
 	bpv7/doc/cbr.3 \
 	bpv7/doc/metadata.3 \
-	bpv7/doc/biberc.5 \
 	bpv7/doc/bprc.5 \
 	bpv7/doc/bpsecrc.5 \
 	bpv7/doc/dtn2rc.5 \
@@ -1426,6 +1427,13 @@ bpmans += \
 	bpv7/doc/imcadminep.1 \
 	bpv7/doc/imcfw.1
 endif # end ENABLE_IMC
+
+if ENABLE_BIBE
+bpmans += \
+	bpv7/doc/bibeadmin.1 \
+	bpv7/doc/bibeclo.1 \
+	bpv7/doc/biberc.5
+endif # end ENABLE_BIBE
 
 if !USING_BSL
 bpmans += bpv7/doc/bpsecadmin.1
@@ -1462,8 +1470,6 @@ libbp_la_SOURCES = \
 	bpv7/bpsec/utils/bpsec_asb.h \
 	bpv7/bpsec/utils/bpsec_util.c \
 	bpv7/bpsec/utils/bpsec_util.h \
-	bpv7/bibe/bibe.c \
-	bpv7/bibe/bibeP.h \
 	bpv7/dtn2/libdtn2fw.c \
 	bpv7/library/bei.c \
 	bpv7/library/bei.h \
@@ -1543,6 +1549,12 @@ libbp_la_SOURCES += \
 	bpv7/library/ext/imc/imc.h \
 	bpv7/library/ext/imc/imc.c
 endif # end ENABLE_IMC
+
+if ENABLE_BIBE
+libbp_la_SOURCES += \
+	bpv7/bibe/bibe.c \
+	bpv7/bibe/bibeP.h
+endif # end ENABLE_BIBE
 
 if USING_BSL
 libbp_la_SOURCES += \
@@ -1819,6 +1831,7 @@ fileclo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
 # --- BIBE Executables --- #
 
+if ENABLE_BIBE
 bibeadmin_SOURCES = bpv7/bibe/bibeadmin.c
 bibeadmin_LDADD = libici.la $(bplib) $(LINENOISE_LDADD)
 bibeadmin_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(LINENOISE_CFLAGS)
@@ -1826,6 +1839,7 @@ bibeadmin_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(LINENOISE_CFLAGS)
 bibeclo_SOURCES = bpv7/bibe/bibeclo.c
 bibeclo_LDADD = libici.la $(bplib)
 bibeclo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
+endif # end ENABLE_BIBE
 
 # --- DGR Executables --- #
 

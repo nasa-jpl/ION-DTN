@@ -27,7 +27,9 @@
 #include "smrbt.h"
 #include "bei.h"
 #include "eureka.h"
+#ifdef ENABLE_BIBE
 #include "bibe.h"
+#endif
 #include "cbrP.h"	/* Private CBR header for internal functions */
 #include "cteb.h"	/* For cteb_getCustodyInfo */
 #include "creb.h"	/* For creb_getReportInfo */
@@ -14402,11 +14404,16 @@ int	_handleAdminBundles(char *adminEid, StatusRptCB handleStatusRpt)
 
 		if (adminRecType == BP_BIBE_PDU)
 		{
+#ifdef ENABLE_BIBE
 			if (bibeHandleBpdu(&dlv) < 0)
 			{
 				putErrmsg("BIBE PDU handler failed.", NULL);
 				running = 0;
 			}
+#else
+			writeMemo("[?] BIBE PDU received but BIBE support is \
+not built in (configure with --enable-bibe); discarding.");
+#endif
 
 			bp_release_delivery(&dlv, 0);
 
@@ -14497,12 +14504,17 @@ int	_handleAdminBundles(char *adminEid, StatusRptCB handleStatusRpt)
 			break;
 
 		case BP_BIBE_SIGNAL:
+#ifdef ENABLE_BIBE
 			if (bibeHandleSignal(&dlv, cursor, unparsedBytes) < 0)
 			{
 				putErrmsg("BIBE custody signal handler failed.",
 						NULL);
 				running = 0;
 			}
+#else
+			writeMemo("[?] BIBE custody signal received but BIBE \
+support is not built in (configure with --enable-bibe); discarding.");
+#endif
 
 			break;
 

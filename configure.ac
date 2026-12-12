@@ -379,6 +379,26 @@ AS_IF([test "x$enable_dtpc" != xno],
    PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DENABLE_DTPC"])
 AM_CONDITIONAL([ENABLE_DTPC], [test "x$enable_dtpc" != xno])
 
+#
+# allow the user running configure to enable BIBE (opt-in; deprecated)
+#
+# The in-tree Bundle-in-Bundle Encapsulation convergence layer is DISABLED
+# by default as of ION 4.2.1 and is slated for removal in 4.2.2.  Build it
+# with --enable-bibe only where an existing deployment still requires it.
+#
+AC_ARG_ENABLE([bibe],
+  [AS_HELP_STRING([--enable-bibe],
+     [build the deprecated Bundle-in-Bundle Encapsulation CL (slated for removal in 4.2.2)])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-bibe])])],
+  [enable_bibe=no])
+AS_IF([test "x$enable_bibe" = xyes],
+  [AC_MSG_WARN([BIBE is deprecated and is slated for removal in ION 4.2.2.])
+   AM_CFLAGS="$AM_CFLAGS -DENABLE_BIBE"
+   PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DENABLE_BIBE"])
+AM_CONDITIONAL([ENABLE_BIBE], [test "x$enable_bibe" = xyes])
+
 AC_ARG_ENABLE([nm],
   [AS_HELP_STRING([--disable-nm], [disable network management])],
   [AS_CASE(["$enableval"],
