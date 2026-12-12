@@ -27,6 +27,14 @@ trap 'killm f' EXIT
 # 6 and 7 should be received at 4 and abandoned there, while the bundle
 # destined for node 5 should be received and forwarded to oblivion at node 3.
 
+# BIBE is an opt-in build as of ION 4.2.1 (configure --enable-bibe) and is
+# disabled by default.  Skip when the BIBE tools are not installed.
+if ! command -v bibeadmin >/dev/null 2>&1 || ! command -v bibeclo >/dev/null 2>&1
+then
+	echo "SKIP: BIBE not built (configure with --enable-bibe)."
+	exit 2
+fi
+
 TIMETODISPLAYTEXT=2
 TIMETOWAITFORTESTFINISH=2
 echo "Cleaning up old ION..."

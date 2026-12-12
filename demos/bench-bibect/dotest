@@ -5,6 +5,14 @@ trap 'killm f' EXIT
 # February 6, 2019
 #
 
+# BIBE is an opt-in build as of ION 4.2.1 (configure --enable-bibe) and is
+# disabled by default.  Skip when the BIBE tools are not installed.
+if ! command -v bibeadmin >/dev/null 2>&1 || ! command -v bibeclo >/dev/null 2>&1
+then
+	echo "SKIP: BIBE not built (configure with --enable-bibe)."
+	exit 2
+fi
+
 # documentation boilerplate
 CONFIGFILES=" \
 ./2.bench.bibe/bench.bprc \

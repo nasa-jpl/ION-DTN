@@ -30,6 +30,14 @@ trap 'killm f' EXIT
 #
 # We send 20 bundles from 1 to destination 4.  All bundles should be delivered.
 
+# BIBE is an opt-in build as of ION 4.2.1 (configure --enable-bibe) and is
+# disabled by default.  Skip when the BIBE tools are not installed.
+if ! command -v bibeadmin >/dev/null 2>&1 || ! command -v bibeclo >/dev/null 2>&1
+then
+	echo "SKIP: BIBE not built (configure with --enable-bibe)."
+	exit 2
+fi
+
 TIMETODISPLAYTEXT=2
 TIMETOWAITFORTESTFINISH=20
 echo "Cleaning up old ION..."
