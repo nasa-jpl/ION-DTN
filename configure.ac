@@ -1267,13 +1267,6 @@ AC_TYPE_SIZE_T
 AC_STRUCT_TM
 AC_TYPE_UID_T
 
-# Determine whether signal handlers return void or int
-# This supports older builds while removing obsolete macros
-AC_RUN_IFELSE(
-  [AC_LANG_PROGRAM([#include <signal.h>], [return 0;])],
-  [AC_DEFINE([RETSIGTYPE],[void],[Return type of signal handlers])],
-  [AC_DEFINE([RETSIGTYPE],[int],[Return type of signal handlers])])
-
 # Checks for library functions.
 # commented out library functions that should exist everywhere.
 # otherwise, autoconf insisted that malloc.c, mktime.c were included in distro...
