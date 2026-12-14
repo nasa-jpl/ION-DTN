@@ -6435,6 +6435,12 @@ static int	insertDataSegment(LtpImportSession *session,
 	(void)pdu;
 
 	CHKERR(ionLocked());
+	if (segment->pdu.length > INT_MAX
+	|| segment->pdu.offset > INT_MAX - segment->pdu.length)
+	{
+		return 0;		/*	Invalid extent.		*/
+	}
+
 	segUpperBound = segment->pdu.offset + segment->pdu.length;
 	if (session->redPartLength > 0)	/*	EORP received.		*/
 	{
