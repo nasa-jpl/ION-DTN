@@ -4308,6 +4308,7 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 	int		offsetLength;
 	int		i;
 	vast		segmentOffset;
+	uvast		parsedOffset;
 	uvast		segmentEnd;
 	CfdpHandler	handler;
 	Sdr		sdr = getIonsdr();
@@ -4372,13 +4373,21 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 		return 0;			/*	Malformed.	*/
 	}
 
-	segmentOffset = 0;
+	parsedOffset = 0;
 	for (i = 0; i < offsetLength; i++)
 	{
-		segmentOffset = (segmentOffset << 8) + *cursor;
+		parsedOffset = (parsedOffset << 8) + *cursor;
 		cursor++;
 		bytesRemaining--;
 	}
+
+	if (parsedOffset > (~((uvast) 0) >> 1))
+	{
+		writeMemo("[?] CFDP File Data offset is out of range.");
+		return 0;		/*	Malformed.		*/
+	}
+
+	segmentOffset = (vast) parsedOffset;
 
 	if (bytesRemaining == 0)		/*	No file data.	*/
 	{
@@ -4401,14 +4410,13 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 
 	/*	Update reception progress, check for fault.		*/
 
-	if (segmentOffset < 0
-	|| (uvast) bytesRemaining
-		> (~((uvast) 0) - (uvast) segmentOffset))
+	if ((uvast) bytesRemaining > (~((uvast) 0) - parsedOffset))
 	{
-		return 0;			/*	Malformed.	*/
+		writeMemo("[?] CFDP File Data extent overflows.");
+		return 0;		/*	Malformed.		*/
 	}
 
-	segmentEnd = (uvast) segmentOffset + (uvast) bytesRemaining;
+	segmentEnd = parsedOffset + (uvast) bytesRemaining;
 	if (segmentEnd > fdu->fileSize)
 	{
 		return 0;			/*	Exceeds projected size.	*/
