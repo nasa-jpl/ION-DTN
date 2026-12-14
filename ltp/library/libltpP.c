@@ -6435,6 +6435,7 @@ static int	insertDataSegment(LtpImportSession *session,
 	(void)pdu;
 
 	CHKERR(ionLocked());
+
 	segUpperBound = segment->pdu.offset + segment->pdu.length;
 	if (session->redPartLength > 0)	/*	EORP received.		*/
 	{
@@ -7109,6 +7110,20 @@ putErrmsg("Discarded malformed data segment.", itoa(sessionNbr));
 		/*	Malformed segment: data length is overstated.
 		 *	Segment must be discarded.			*/
 
+		ltpSpanTally(vspan, IN_SEG_MALFORMED, pdu->length);
+		return sdr_end_xn(sdr);
+	}
+
+	/*
+	 * TODO: an unfortunate check that's required because
+	 * Ltp(Import|Export)Session.redPartLength and friends are signed which
+	 * has ramifications throughout the LTP code. Once the code is updated
+	 * to match with LtpPdu (unsigned), drop this.
+	 */
+	if ((pdu->segTypeCode & LTP_EXC_FLAG) == 0 &&
+			(pdu->length > INT_MAX ||
+					pdu->offset > INT_MAX - pdu->length))
+	{
 		ltpSpanTally(vspan, IN_SEG_MALFORMED, pdu->length);
 		return sdr_end_xn(sdr);
 	}
