@@ -206,6 +206,12 @@ int	imc_parse(AcqExtBlock *blk, AcqWorkArea *wk)
 		return 0;		/*	Malformed.		*/
 	}
 
+	if (nbrOfDestinationNodes == 0)
+	{
+		writeMemo("[?] IMC block has no destination nodes.");
+		return 0;		/*	Malformed.		*/
+	}
+
 	blk->size = nbrOfDestinationNodes * sizeof(uvast);
 	blk->object = MTAKE(blk->size);
 	if (blk->object == NULL)
