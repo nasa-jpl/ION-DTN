@@ -4387,6 +4387,11 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 		return 0;			/*	Nothing to do.	*/
 	}
 
+	if (!fdu->metadataReceived)
+	{
+		return 0;			/*	Malformed sequence.	*/
+	}
+
 	sdr_read(sdr, (char *) &cfdpdb, getCfdpDbObject(), sizeof(CfdpDB));
 	fdu->inactivityDeadline = getCtime()
 			+ cfdpdb.transactionInactivityLimit;
@@ -4396,7 +4401,19 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 
 	/*	Update reception progress, check for fault.		*/
 
-	segmentEnd = segmentOffset + bytesRemaining;
+	if (segmentOffset < 0
+	|| (uvast) bytesRemaining
+		> (~((uvast) 0) - (uvast) segmentOffset))
+	{
+		return 0;			/*	Malformed.	*/
+	}
+
+	segmentEnd = (uvast) segmentOffset + (uvast) bytesRemaining;
+	if (segmentEnd > fdu->fileSize)
+	{
+		return 0;			/*	Exceeds projected size.	*/
+	}
+
 	if (segmentEnd > fdu->progress)
 	{
 		fdu->progress = segmentEnd;
@@ -5160,6 +5177,7 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 	CfdpEvent	event;
 	Sdr		sdr = getIonsdr();
 	CfdpDB		cfdpdb;
+	uvast		eofFileSize;
 
 	if (fdu->eofReceived)
 	{
@@ -5184,7 +5202,6 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 	sdr_read(sdr, (char *) &cfdpdb, getCfdpDbObject(), sizeof(CfdpDB));
 	fdu->inactivityDeadline = getCtime()
 			+ cfdpdb.transactionInactivityLimit;
-	fdu->eofReceived = 1;
 	fdu->eofCondition = ((*cursor) >> 4) & 0x0f;
 	cursor++;
 	bytesRemaining--;
@@ -5196,10 +5213,10 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 		bytesRemaining--;
 	}
 
-	fdu->fileSize = 0;
+	eofFileSize = 0;
 	for (i = 0; i < sizeFieldLength; i++)
 	{
-		fdu->fileSize = (fdu->fileSize << 8) + *cursor;
+		eofFileSize = (eofFileSize << 8) + *cursor;
 		cursor++;
 		bytesRemaining--;
 	}
@@ -5222,6 +5239,14 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 			return 0;		/*	Malformed.	*/
 		}
 	}
+
+	if (fdu->metadataReceived && eofFileSize != fdu->fileSize)
+	{
+		return 0;		/*	Inconsistent file sizes.	*/
+	}
+
+	fdu->eofReceived = 1;
+	fdu->fileSize = eofFileSize;
 
 	/*	Check for file size error.				*/
 
@@ -5273,7 +5298,7 @@ static int	handleMetadataPdu(unsigned char *cursor, int bytesRemaining,
 	CfdpDB		cfdpdb;
 	CfdpCksumType	ckType;
 	int		ckTypeMismatch = 0;
-	unsigned int	fileSize;
+	uvast		fileSize;
 	int		i;
 	char		stringBuf[256];
 	char		qualifiedFileName[MAXPATHLEN + 1];
@@ -5351,6 +5376,8 @@ static int	handleMetadataPdu(unsigned char *cursor, int bytesRemaining,
 		cursor++;
 		bytesRemaining--;
 	}
+
+	fdu->fileSize = fileSize;
 
 	/*	Parse source file name LV.				*/
 
