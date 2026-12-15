@@ -9,7 +9,7 @@ DIGEST_FILE ?=
 # renovate: datasource=github-releases depName=actions/runner
 RUNNER_VERSION ?= 2.338.2
 # renovate: datasource=github-releases depName=actions/runner-container-hooks
-RUNNER_CONTAINER_HOOKS_VERSION ?= 0.8.1
+RUNNER_CONTAINER_HOOKS_VERSION ?= 0.9.0
 # renovate: datasource=github-releases depName=moby/moby
 DOCKER_VERSION ?= 29.8.0
 # renovate: datasource=github-releases depName=docker/compose
