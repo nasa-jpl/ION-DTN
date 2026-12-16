@@ -2148,6 +2148,121 @@ IVs are FIXED RFC 9173 test vectors, not random.  NOT FOR OPERATIONAL USE.");
 	return 0;
 }
 
+/*
+ * RFC 9173 sections 3.8.1 and 4.8.1: a security source removes the CRC from
+ * each block it signs or encrypts and sets the block's CRC type to "no CRC
+ * is present".  The payload CRC is computed when the bundle is serialized,
+ * so clearing its CRC type is enough.  An extension block's bytes already
+ * include its CRC, so the block is serialized again without one.  The
+ * primary block is immutable (RFC 9171 section 4.3.1), so its CRC is left
+ * as created.
+ */
+
+static int removeExtBlockCrc(Bundle *bundle, uint64_t blockNbr)
+{
+	Sdr	       sdr = getIonsdr();
+	SdrObject      elt;
+	SdrObject      addr;
+	ExtensionBlock blk;
+	char	      *btsd;
+	unsigned int   oldLength;
+
+	elt = getExtensionBlock(bundle, blockNbr);
+	if (elt == 0)
+	{
+		return 0;
+	}
+
+	addr = sdr_list_data(sdr, elt);
+	sdr_stage(sdr, (char *) &blk, addr, sizeof(ExtensionBlock));
+	if (blk.crcType == NoCRC || blk.bytes == 0 || blk.length < blk.dataLength)
+	{
+		return 0;
+	}
+
+	btsd = MTAKE(blk.dataLength > 0 ? blk.dataLength : 1);
+	if (btsd == NULL)
+	{
+		putErrmsg("No memory for target block BTSD.", NULL);
+		return -1;
+	}
+
+	sdr_read(sdr, btsd, blk.bytes + (blk.length - blk.dataLength),
+			blk.dataLength);
+	oldLength = blk.length;
+	blk.crcType = NoCRC;
+	if (serializeExtBlk(&blk, btsd) < 0)
+	{
+		MRELEASE(btsd);
+		putErrmsg("Can't reserialize target block.", NULL);
+		return -1;
+	}
+
+	MRELEASE(btsd);
+	sdr_write(sdr, addr, (char *) &blk, sizeof(ExtensionBlock));
+	if (!blk.suppressed)
+	{
+		bundle->extensionsLength -= oldLength;
+		bundle->extensionsLength += blk.length;
+	}
+
+	bundle->dbOverhead -= oldLength;
+	bundle->dbOverhead += blk.length;
+	return 0;
+}
+
+static int removeSourcedTargetCrcs(BSL_SecurityActionSet_t *actions,
+		AcqWorkArea				   *work)
+{
+	Bundle	*bundle = &(work->bundle);
+	size_t	 nActions;
+	size_t	 a;
+	size_t	 nOps;
+	size_t	 o;
+	uint64_t tgtNbr;
+
+	nActions = BSL_SecurityActionSet_CountActions(actions);
+	for (a = 0; a < nActions; a++)
+	{
+		const BSL_SecurityAction_t *action;
+
+		action = BSL_SecurityActionSet_GetActionAtIndex(actions, a);
+		if (action == NULL)
+		{
+			continue;
+		}
+
+		nOps = BSL_SecurityAction_CountSecOpers(action);
+		for (o = 0; o < nOps; o++)
+		{
+			BSL_SecOper_t *op;
+
+			op = BSL_SecurityAction_GetSecOperAtIndex(action, o);
+			if (op == NULL || !BSL_SecOper_IsRoleSource(op) ||
+					BSL_SecOper_GetConclusion(op) !=
+							BSL_SECOP_CONCLUSION_SUCCESS)
+			{
+				continue;
+			}
+
+			tgtNbr = BSL_SecOper_GetTargetBlockNum(op);
+			if (tgtNbr == PayloadBlk)
+			{
+				bundle->payload.crcType = NoCRC;
+			}
+			else if (tgtNbr != PrimaryBlk)
+			{
+				if (removeExtBlockCrc(bundle, tgtNbr) < 0)
+				{
+					return -1;
+				}
+			}
+		}
+	}
+
+	return 0;
+}
+
 int	bslProcess(BslAgent *agent, BslContext *ctx,
 		BSL_PolicyLocation_e loc, void *bundleWorkArea)
 {
@@ -2198,6 +2313,14 @@ int	bslProcess(BslAgent *agent, BslContext *ctx,
 	if (pthread_mutex_unlock(&ctx->mutex))
 	{
 		BSL_LOG_CRIT("failed to unlock mutex");
+	}
+
+	if (returncode == 0 &&
+			(loc == BSL_POLICYLOCATION_APPIN ||
+					loc == BSL_POLICYLOCATION_CLOUT))
+	{
+		returncode = removeSourcedTargetCrcs(malloced_action_set,
+				(AcqWorkArea *) bundleWorkArea);
 	}
 
 	/*	On the receive (CLIN) and accept/deliver (APPOUT) stages,

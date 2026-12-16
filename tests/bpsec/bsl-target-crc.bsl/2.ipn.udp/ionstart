@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+ionadmin	node.ionrc
+ionadmin	../global.ionrc
+bpadmin		node.bprc
+ipnadmin	node.ipnrc

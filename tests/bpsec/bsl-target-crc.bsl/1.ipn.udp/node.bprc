@@ -1,0 +1,9 @@
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:1.0 x
+a endpoint ipn:1.1 x
+a protocol udp
+a induct udp 127.0.0.1:2181 udpcli
+a outduct udp 127.0.0.1:2183 udpclo
+m bsl 'ipn:1.0' '../key_set.json' '../policy_node1.json'
+s

@@ -1,0 +1,1 @@
+BSL: a security source removes the CRC from each block it signs or encrypts (RFC 9173 sections 3.8.1 and 4.8.1), and the acceptor still verifies or decrypts the block and delivers the bundle.
