@@ -574,6 +574,13 @@ transmission in progress is declined in the same way, since a security
 operation over a block that will not be in the transmitted bundle could not be
 verified by the receiving node.
 
+A rule at B<appin> that sources a BIB over the primary block creates that
+primary block without a CRC, as RFC 9173 requires.  Accept such a BIB only at
+the bundle's destination and verify it at nodes in between.  A node in
+between that accepts the BIB removes it, and because the primary block must
+not change it cannot add a CRC back; the bundle then travels on with a primary
+block that has neither a CRC nor a BIB, which RFC 9171 forbids.
+
 =item B<x>
 
 The B<stop> command.  This command stops all schemes and all protocols

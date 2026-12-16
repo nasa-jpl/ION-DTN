@@ -200,6 +200,13 @@ RFC 9172 permits separate BIB and BCB on the same target when applied by **diffe
 
 A BIB verifier cannot operate at CLIN when a BCB is present on the same target, because the BIB was computed over plaintext but the payload is still encrypted. When BIB and BCB target different blocks (the recommended approach), this does not apply.
 
+A BIB on the primary block should be accepted only at the bundle's destination.
+The source creates that primary block without a CRC,
+so a node in between that accepts the BIB
+forwards a primary block with neither a CRC nor a BIB.
+Use verifier rules at the nodes in between.
+See [Known Issues](./known-issues.md#bpsec-a-primary-block-bib-accepted-before-the-destination).
+
 ### Multinode policy example
 
 ```
