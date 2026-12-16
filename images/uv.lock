@@ -13,14 +13,14 @@ exclude-newer-span = "P7D"
 
 [[package]]
 name = "ansible"
-version = "14.5.0"
+version = "14.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ansible-core" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/dd/bf/9e39662e848e3162641ee33332787b7c156be63d20c84869ca69e83e503a/ansible-14.5.0.tar.gz", hash = "sha256:daeafe730cb2cf82ebe1a1a30960dcdfc0d624c497eb96d57d81713ec19ef19f", size = 51396854, upload-time = "2026-10-06T18:51:37.336Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/4b/6c90b420994bacbeadc5daca69ab6e77ca690a721065462e54f4b71709fe/ansible-14.7.0.tar.gz", hash = "sha256:453140c26ff1707185cf1ee10c568c3ef6deb84a0d76b4a06c8b31a156f38ce7", size = 53331996, upload-time = "2026-12-01T21:51:27.478Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/aa/3ce05576b36ceb86591dc0ab3bb187b4333b65b6de3e64dae535fb7a1354/ansible-14.5.0-py3-none-any.whl", hash = "sha256:245623ccc2d31d0f6f4bdb63168d550cad305fb032cc43d96e8f61ce8ab0ba84", size = 51399217, upload-time = "2026-10-06T18:51:32.421Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/ae/733003b61683acb46cf0e3ebab1799051113376eccfd8362837f875e5dec/ansible-14.7.0-py3-none-any.whl", hash = "sha256:aacc4c4d9a92465ee683e8f14a8225b0c92990b4abd0bb6eae289a9f1a236eeb", size = 53246825, upload-time = "2026-12-01T21:51:20.444Z" },
 ]
 
 [[package]]
@@ -411,7 +411,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "ansible", specifier = "==14.5.0" },
+    { name = "ansible", specifier = "==14.7.0" },
     { name = "bespokebpv7", git = "https://github.com/nasa-jpl/bespokebpv7.git?tag=v0.6.0" },
 ]
 
