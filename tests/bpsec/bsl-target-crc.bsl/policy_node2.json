@@ -49,6 +49,31 @@
         },
         "policy_action_on_fail": "delete_bundle"
       }
+    },
+    {
+      "policyrule": {
+        "desc": "BIB acceptor over the primary block of bundles for ipn:2.3",
+        "filter": {
+          "rule_id": "3",
+          "role": "a",
+          "src": "ipn:1.*",
+          "dest": "ipn:2.3",
+          "tgt": 0,
+          "loc": "appout",
+          "sc_id": 1
+        },
+        "spec": {
+          "svc": "bib-integrity",
+          "sc_id": 1,
+          "sc_parms": [
+            { "id": "key_name", "value": "9100" },
+            { "id": "sha_variant", "value": "7" },
+            { "id": "scope_flags", "value": "0" },
+            { "id": "key_wrap", "value": "0" }
+          ]
+        },
+        "policy_action_on_fail": "delete_bundle"
+      }
     }
   ]
 }

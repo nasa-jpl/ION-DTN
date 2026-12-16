@@ -3,6 +3,7 @@ a scheme ipn 'ipnfw' 'ipnadminep'
 a endpoint ipn:2.0 x
 a endpoint ipn:2.1 x
 a endpoint ipn:2.2 x
+a endpoint ipn:2.3 x
 a protocol udp
 a induct udp 127.0.0.1:2182 udpcli
 a outduct udp 127.0.0.1:2181 udpclo

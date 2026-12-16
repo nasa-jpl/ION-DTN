@@ -6,4 +6,4 @@ killm f
 rm -f ion_nodes bundles.txt
 rm -f 1.ipn.udp/ion.log 2.ipn.udp/ion.log
 rm -f 1.ipn.udp/start.log 2.ipn.udp/start.log
-rm -f 2.ipn.udp/sink_1.txt 2.ipn.udp/sink_2.txt
+rm -f 2.ipn.udp/sink_1.txt 2.ipn.udp/sink_2.txt 2.ipn.udp/sink_3.txt

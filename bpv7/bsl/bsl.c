@@ -2154,8 +2154,8 @@ IVs are FIXED RFC 9173 test vectors, not random.  NOT FOR OPERATIONAL USE.");
  * is present".  The payload CRC is computed when the bundle is serialized,
  * so clearing its CRC type is enough.  An extension block's bytes already
  * include its CRC, so the block is serialized again without one.  The
- * primary block is immutable (RFC 9171 section 4.3.1), so its CRC is left
- * as created.
+ * primary block is handled before security is applied; see
+ * sourcesPrimaryBib().
  */
 
 static int removeExtBlockCrc(Bundle *bundle, uint64_t blockNbr)
@@ -2263,11 +2263,62 @@ static int removeSourcedTargetCrcs(BSL_SecurityActionSet_t *actions,
 	return 0;
 }
 
+/*
+ * Returns 1 if the action set holds a BIB that this node sources over the
+ * primary block and, when mustSucceed is set, that BIB was added.
+ */
+static int sourcesPrimaryBib(BSL_SecurityActionSet_t *actions, int mustSucceed)
+{
+	size_t nActions;
+	size_t a;
+	size_t nOps;
+	size_t o;
+
+	nActions = BSL_SecurityActionSet_CountActions(actions);
+	for (a = 0; a < nActions; a++)
+	{
+		const BSL_SecurityAction_t *action;
+
+		action = BSL_SecurityActionSet_GetActionAtIndex(actions, a);
+		if (action == NULL)
+		{
+			continue;
+		}
+
+		nOps = BSL_SecurityAction_CountSecOpers(action);
+		for (o = 0; o < nOps; o++)
+		{
+			BSL_SecOper_t *op;
+
+			op = BSL_SecurityAction_GetSecOperAtIndex(action, o);
+			if (op == NULL || !BSL_SecOper_IsRoleSource(op) ||
+					!BSL_SecOper_IsBIB(op) ||
+					BSL_SecOper_GetTargetBlockNum(op) !=
+							PrimaryBlk)
+			{
+				continue;
+			}
+
+			if (!mustSucceed ||
+					BSL_SecOper_GetConclusion(op) ==
+							BSL_SECOP_CONCLUSION_SUCCESS)
+			{
+				return 1;
+			}
+		}
+	}
+
+	return 0;
+}
+
 int	bslProcess(BslAgent *agent, BslContext *ctx,
 		BSL_PolicyLocation_e loc, void *bundleWorkArea)
 {
 	int				returncode = 0;
 	BSL_SecurityActionSet_t		*malloced_action_set;
+	Bundle				*bdl = NULL;
+	BpCrcType			primaryCrcType = NoCRC;
+	int				primaryCrcCleared;
 
 	(void)agent;	/*	Unused parameter			*/
 	BSL_BundleRef_t			bundle_ref;
@@ -2298,6 +2349,27 @@ int	bslProcess(BslAgent *agent, BslContext *ctx,
 		BSL_LOG_ERR("Failed to query security: code=%d", returncode);
 	}
 
+	/*
+	 * RFC 9173 section 3.8.1: the bundle's source creates a primary
+	 * block it signs without a CRC.  The CRC type is part of the
+	 * signed content, so it is cleared before the BIB is computed, and
+	 * restored if the BIB is not added.  At CLOUT the primary block may
+	 * already have been transmitted and must not change.
+	 */
+
+	primaryCrcCleared = 0;
+	if (returncode == 0 && loc == BSL_POLICYLOCATION_APPIN)
+	{
+		bdl = &(((AcqWorkArea *) bundleWorkArea)->bundle);
+		primaryCrcType = bdl->primaryBlkCrcType;
+		if (primaryCrcType != NoCRC &&
+				sourcesPrimaryBib(malloced_action_set, 0))
+		{
+			bdl->primaryBlkCrcType = NoCRC;
+			primaryCrcCleared = 1;
+		}
+	}
+
 	if (returncode == 0)
 	{
 		BSL_LOG_INFO("calling BSL_API_ApplySecurity");
@@ -2313,6 +2385,11 @@ int	bslProcess(BslAgent *agent, BslContext *ctx,
 	if (pthread_mutex_unlock(&ctx->mutex))
 	{
 		BSL_LOG_CRIT("failed to unlock mutex");
+	}
+
+	if (primaryCrcCleared && !sourcesPrimaryBib(malloced_action_set, 1))
+	{
+		bdl->primaryBlkCrcType = primaryCrcType;
 	}
 
 	if (returncode == 0 &&

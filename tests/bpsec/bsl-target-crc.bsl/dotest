@@ -5,12 +5,13 @@
 #
 #   node 1 (security source)  --udp-->  tap  --udp-->  node 2 (acceptor)
 #
-# Node 1 sources a BIB over the payload of bundles for ipn:2.1 and a BCB over
-# the payload of bundles for ipn:2.2.  Its payload blocks carry the default
+# Node 1 sources a BIB over the payload of bundles for ipn:2.1, a BCB over
+# the payload of bundles for ipn:2.2, and a BIB over the primary block of
+# bundles for ipn:2.3.  Its primary and payload blocks carry the default
 # CRC-16.  Node 1's outduct points at a tap (udptap.py) that records each
 # datagram and relays it to node 2.  For each case the test checks:
 #
-#   - the recorded payload block carries CRC type 0 (no CRC);
+#   - the recorded target block carries CRC type 0 (no CRC);
 #   - node 2's acceptor verifies or decrypts it and delivers the payload.
 #
 # Delivery shows the BIB result and the BCB ciphertext were computed over
@@ -27,7 +28,8 @@ fail() { echo "  FAIL: $1"; RETVAL=1; }
 echo "########################################"
 echo "NAME: bsl-target-crc.bsl"
 echo "PURPOSE: A BSL security source removes the CRC from its BIB and BCB"
-echo "         targets, and the acceptor still verifies and delivers them."
+echo "         targets, including a primary block it signs, and the acceptor"
+echo "         still verifies and delivers them."
 echo "########################################"
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -55,7 +57,7 @@ for n in 2 1; do
     fi
 done
 
-for s in 1 2; do
+for s in 1 2 3; do
     (cd 2.ipn.udp && bpsink "ipn:2.$s" > "sink_$s.txt" 2>&1) &
 done
 
@@ -65,18 +67,23 @@ sleep 3
 
 BIB_MSG=bsl-target-crc-bib
 BCB_MSG=bsl-target-crc-bcb
+PRI_MSG=bsl-target-crc-primary
 (cd 1.ipn.udp && bptrace ipn:1.1 ipn:2.1 ipn:1.0 30 0.1 "$BIB_MSG") \
         >/dev/null 2>&1
 (cd 1.ipn.udp && bptrace ipn:1.1 ipn:2.2 ipn:1.0 30 0.1 "$BCB_MSG") \
         >/dev/null 2>&1
+(cd 1.ipn.udp && bptrace ipn:1.1 ipn:2.3 ipn:1.0 30 0.1 "$PRI_MSG") \
+        >/dev/null 2>&1
 
 delivered() { grep -q "$2" "2.ipn.udp/sink_$1.txt" 2>/dev/null; }
-both_delivered() { delivered 1 "$BIB_MSG" && delivered 2 "$BCB_MSG"; }
-waitForPredicate both_delivered 30000 500 2>/dev/null
+all_delivered() {
+    delivered 1 "$BIB_MSG" && delivered 2 "$BCB_MSG" && delivered 3 "$PRI_MSG"
+}
+waitForPredicate all_delivered 30000 500 2>/dev/null
 
 echo ""
 echo "BIB over the payload (ipn:2.1):"
-if python3 -I ./udptap.py check bundles.txt 1 11; then
+if python3 -I ./udptap.py check bundles.txt 1 11 payload; then
     pass "transmitted payload block carries no CRC"
 else
     fail "transmitted payload block still carries a CRC"
@@ -89,7 +96,7 @@ fi
 
 echo ""
 echo "BCB over the payload (ipn:2.2):"
-if python3 -I ./udptap.py check bundles.txt 2 12; then
+if python3 -I ./udptap.py check bundles.txt 2 12 payload; then
     pass "transmitted payload block carries no CRC"
 else
     fail "transmitted payload block still carries a CRC"
@@ -98,6 +105,19 @@ if delivered 2 "$BCB_MSG"; then
     pass "acceptor decrypted the BCB and delivered the payload"
 else
     fail "BCB bundle was not delivered"
+fi
+
+echo ""
+echo "BIB over the primary block (ipn:2.3):"
+if python3 -I ./udptap.py check bundles.txt 3 11 primary; then
+    pass "transmitted primary block carries no CRC"
+else
+    fail "transmitted primary block still carries a CRC"
+fi
+if delivered 3 "$PRI_MSG"; then
+    pass "acceptor verified the BIB and delivered the payload"
+else
+    fail "primary-block BIB bundle was not delivered"
 fi
 
 echo ""
