@@ -80,8 +80,7 @@ static int cmdSend(BundleTracker *tracker, char *args);
 
 void signalHandler(int sig)
 {
-	printf("\nReceived signal %d. Shutting down...\n", sig);
-	fflush(stdout);
+	(void) sig;
 	g_quit = 1;
 }
 
