@@ -324,8 +324,8 @@ system failure, zero otherwise.
 
 =item void cfdp_interrupt(void)
 
-Interrupts an cfdp_get_event() invocation.  This function is designed to be
-called from a signal handler.
+Interrupts an cfdp_get_event() invocation.  This function is not
+async-signal-safe and is unsafe to call from a signal handler.
 
 =item int cfdp_rput(CfdpNumber *respondentEntityNbr, unsigned int utParmsLength, unsigned char *utParms, char *sourceFileName, char *destFileName, CfdpReaderFn readerFn, CfdpHandler *faultHandlers, unsigned int flowLabelLength, unsigned char *flowLabel, unsigned int closureLatency, MetadataList messagesToUser, MetadataList filestoreRequests, CfdpNumber *beneficiaryEntityNbr, CfdpProxyTask *proxyTask, CfdpTransactionId *transactionId)
 

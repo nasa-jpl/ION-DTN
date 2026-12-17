@@ -688,12 +688,12 @@ extern int		bp_receive(	BpSAP sap,
 			 *
 			 *	Returns 0 on success, -1 on any error.	*/
 
+/*
+ * Interrupts a bp_receive() invocation that is currently blocked. This
+ * function is not async-signal-safe and is unsafe to call from a signal
+ * handler.
+ */
 extern void		bp_interrupt(BpSAP);
-			/*	Interrupts a bp_receive invocation
-			 *	that is currently blocked.  Designed
-			 *	to be called from a signal handler;
-			 *	for this purpose, the BpSAP may need
-			 *	to be retained in a static variable.	*/
 
 extern void		bp_release_delivery(BpDelivery *dlvBuffer,
 					int releaseAdu);

@@ -181,10 +181,12 @@ extern int		dgr_receive(	Dgr dgr,
 			 *
 			 *	Returns 0 on success, -1 on failure.	*/
 
+/*
+ * Interrupts a dgr_receive() invocation that is currently blocked. This
+ * function is not async-signal-safe and is unsafe to call from a signal
+ * handler.
+ */
 extern void		dgr_interrupt(Dgr dgr);
-			/*	Interrupts a dgr_receive invocation
-			 *	that is currently blocked.  Designed
-			 *	to be called from a signal handler.	*/
 
 #ifdef __cplusplus
 }
