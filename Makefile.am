@@ -857,6 +857,7 @@ ltpextra = \
 	ltp/doc/pod1/xlso.pod \
 	ltp/doc/pod3/ltp.pod \
 	ltp/doc/pod3/ltp_admin.pod \
+	ltp/doc/pod3/sda.pod \
 	ltp/doc/pod5/ltprc.pod
 
 ltpmans = \
@@ -875,6 +876,7 @@ ltpmans = \
 	ltp/doc/xlso.1 \
 	ltp/doc/ltp.3 \
 	ltp/doc/ltp_admin.3 \
+	ltp/doc/sda.3 \
 	ltp/doc/ltprc.5
 
 ltpclean-local:
