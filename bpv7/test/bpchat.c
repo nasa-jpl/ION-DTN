@@ -215,7 +215,7 @@ int main(int argc, char **argv)
 
 	sdr = bp_get_sdr();
 
-	signal(SIGINT, handleQuit);
+	isignal(SIGINT, handleQuit);
 
 	/* Start receiver thread and sender thread. */
 	if(pthread_begin(&sendLinesThread, NULL, sendLines, NULL) < 0) {

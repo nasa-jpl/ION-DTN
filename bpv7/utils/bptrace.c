@@ -727,9 +727,9 @@ static int	handleCrsReport(BpDelivery *dlv, unsigned char *cursor,
 
 static int run_listen_bptrace(char *listenEid)
 {
-	signal(SIGABRT, sighandler);
-	signal(SIGINT, sighandler);
-	signal(SIGTERM, sighandler);
+	isignal(SIGABRT, sighandler);
+	isignal(SIGINT, sighandler);
+	isignal(SIGTERM, sighandler);
 
 	/* Corrected allocation with sizeof(statusReport *) and calloc */
 	reports = (statusReport **)calloc(128, sizeof(statusReport *));
@@ -956,9 +956,9 @@ static int run_terminal_bptrace(char *ownEid, char *destEid, char *traceEid,
 			int ttl, char *classOfService, char *trace, char *flagString,
 			int rtt, uvast seqId)
 {
-	signal(SIGABRT, sighandler);
-	signal(SIGINT, sighandler);
-	signal(SIGTERM, sighandler);
+	isignal(SIGABRT, sighandler);
+	isignal(SIGINT, sighandler);
+	isignal(SIGTERM, sighandler);
 	reports = (statusReport **)calloc(128, sizeof(statusReport *));
 	if (reports == NULL)
 	{

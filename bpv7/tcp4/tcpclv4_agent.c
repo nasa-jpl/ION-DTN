@@ -1189,8 +1189,8 @@ int	main(int argc, char *argv[])
 		agent.session_cfg.tls = &agent.tls_cfg;
 	}
 
-	signal(SIGTERM, handle_signal);
-	signal(SIGINT, handle_signal);
+	isignal(SIGTERM, handle_signal);
+	isignal(SIGINT, handle_signal);
 	signal(SIGPIPE, SIG_IGN);
 
 	tcpclv4_tls_init();

@@ -244,8 +244,8 @@ int main(void)
 	char node2_abs_path[MAXPATHLEN];
 
 	/* Setup signal handlers */
-	signal(SIGINT, cleanup_handler);
-	signal(SIGTERM, cleanup_handler);
+	isignal(SIGINT, cleanup_handler);
+	isignal(SIGTERM, cleanup_handler);
 
 	printf(COLOR_BLUE "========================================\n");
 	printf("ION Two-Node TCP Test Launcher\n");

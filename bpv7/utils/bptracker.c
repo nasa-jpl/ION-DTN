@@ -1429,8 +1429,8 @@ int main(int argc, char *argv[])
 	}
 
 	/* Set up signal handlers */
-	signal(SIGINT, signalHandler);
-	signal(SIGTERM, signalHandler);
+	isignal(SIGINT, signalHandler);
+	isignal(SIGTERM, signalHandler);
 
 	/* Open SAP with detention */
 	printDBG(1, "Opening SAP with detention enabled\n");

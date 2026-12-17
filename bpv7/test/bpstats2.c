@@ -287,8 +287,8 @@ int main(int argc, char **argv)
 	}
 
 	oK(_attendant(&attendant));
-	signal(SIGINT, handleQuit);
-	signal(SIGUSR1, sendDefault);
+	isignal(SIGINT, handleQuit);
+	isignal(SIGUSR1, sendDefault);
 
 	while(needShutdown == 0)
 	{

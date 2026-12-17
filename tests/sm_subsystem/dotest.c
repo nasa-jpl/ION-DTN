@@ -46,8 +46,6 @@ static void reaper(int sig)
 		}
 		reaper_exit_val_total += WEXITSTATUS(status);
 	}
-	/* schedule myself again */
-	signal(SIGCHLD, reaper);
 }
 
 static void wait_for_children(void)
@@ -765,7 +763,7 @@ int main(void)
 	fflush(stdout);
 
 	// don't let ION clean up my child processes
-	signal(SIGCHLD, reaper);
+	isignal(SIGCHLD, reaper);
 
 	if (exhaustive_test_multiplier != 1)
 	{

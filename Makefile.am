@@ -3321,6 +3321,7 @@ tests_admin_public_api_tcp_2nodes_dotest_SOURCES = \
 tests_admin_public_api_tcp_2nodes_dotest_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
 	-I$(srcdir)/ici/include
+tests_admin_public_api_tcp_2nodes_dotest_LDADD = libici.la
 
 tests_admin_public_api_bulk_removal_dotest_SOURCES = \
 	tests/admin_public_api/bulk_removal/bulk_removal_test.c

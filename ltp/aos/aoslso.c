@@ -155,7 +155,7 @@ int	main(int argc, char *argv[])
 	/*	Set up signal handling.  SIGTERM is shutdown signal.	*/
 
 	oK(aoslsoSemaphore(&(vspan->segSemaphore)));
-	signal(SIGTERM, shutDownLso);
+	isignal(SIGTERM, shutDownLso);
 
 	/*	Can now begin transmitting to remote engine.		*/
 	{

@@ -70,7 +70,7 @@ int	main(void)
 	outputFile = openFile();
 	if (outputFile == NULL) return 0;
 	printf("working on cycle %d.\n", cycleNbr);
-	signal(SIGINT, handleQuit);
+	isignal(SIGINT, handleQuit);
 	while (1)
 	{
 		if (dgr2file_stopped)

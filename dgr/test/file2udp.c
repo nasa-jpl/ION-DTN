@@ -268,7 +268,7 @@ static int dgsendrecv(int fd,	/* datagram socket */
 			return -1;
 		}
 
-		signal(SIGALRM, to_alarm);
+		isignal(SIGALRM, to_alarm);
 		tout_flag = 0;			/* for signal handler */
 		interval = rtt_start(&rttinfo);	/* calc timeout value */
 printf("%d ", interval);
