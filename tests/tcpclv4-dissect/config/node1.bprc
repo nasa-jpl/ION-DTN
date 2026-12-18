@@ -1,0 +1,11 @@
+# bprc for node 1, which dials node 2 and sends it a bundle.  PORT1, PORT2
+# and SEGMRU are substituted by dotest.  Plaintext (-T none), so that the
+# capture reads without keys, and a small Segment MRU (-S); no idle timer,
+# so that node 2's SESS_TERM is the one that ends the session.
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:1.1 q
+a protocol tcpclv4
+a induct  tcpclv4 127.0.0.1:PORT1 'tcpclv4 -T none -S SEGMRU'
+a outduct tcpclv4 127.0.0.1:PORT2 ''
+s

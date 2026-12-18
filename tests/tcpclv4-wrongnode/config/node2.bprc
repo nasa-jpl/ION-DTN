@@ -1,0 +1,8 @@
+# bprc for node 2, the node the plan is for.  PORT2 and CLICMD are
+# substituted by dotest.
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:2.1 q
+a protocol tcpclv4
+a induct  tcpclv4 127.0.0.1:PORT2 'CLICMD'
+s

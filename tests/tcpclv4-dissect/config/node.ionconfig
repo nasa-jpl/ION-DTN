@@ -1,0 +1,7 @@
+# ionconfig for node NODE.  Each node has its own working-memory key and
+# SDR, so the two can run side by side (ION_NODE_LIST_DIR, see dotest).
+wmKey 6178NODE
+sdrName tcpdsNODE
+wmSize 20000000
+configFlags 1
+heapWords 400000

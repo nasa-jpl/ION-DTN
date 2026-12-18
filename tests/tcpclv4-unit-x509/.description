@@ -1,0 +1,1 @@
+Unit tests for the DER certificate decoding shared by the TCPCLv4 TLS backends in bpv7/tcpclv4: reading the id-on-bundleEID otherName (RFC 9174 4.4.2), rejecting malformed encodings of it, telling a node ID from another EID, and finding certificate extensions.

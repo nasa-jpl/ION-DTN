@@ -1,0 +1,502 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026 Sebastian Jennen
+#
+# Wireshark-dissection test for the TCPCLv4 CLA (tcpclv4).
+#
+# Node 1 sends node 2 a bundle over a plaintext session, which node 2's
+# idle timer then ends.  The test captures the session and checks that
+# Wireshark's own TCPCL dissector, an implementation of RFC 9174 written
+# apart from this one, decodes what tcpclv4 puts on the wire:
+#
+#   1. both contact headers, version 4, CAN_TLS clear (-T none);
+#   2. both SESS_INITs, naming nodes ipn:1.0 and ipn:2.0, with the Segment
+#      MRU of -S;
+#   3. the bundle as XFER_SEGMENTs no longer than that MRU, the first with
+#      START and the Transfer Length extension item, the last with END;
+#   4. an XFER_ACK for every segment, which the dissector relates to it,
+#      the last acknowledging the whole bundle (RFC 9174 5.2.3);
+#   5. node 2's SESS_TERM, "Idle timeout", and node 1's acknowledging one
+#      with the REPLY flag (6.1);
+#
+# and that no frame is malformed, or has an error in the dissector's
+# analysis of the session.
+#
+# Then node 3, which dials itself, opens and idles out ROUNDS sessions
+# with -t at both ends, so that both ends' idle timers fire in the same
+# clock tick and each end's SESS_TERM races the other's.  In every
+# session each end must send exactly one SESS_TERM (RFC 9174 6.1): its
+# own, or a REPLY to the other's, never a REPLY first, and never close
+# without either.  Both may cross without REPLY, which 6.1 allows and the
+# dissector reports as an error, so this phase leaves its analysis out.
+#
+# SKIPs (exit 2) unless tshark has its tcpcl dissector and there is a way
+# to capture on lo: dumpcap with capture rights (the wireshark group, or
+# the capabilities that private user and network namespaces give), or
+# tcpdump.  No sample capture is shipped to fall back on: dissecting one
+# would test Wireshark, not the tcpclv4 being built.
+#
+
+# Tear the capture and ION down on every exit path, a skip or a failure
+# included.
+. ../test_utils.sh
+
+CAP_PID=""
+trap '[ -n "$CAP_PID" ] && kill "$CAP_PID" 2>/dev/null
+    killm f >/dev/null 2>&1' EXIT
+
+HERE=$PWD
+export ION_NODE_LIST_DIR="$HERE"
+
+PORT1="${TCPCLV4_PORT:-4769}"        # node 1's induct
+PORT2="${TCPCLV4_PEER_PORT:-4770}"   # node 2's, which node 1 dials
+PORT3="${TCPCLV4_LOOP_PORT:-4771}"   # node 3's, which node 3 dials
+SEGMENT_MRU=2000
+BUNDLE_BYTES=5000
+ROUNDS=10                          # node 3's sessions
+CONFIGDIR="./config"
+PCAP="$HERE/tcpclv4.pcap"
+LOOP_PCAP="$HERE/tcpclv4-loop.pcap"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Capture a plaintext TCPCLv4 session and confirm that"
+echo "         Wireshark's tcpcl dissector decodes every message."
+echo
+echo "########################################"
+
+FAIL=0
+fail() { echo "FAILURE: $1"; FAIL=1; }
+pass() { echo "  PASS: $1"; }
+
+for t in tshark tcpclv4 ionadmin bpadmin ipnadmin killm bpsendfile \
+        bprecvfile; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+if ! tshark -G protocols 2>/dev/null | cut -f3 | grep -qx tcpcl; then
+    echo "SKIP: this tshark has no tcpcl dissector."
+    exit 2
+fi
+
+echo "Killing old ION..."
+./cleanup
+sleep 1
+
+# subst <template> <node>: a config template with this run's values.
+subst()
+{
+    sed -e "s|NODE|$2|g" -e "s|PORT1|${PORT1}|g" -e "s|PORT2|${PORT2}|g" \
+        -e "s|PORT3|${PORT3}|g" -e "s|SEGMRU|${SEGMENT_MRU}|g" "$1"
+}
+
+for n in 1 2 3; do
+    mkdir -p "node$n"
+    subst "${CONFIGDIR}/node.ionconfig" $n > "node$n/node.ionconfig"
+    subst "${CONFIGDIR}/node.ionrc" $n > "node$n/node.ionrc"
+    subst "${CONFIGDIR}/node$n.bprc" $n > "node$n/node.bprc"
+done
+subst "${CONFIGDIR}/node1.ipnrc" 1 > node1/node.ipnrc
+subst "${CONFIGDIR}/node3.ipnrc" 3 > node3/node.ipnrc
+
+# capturing: whether the capture tool says it is capturing.
+capturing()
+{
+    grep -q -e "Capturing on" -e "listening on" capture.err 2>/dev/null
+}
+
+# True once the capture tool is capturing, or has given up.  It is called
+# through waitForPredicate.
+# shellcheck disable=SC2317
+capture_settled()
+{
+    capturing || ! kill -0 "$CAP_PID" 2>/dev/null
+}
+
+# start_capture <dumpcap|tcpdump> <port> <file>: capture the port on lo
+# into the file, in the background.  Returns 0 once the tool says it is
+# capturing, 1 if it cannot (no capture rights, typically).
+start_capture()
+{
+    rm -f "$3" capture.err
+    if [ "$1" = dumpcap ]; then
+        # -a is a backstop, should the kill below not reach it.
+        dumpcap -i lo -q -f "tcp port $2" -a duration:600 -P \
+            -w "$3" 2>capture.err &
+    else
+        tcpdump -i lo -U -w "$3" "tcp port $2" 2>capture.err &
+    fi
+    CAP_PID=$!
+
+    waitForPredicate capture_settled 5000 100 2>/dev/null
+    if capturing; then
+        return 0
+    fi
+
+    kill "$CAP_PID" 2>/dev/null
+    wait "$CAP_PID" 2>/dev/null
+    CAP_PID=""
+    return 1
+}
+
+# stop_capture: end the capture, once its last packets are written.
+stop_capture()
+{
+    sleep 1
+    kill -INT "$CAP_PID" 2>/dev/null
+    wait "$CAP_PID" 2>/dev/null
+    CAP_PID=""
+}
+
+# The capture starts before the nodes, so that it has the contact headers.
+if command -v dumpcap >/dev/null 2>&1 &&
+        start_capture dumpcap "$PORT2" "$PCAP"; then
+    CAP_TOOL=dumpcap
+elif command -v tcpdump >/dev/null 2>&1 &&
+        start_capture tcpdump "$PORT2" "$PCAP"; then
+    CAP_TOOL=tcpdump
+else
+    echo "SKIP: cannot capture on lo: neither dumpcap with capture rights"
+    echo "      (the 'wireshark' group) nor tcpdump could."
+    sed 's/^/      | /' capture.err 2>/dev/null
+    ./cleanup
+    exit 2
+fi
+echo "Capturing on lo with $CAP_TOOL..."
+
+start_node()
+{
+    (
+        cd "node$1" || exit 1
+        ionadmin node.ionrc >/dev/null
+        ionadmin ../config/global.ionrc >/dev/null
+        bpadmin node.bprc >/dev/null
+        [ -f node.ipnrc ] && ipnadmin node.ipnrc >/dev/null
+    )
+}
+
+# await_log <node> <pattern> <count> <ms>: until node n's ion.log has
+# <count> lines matching <pattern>, for at most <ms> milliseconds.
+await_log()
+{
+    _al_node=$1
+    _al_pattern=$2
+    _al_count=$3
+    waitForPredicate logged_enough "$4" 100 2>/dev/null
+}
+
+# True once node $_al_node's ion.log has $_al_count lines matching
+# $_al_pattern.  It is called through waitForPredicate.
+# shellcheck disable=SC2317
+logged_enough()
+{
+    [ "$(grep -c "$_al_pattern" "node$_al_node/ion.log" 2>/dev/null)" \
+        -ge "$_al_count" ]
+}
+
+# await_node <node>: until the node's forwarder and CLA run.
+await_node()
+{
+    if ! await_log "$1" "ipnfw is running" 1 10000 ||
+            ! await_log "$1" "tcpclv4 is running" 1 10000; then
+        echo "ERROR: node $1 did not start."
+        tail -20 "node$1/ion.log" 2>/dev/null
+        exit 1
+    fi
+}
+
+echo "Phase 1: node 1 sends node 2 a bundle; node 2's idle timer ends it."
+echo "Starting node 2, then node 1..."
+for n in 2 1; do
+    start_node $n
+    await_node $n
+done
+
+# True once node 2 has the bundle node 1 sent.  It is called through
+# waitForPredicate.
+# shellcheck disable=SC2317
+delivered()
+{
+    cmp -s node1/sendfile node2/testfile1 2>/dev/null
+}
+
+echo "Node 1 sends node 2 a ${BUNDLE_BYTES}-byte bundle..."
+dd if=/dev/urandom of=node1/sendfile bs="$BUNDLE_BYTES" count=1 2>/dev/null
+(cd node2 && exec bprecvfile ipn:2.1) &
+RP=$!
+sleep 1
+(cd node1 && bpsendfile ipn:1.1 ipn:2.1 sendfile >/dev/null 2>&1)
+waitForPredicate delivered 10000 100 2>/dev/null
+kill "$RP" 2>/dev/null
+wait "$RP" 2>/dev/null
+if cmp -s node1/sendfile node2/testfile1 2>/dev/null; then
+    echo "  The bundle was delivered."
+else
+    fail "the bundle was not delivered (nothing to dissect)."
+fi
+
+echo "Waiting for node 2's idle timer to end the session..."
+if ! await_log 2 "session ended with: " 1 15000 ||
+        ! await_log 1 "session ended with: " 1 5000; then
+    fail "the session was not ended by the idle timer."
+fi
+
+# Stop the capture, then the nodes' BP, so that tcpclv4 ends as it would
+# in service.
+stop_capture
+for n in 1 2; do
+    (cd "node$n" && bpadmin . >/dev/null 2>&1)
+done
+killm f >/dev/null 2>&1
+
+# --- Dissection ---------------------------------------------------------
+# The tcpcl dissector claims port 4556 of itself; -d has it decode node
+# 2's port too.  Two passes (-2) let its sequence analysis relate each
+# segment to the acknowledgment that comes after it: in one, it reports
+# every segment of a frame that holds several as unacknowledged, and all
+# but the last as missing END.  The transfer is not reassembled into a
+# bundle, since in the second pass Wireshark 4.2 then dissects only the
+# first segment of such a frame.  tsk reads $PCAP, decoding $DPORT.
+rm -f tshark.err
+DPORT=$PORT2
+tsk()
+{
+    tshark -2 -o tcpcl.desegment_transfer:FALSE -r "$PCAP" \
+        -d "tcp.port==${DPORT},tcpcl" "$@" 2>>tshark.err
+}
+
+# values <display filter> <field>: the field's values in the frames the
+# filter selects, one a line (tshark joins the values of the several
+# messages a frame may hold with commas).
+values()
+{
+    tsk -Y "$1" -T fields -e "$2" | tr ',' '\n' | sed '/^$/d'
+}
+
+echo "Dissecting $(tsk | wc -l | tr -d ' ') frames..."
+
+# Message types (RFC 9174 Table 2), as tshark writes them.
+XFER_SEGMENT=0x01
+XFER_ACK=0x02
+SESS_TERM=0x05
+SESS_INIT=0x07
+TYPES=$(values tcpcl tcpcl.v4.mhdr.type)
+count_type() { echo "$TYPES" | grep -cx "$1"; }
+in_type() { values "tcpcl.v4.mhdr.type == $1" "$2"; }
+echo "  TCPCLv4 messages: $(echo "$TYPES" | sed '/^$/d' | sort | uniq -c |
+    awk '{ printf "%s%s x%s", (NR > 1 ? ", " : ""), $2, $1 }')"
+
+# --- 1: contact headers -------------------------------------------------
+n=$(values tcpcl.contact_hdr tcpcl.contact_hdr.version | grep -cx 4)
+if [ "$n" -eq 2 ]; then
+    pass "two contact headers, version 4."
+else
+    fail "$n contact headers of version 4 dissected, not 2."
+fi
+n=$(values tcpcl.contact_hdr tcpcl.v4.chdr.flags.can_tls | grep -cx False)
+if [ "$n" -eq 2 ]; then
+    pass "neither sets CAN_TLS."
+else
+    fail "$n contact headers of 2 have CAN_TLS clear under -T none."
+fi
+
+# --- 2: SESS_INIT -------------------------------------------------------
+n=$(count_type $SESS_INIT)
+ids=$(in_type $SESS_INIT tcpcl.v4.sess_init.nodeid_data | sort | tr '\n' ' ')
+mrus=$(in_type $SESS_INIT tcpcl.v4.sess_init.seg_mru | grep -cx "$SEGMENT_MRU")
+if [ "$n" -eq 2 ] && [ "$ids" = "ipn:1.0 ipn:2.0 " ] && [ "$mrus" -eq 2 ]
+then
+    pass "two SESS_INITs, from ipn:1.0 and ipn:2.0, Segment MRU \
+${SEGMENT_MRU}."
+else
+    fail "$n SESS_INITs, from [${ids}], $mrus giving a Segment MRU of \
+${SEGMENT_MRU}."
+fi
+
+# --- 3: XFER_SEGMENT ----------------------------------------------------
+# A frame that carries segments carries no acknowledgment, which goes the
+# other way, so the flags below are the segments' own, in order.
+segs=$(count_type $XFER_SEGMENT)
+lens=$(in_type $XFER_SEGMENT tcpcl.v4.xfer_segment.data_len)
+total=$(echo "$lens" | awk '{ s += $1 } END { print s + 0 }')
+longest=$(echo "$lens" | sort -n | tail -1)
+declared=$(in_type $XFER_SEGMENT tcpcl.v4.xferext.transfer_length.total_len)
+starts=$(in_type $XFER_SEGMENT tcpcl.v4.xfer_flags.start | tr '\n' ' ')
+ends=$(in_type $XFER_SEGMENT tcpcl.v4.xfer_flags.end | tr '\n' ' ')
+if [ "$segs" -ge 3 ] && [ "${longest:-0}" -le "$SEGMENT_MRU" ] &&
+        [ "$total" -gt "$BUNDLE_BYTES" ]; then
+    pass "the bundle went as $segs XFER_SEGMENTs of at most \
+${SEGMENT_MRU} octets, $total in all."
+else
+    fail "$segs XFER_SEGMENTs, the longest ${longest:-none} octets, \
+$total in all."
+fi
+case "$starts" in
+"True "*) first_start=1 ;;
+*) first_start=0 ;;
+esac
+case "$ends" in
+*"True ") last_end=1 ;;
+*) last_end=0 ;;
+esac
+if [ "$first_start" -eq 1 ] && [ "$last_end" -eq 1 ] &&
+        [ "$(echo "$starts $ends" | grep -o True | wc -l)" -eq 2 ] &&
+        [ "$declared" = "$total" ]; then
+    pass "START on the first, END on the last; Transfer Length $declared."
+else
+    fail "START flags [${starts}], END flags [${ends}]; Transfer Length \
+'${declared}' for $total octets."
+fi
+
+# --- 4: XFER_ACK --------------------------------------------------------
+# The dissector relates an acknowledgment to the segment it acknowledges
+# by the transfer ID and the length acknowledged.
+acks=$(count_type $XFER_ACK)
+last=$(in_type $XFER_ACK tcpcl.v4.xfer_ack.ack_len | tail -1)
+related=$(in_type $XFER_ACK tcpcl.v4.xfer_ack.related_seg | wc -l)
+if [ "$acks" -ge 1 ] && [ "$acks" -eq "$segs" ] &&
+        [ "$related" -eq "$acks" ] && [ "$last" = "$total" ]; then
+    pass "an XFER_ACK for each segment, the last for all $total octets."
+else
+    fail "$acks XFER_ACKs for $segs segments, $related related to one; \
+the last for '${last}' of $total octets."
+fi
+
+# --- 5: SESS_TERM -------------------------------------------------------
+# Each one as the sender's port, the REPLY flag and the reason (1 is
+# "Idle timeout").  Node 2 ends the session; node 1, which dialled from
+# some other port, acknowledges it with the same reason.
+terms=$(tsk -Y "tcpcl.v4.mhdr.type == $SESS_TERM" -T fields \
+    -E separator=' ' -e tcp.srcport -e tcpcl.v4.sess_term.flags.reply \
+    -e tcpcl.v4.ses_term.reason | tr '\n' ';')
+case "$terms" in
+"$PORT2 False 1;"[0-9]*" True 1;")
+    pass "node 2's SESS_TERM (Idle timeout), and node 1's REPLY."
+    ;;
+*)
+    fail "SESS_TERMs (port, REPLY, reason): [${terms}], not node 2's \
+'Idle timeout' and node 1's REPLY."
+    ;;
+esac
+
+# --- and nothing malformed ----------------------------------------------
+BAD="_ws.malformed || _ws.expert.severity >= error"
+n=$(tsk -Y "$BAD" | wc -l)
+if [ "$n" -eq 0 ]; then
+    pass "no frame is malformed, nor has the dissector an error in one."
+else
+    fail "$n frames are malformed or have an error:"
+    tsk -Y "$BAD" -T fields -e frame.number -e _ws.expert.message |
+        sed 's/^/      | /'
+fi
+
+# --- Phase 2: both ends idle out together -------------------------------
+# Node 3 dials itself, so it holds both ends of each session.  The same
+# messages reset both ends' idle timers, so both expire in the same tick
+# of node 3's one clock thread, which sends one end's SESS_TERM while
+# the other end's is still to go: the other end may meanwhile read the
+# first, and must then answer it.
+echo "Phase 2: node 3 dials itself; ${ROUNDS} sessions end on both ends'"
+echo "         idle timers at once..."
+if ! start_capture "$CAP_TOOL" "$PORT3" "$LOOP_PCAP"; then
+    fail "could not capture node 3's port."
+    sed 's/^/      | /' capture.err 2>/dev/null
+fi
+start_node 3
+await_node 3
+dd if=/dev/urandom of=node3/sendfile bs=100 count=1 2>/dev/null
+(cd node3 && exec bprecvfile ipn:3.2) &
+RP=$!
+sleep 1
+r=0
+while [ "$r" -lt "$ROUNDS" ]; do
+    r=$((r + 1))
+    (cd node3 && bpsendfile ipn:3.1 ipn:3.2 sendfile >/dev/null 2>&1)
+    # Each end logs the session's end: two lines a session.
+    if ! await_log 3 "session ended with: " $((2 * r)) 15000; then
+        fail "session $r did not end in 15 s."
+        break
+    fi
+done
+kill "$RP" 2>/dev/null
+wait "$RP" 2>/dev/null
+stop_capture
+(cd node3 && bpadmin . >/dev/null 2>&1)
+killm f >/dev/null 2>&1
+
+PCAP=$LOOP_PCAP
+DPORT=$PORT3
+
+# One line per established session: what each end sent, in order, as
+# p (node 3's induct, the accepting end) or a (the dialling end) and the
+# REPLY flag.  "replied" is one end's SESS_TERM and the other's REPLY,
+# "crossed" two SESS_TERMs that passed each other on the wire; anything
+# else is a protocol error.
+term_lines()
+{
+    tsk -Y "tcpcl.v4.mhdr.type == $SESS_INIT" -T fields -e tcp.stream |
+        sort -un | sed 's/^/S /'
+    tsk -Y "tcpcl.v4.mhdr.type == $SESS_TERM" -T fields -E separator=' ' \
+        -e tcp.stream -e tcp.srcport -e tcpcl.v4.sess_term.flags.reply |
+        sed 's/^/T /'
+}
+
+classify()
+{
+    awk -v port="$PORT3" '
+        $1 == "S" { order[++n] = $2; next }
+        $1 == "T" {
+            end = ($3 == port) ? "p" : "a"
+            sent[$2, end]++
+            seq[$2] = seq[$2] end ":" $4 " "
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                s = order[i]
+                v = "bad"
+                if (sent[s, "p"] == 1 && sent[s, "a"] == 1) {
+                    if (seq[s] ~ /^.:False .:True $/)
+                        v = "replied"
+                    else if (seq[s] ~ /^.:False .:False $/)
+                        v = "crossed"
+                }
+                printf "%s stream %s: %s\n", v, s, seq[s]
+            }
+        }'
+}
+
+sessions=$(term_lines | classify)
+total=$(echo "$sessions" | grep -c "stream")
+replied=$(echo "$sessions" | grep -c "^replied ")
+crossed=$(echo "$sessions" | grep -c "^crossed ")
+if [ "$total" -eq "$ROUNDS" ] && [ $((replied + crossed)) -eq "$total" ]
+then
+    pass "in all $total sessions each end sent one SESS_TERM: $replied \
+answered with REPLY, $crossed crossed."
+else
+    fail "$total sessions of ${ROUNDS}, $replied answered with REPLY and \
+$crossed crossed; the rest ended with an end that sent no SESS_TERM, or \
+two (stream: p accepting end, a dialling end, REPLY flag):"
+    echo "$sessions" | grep "^bad " | sed 's/^bad /      | /'
+fi
+n=$(tsk -Y "_ws.malformed" | wc -l)
+if [ "$n" -eq 0 ]; then
+    pass "no frame of node 3's sessions is malformed."
+else
+    fail "$n frames of node 3's sessions are malformed."
+fi
+
+if [ -s tshark.err ]; then
+    echo "  tshark said:"
+    sed 's/^/      | /' tshark.err | tail -5
+fi
+
+echo "Cleaning up..."
+./cleanup
+
+exit $FAIL

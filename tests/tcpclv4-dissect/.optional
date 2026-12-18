@@ -1,0 +1,2 @@
+Needs tshark (with its built-in tcpcl dissector) and a way to capture
+on lo: dumpcap with capture rights, or tcpdump; SKIPs otherwise.
