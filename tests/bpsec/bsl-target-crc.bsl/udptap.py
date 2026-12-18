@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
 """Relay node 1's UDP convergence-layer traffic to node 2 and record it.
 
 usage: udptap.py relay <listen-port> <forward-port> <record-file>
@@ -28,7 +30,7 @@ def read_head(buf, pos):
     if info == 31:
         return major, None, pos
     size = {24: 1, 25: 2, 26: 4, 27: 8}[info]
-    return major, int.from_bytes(buf[pos:pos + size], "big"), pos + size
+    return major, int.from_bytes(buf[pos : pos + size], "big"), pos + size
 
 
 def skip_item(buf, pos):
@@ -115,9 +117,10 @@ def check(record, service, sec_type, target):
         elif btype == sec_type:
             sec_crc = crc
     primary_crc = primary_crc_type(found)
-    print("ipn:2.%d: security block type %d crc type %s, primary crc type %s,"
-          " payload crc type %s"
-          % (service, sec_type, sec_crc, primary_crc, payload_crc))
+    print(
+        "ipn:2.%d: security block type %d crc type %s, primary crc type %s,"
+        " payload crc type %s" % (service, sec_type, sec_crc, primary_crc, payload_crc)
+    )
     if sec_crc is None:
         print("no security block of type %d in the bundle" % sec_type)
         return 1
@@ -128,10 +131,12 @@ def check(record, service, sec_type, target):
 def main():
     if len(sys.argv) == 5 and sys.argv[1] == "relay":
         relay(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
-    elif (len(sys.argv) == 6 and sys.argv[1] == "check"
-          and sys.argv[5] in ("primary", "payload")):
-        sys.exit(check(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]),
-                       sys.argv[5]))
+    elif (
+        len(sys.argv) == 6
+        and sys.argv[1] == "check"
+        and sys.argv[5] in ("primary", "payload")
+    ):
+        sys.exit(check(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]))
     else:
         raise SystemExit(__doc__)
 

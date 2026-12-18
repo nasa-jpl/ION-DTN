@@ -1,7 +1,9 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
 
 echo "Cleaning up old ION..."
-export ION_NODE_LIST_DIR=$PWD
+export ION_NODE_LIST_DIR="$PWD"
 killm f
 rm -f ion_nodes bundles.txt
 rm -f 1.ipn.udp/ion.log 2.ipn.udp/ion.log

@@ -1,4 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
 ionadmin	node.ionrc
 ionadmin	../global.ionrc
 bpadmin		node.bprc

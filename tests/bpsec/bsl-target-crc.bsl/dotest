@@ -1,4 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
 #
 # bsl-target-crc.bsl: a BSL security source removes the CRC from the block
 # it signs or encrypts (RFC 9173 sections 3.8.1 and 4.8.1).
@@ -18,7 +20,7 @@
 # the content that was transmitted.
 #
 set -u
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 . ../../test_utils.sh
 
 RETVAL=0
@@ -40,7 +42,7 @@ fi
 trap 'killm f' EXIT
 
 ./cleanup >/dev/null 2>&1
-export ION_NODE_LIST_DIR=$PWD
+export ION_NODE_LIST_DIR="$PWD"
 
 python3 -I ./udptap.py relay 2183 2182 bundles.txt &
 TAPPID=$!
@@ -76,6 +78,7 @@ PRI_MSG=bsl-target-crc-primary
         >/dev/null 2>&1
 
 delivered() { grep -q "$2" "2.ipn.udp/sink_$1.txt" 2>/dev/null; }
+# shellcheck disable=SC2317,SC2329  # invoked indirectly via waitForPredicate
 all_delivered() {
     delivered 1 "$BIB_MSG" && delivered 2 "$BCB_MSG" && delivered 3 "$PRI_MSG"
 }

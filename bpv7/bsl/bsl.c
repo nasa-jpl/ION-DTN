@@ -2148,15 +2148,8 @@ IVs are FIXED RFC 9173 test vectors, not random.  NOT FOR OPERATIONAL USE.");
 	return 0;
 }
 
-/*
- * RFC 9173 sections 3.8.1 and 4.8.1: a security source removes the CRC from
- * each block it signs or encrypts and sets the block's CRC type to "no CRC
- * is present".  The payload CRC is computed when the bundle is serialized,
- * so clearing its CRC type is enough.  An extension block's bytes already
- * include its CRC, so the block is serialized again without one.  The
- * primary block is handled before security is applied; see
- * sourcesPrimaryBib().
- */
+/*	Reserialize one extension-block target without its CRC and adjust
+ *	the bundle's extensions length and db overhead.			*/
 
 static int removeExtBlockCrc(Bundle *bundle, uint64_t blockNbr)
 {
@@ -2175,6 +2168,14 @@ static int removeExtBlockCrc(Bundle *bundle, uint64_t blockNbr)
 
 	addr = sdr_list_data(sdr, elt);
 	sdr_stage(sdr, (char *) &blk, addr, sizeof(ExtensionBlock));
+
+	/*	A failed read crashes the transaction.	*/
+
+	if (!sdr_in_xn(sdr))
+	{
+		return -1;
+	}
+
 	if (blk.crcType == NoCRC || blk.bytes == 0 || blk.length < blk.dataLength)
 	{
 		return 0;
@@ -2189,6 +2190,15 @@ static int removeExtBlockCrc(Bundle *bundle, uint64_t blockNbr)
 
 	sdr_read(sdr, btsd, blk.bytes + (blk.length - blk.dataLength),
 			blk.dataLength);
+
+	/*	A failed read crashes the transaction.	*/
+
+	if (!sdr_in_xn(sdr))
+	{
+		MRELEASE(btsd);
+		return -1;
+	}
+
 	oldLength = blk.length;
 	blk.crcType = NoCRC;
 	if (serializeExtBlk(&blk, btsd) < 0)
