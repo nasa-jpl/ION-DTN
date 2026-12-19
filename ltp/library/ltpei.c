@@ -182,6 +182,7 @@ int	ltpei_parse_extension(char **cursor, int *bytesRemaining, Lyst exts,
 	extractSmallSdnv(&valueLength, cursor, bytesRemaining);
 	if (valueLength == 0 || *bytesRemaining < 0 || (unsigned int)*bytesRemaining < valueLength)
 	{
+		MRELEASE(extField);
 		return 0;	/*	Corrupt.			*/
 	}
 
