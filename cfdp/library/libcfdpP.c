@@ -2262,6 +2262,57 @@ static void	frDenyDirectory(char *firstFileName, char *secondFileName,
 	}
 }
 
+static int	qualifyInboundFileName(char *pathNameBuf, int bufLen,
+			char *fileName)
+{
+	char	*cursor;
+	char	*component;
+	char	*wdname;
+	int	wdnameLen;
+	int	fileNameLen;
+
+	if (fileName == NULL || *fileName == '\0' || fullyQualified(fileName))
+	{
+		return 0;
+	}
+
+	component = fileName;
+	for (cursor = fileName; ; cursor++)
+	{
+		if (*cursor != '/' && *cursor != '\\' && *cursor != '\0')
+		{
+			continue;
+		}
+
+		if (cursor - component == 2 && component[0] == '.'
+		&& component[1] == '.')
+		{
+			return 0;
+		}
+
+		if (*cursor == '\0')
+		{
+			break;
+		}
+
+		component = cursor + 1;
+	}
+
+	wdname = getIonWorkingDirectory();
+	wdnameLen = strlen(wdname);
+	fileNameLen = strlen(fileName);
+	if (wdnameLen + 1 + fileNameLen + 1 > bufLen)
+	{
+		return 0;
+	}
+
+	istrcpy(pathNameBuf, wdname, bufLen);
+	pathNameBuf[wdnameLen] = ION_PATH_DELIMITER;
+	istrcpy(pathNameBuf + wdnameLen + 1, fileName,
+			bufLen - wdnameLen - 1);
+	return 1;
+}
+
 static int	executeFilestoreRequests(InFdu *fdu,
 			MetadataList filestoreResponses)
 {
@@ -2270,8 +2321,12 @@ static int	executeFilestoreRequests(InFdu *fdu,
 				OBJ_POINTER(FilestoreRequest, req);
 	char			firstFileNameBuf[256];
 	char			*firstFileName;
+	char			firstPath[MAXPATHLEN + 1];
+	char			*firstFilePath;
 	char			secondFileNameBuf[256];
 	char			*secondFileName;
+	char			secondPath[MAXPATHLEN + 1];
+	char			*secondFilePath;
 	SdrObject		addr;
 	FilestoreResponse	resp;
 	char			msgBuf[256];
@@ -2302,6 +2357,22 @@ static int	executeFilestoreRequests(InFdu *fdu,
 		else
 		{
 			secondFileName = NULL;
+		}
+
+		firstFilePath = NULL;
+		secondFilePath = NULL;
+		if ((firstFileName && !qualifyInboundFileName(firstPath,
+				sizeof firstPath, firstFileName))
+		|| (secondFileName && !qualifyInboundFileName(secondPath,
+				sizeof secondPath, secondFileName)))
+		{
+			writeMemo("[?] Unsafe CFDP filestore path rejected.");
+			reqAborted = 1;
+		}
+		else
+		{
+			firstFilePath = firstFileName ? firstPath : NULL;
+			secondFilePath = secondFileName ? secondPath : NULL;
 		}
 
 		addr = sdr_malloc(sdr, sizeof(FilestoreResponse));
@@ -2348,47 +2419,47 @@ static int	executeFilestoreRequests(InFdu *fdu,
 		switch (req->action)
 		{
 		case CfdpCreateFile:
-			frCreateFile(firstFileName, secondFileName, &resp,
+			frCreateFile(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpDeleteFile:
-			frDeleteFile(firstFileName, secondFileName, &resp,
+			frDeleteFile(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpRenameFile:
-			frRenameFile(firstFileName, secondFileName, &resp,
+			frRenameFile(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpAppendFile:
-			frAppendFile(firstFileName, secondFileName, &resp,
+			frAppendFile(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpReplaceFile:
-			frReplaceFile(firstFileName, secondFileName, &resp,
+			frReplaceFile(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpCreateDirectory:
-			frCreateDirectory(firstFileName, secondFileName, &resp,
+			frCreateDirectory(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpRemoveDirectory:
-			frRemoveDirectory(firstFileName, secondFileName, &resp,
+			frRemoveDirectory(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpDenyFile:
-			frDenyFile(firstFileName, secondFileName, &resp,
+			frDenyFile(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
 		case CfdpDenyDirectory:
-			frDenyDirectory(firstFileName, secondFileName, &resp,
+			frDenyDirectory(firstFilePath, secondFilePath, &resp,
 					msgBuf, sizeof msgBuf);
 			break;
 
@@ -2422,33 +2493,10 @@ static int	executeFilestoreRequests(InFdu *fdu,
 static int	getQualifiedFileName(char *pathNameBuf, int bufLen,
 			char *fileName)
 {
-	char	*wdname;
-	int	wdnameLen;
-	int	filenameLen;
-
-	if (fullyQualified(fileName))
+	if (!qualifyInboundFileName(pathNameBuf, bufLen, fileName))
 	{
-		istrcpy(pathNameBuf, fileName, bufLen);
-	}
-	else
-	{
-		/*	ION working directory is the location for all
-		 *	received files for which destination path name
-		 *	is not absolute.				*/
-
-		wdname = getIonWorkingDirectory();
-		istrcpy(pathNameBuf, wdname, bufLen);
-		wdnameLen = strlen(pathNameBuf);
-		filenameLen = strlen(fileName);
-		if ((wdnameLen + 1 + filenameLen + 1) > bufLen)
-		{
-			*pathNameBuf = '\0';
-			return 0;	/*	Too long.		*/
-		}
-
-		*(pathNameBuf + wdnameLen) = ION_PATH_DELIMITER;
-		wdnameLen++;	/*	wdnamelen including delimiter	*/
-		istrcpy(pathNameBuf + wdnameLen, fileName, bufLen - wdnameLen);
+		*pathNameBuf = '\0';
+		return 0;
 	}
 
 #if (!defined(VXWORKS))
@@ -4260,6 +4308,7 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 	int		offsetLength;
 	int		i;
 	vast		segmentOffset;
+	uvast		parsedOffset;
 	uvast		segmentEnd;
 	CfdpHandler	handler;
 	Sdr		sdr = getIonsdr();
@@ -4324,19 +4373,32 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 		return 0;			/*	Malformed.	*/
 	}
 
-	segmentOffset = 0;
+	parsedOffset = 0;
 	for (i = 0; i < offsetLength; i++)
 	{
-		segmentOffset = (segmentOffset << 8) + *cursor;
+		parsedOffset = (parsedOffset << 8) + *cursor;
 		cursor++;
 		bytesRemaining--;
 	}
+
+	if (parsedOffset > (~((uvast) 0) >> 1))
+	{
+		writeMemo("[?] CFDP File Data offset is out of range.");
+		return 0;		/*	Malformed.		*/
+	}
+
+	segmentOffset = (vast) parsedOffset;
 
 	if (bytesRemaining == 0)		/*	No file data.	*/
 	{
 		/* no file data, report current progress */
 		event.progress = fdu->progress;
 		return 0;			/*	Nothing to do.	*/
+	}
+
+	if (!fdu->metadataReceived)
+	{
+		return 0;			/*	Malformed sequence.	*/
 	}
 
 	sdr_read(sdr, (char *) &cfdpdb, getCfdpDbObject(), sizeof(CfdpDB));
@@ -4348,7 +4410,18 @@ static int	handleFileDataPdu(unsigned char *cursor, int bytesRemaining,
 
 	/*	Update reception progress, check for fault.		*/
 
-	segmentEnd = segmentOffset + bytesRemaining;
+	if ((uvast) bytesRemaining > (~((uvast) 0) - parsedOffset))
+	{
+		writeMemo("[?] CFDP File Data extent overflows.");
+		return 0;		/*	Malformed.		*/
+	}
+
+	segmentEnd = parsedOffset + (uvast) bytesRemaining;
+	if (segmentEnd > fdu->fileSize)
+	{
+		return 0;			/*	Exceeds projected size.	*/
+	}
+
 	if (segmentEnd > fdu->progress)
 	{
 		fdu->progress = segmentEnd;
@@ -5112,6 +5185,7 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 	CfdpEvent	event;
 	Sdr		sdr = getIonsdr();
 	CfdpDB		cfdpdb;
+	uvast		eofFileSize;
 
 	if (fdu->eofReceived)
 	{
@@ -5136,7 +5210,6 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 	sdr_read(sdr, (char *) &cfdpdb, getCfdpDbObject(), sizeof(CfdpDB));
 	fdu->inactivityDeadline = getCtime()
 			+ cfdpdb.transactionInactivityLimit;
-	fdu->eofReceived = 1;
 	fdu->eofCondition = ((*cursor) >> 4) & 0x0f;
 	cursor++;
 	bytesRemaining--;
@@ -5148,10 +5221,10 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 		bytesRemaining--;
 	}
 
-	fdu->fileSize = 0;
+	eofFileSize = 0;
 	for (i = 0; i < sizeFieldLength; i++)
 	{
-		fdu->fileSize = (fdu->fileSize << 8) + *cursor;
+		eofFileSize = (eofFileSize << 8) + *cursor;
 		cursor++;
 		bytesRemaining--;
 	}
@@ -5174,6 +5247,14 @@ static int	handleEofPdu(unsigned char *cursor, int bytesRemaining,
 			return 0;		/*	Malformed.	*/
 		}
 	}
+
+	if (fdu->metadataReceived && eofFileSize != fdu->fileSize)
+	{
+		return 0;		/*	Inconsistent file sizes.	*/
+	}
+
+	fdu->eofReceived = 1;
+	fdu->fileSize = eofFileSize;
 
 	/*	Check for file size error.				*/
 
@@ -5225,7 +5306,7 @@ static int	handleMetadataPdu(unsigned char *cursor, int bytesRemaining,
 	CfdpDB		cfdpdb;
 	CfdpCksumType	ckType;
 	int		ckTypeMismatch = 0;
-	unsigned int	fileSize;
+	uvast		fileSize;
 	int		i;
 	char		stringBuf[256];
 	char		qualifiedFileName[MAXPATHLEN + 1];
@@ -5304,6 +5385,8 @@ static int	handleMetadataPdu(unsigned char *cursor, int bytesRemaining,
 		bytesRemaining--;
 	}
 
+	fdu->fileSize = fileSize;
+
 	/*	Parse source file name LV.				*/
 
 	if (bytesRemaining < 1) return 0;	/*	Malformed.	*/
@@ -5342,10 +5425,9 @@ static int	handleMetadataPdu(unsigned char *cursor, int bytesRemaining,
 				sizeof qualifiedFileName, stringBuf) == 0
 		|| strlen(qualifiedFileName) >= SDRSTRING_BUFSZ)
 		{
-			writeMemoNote("[?] CFDP can't qualify dest file name",
+			writeMemoNote("[?] CFDP rejected dest file name",
 					stringBuf);
-			istrcpy(qualifiedFileName, stringBuf,
-					sizeof qualifiedFileName);
+			return 0;		/*	Malformed.		*/
 		}
 
 		fdu->destFileName = sdr_string_create(sdr, qualifiedFileName);
