@@ -100,6 +100,12 @@ int	qos_parse(AcqExtBlock *blk, AcqWorkArea *wk)
 		return 0;
 	}
 
+	if (uvtemp > 2)
+	{
+		writeMemo("[?] QOS class of service is out of range.");
+		return 0;		/*	Malformed.		*/
+	}
+
 	bundle->classOfService = uvtemp;
 	if (cbor_decode_integer(&uvtemp, CborAny, &cursor, &unparsedBytes) < 1)
 	{
