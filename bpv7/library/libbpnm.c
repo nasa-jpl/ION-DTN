@@ -11,7 +11,9 @@
  */
 
 #include "bpP.h"
+#ifdef ENABLE_BIBE
 #include "bibeP.h"
+#endif
 #include "bpnm.h"
 #include "bei.h"
 
@@ -273,7 +275,9 @@ void bpnm_disposition_get(NmbpDisposition *results)
 	SdrObject  elt;
 	Scheme	   scheme;
 	SdrObject  elt2;
+#ifdef ENABLE_BIBE
 	Bcla	   bcla;
+#endif
 	Endpoint   endpoint;
 	BpPlan	   plan;
 	BpDelStats delStats;
@@ -306,6 +310,7 @@ void bpnm_disposition_get(NmbpDisposition *results)
 			sizeof(Scheme));
 		results->currentDispatchPending
 			+= sdr_list_length(sdr, scheme.forwardQueue);
+#ifdef ENABLE_BIBE
 		if (scheme.bclas)
 		{
 			for (elt2 = sdr_list_first(sdr, scheme.bclas); elt2;
@@ -317,6 +322,7 @@ void bpnm_disposition_get(NmbpDisposition *results)
 					+= sdr_list_length(sdr, bcla.bpdus);
 			}
 		}
+#endif
 
 		for (elt2 = sdr_list_first(sdr, scheme.endpoints); elt2;
 			elt2 = sdr_list_next(sdr, elt2))

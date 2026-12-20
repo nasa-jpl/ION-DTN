@@ -1099,7 +1099,6 @@ bpcflags = \
 	-I$(srcdir)/ici/include \
 	-I$(srcdir)/ici/library \
 	-I$(BP_SRC_DIR)/library/ext/snw \
-	-I$(BP_SRC_DIR)/bibe \
 	-I$(BP_SRC_DIR)/imc \
 	-DBP_EXTENDED \
 	-I$(BP_SRC_DIR)/saga \
@@ -1115,6 +1114,10 @@ bpcflags = \
 if ENABLE_IMC
 bpcflags += -I$(BP_SRC_DIR)/imc -I$(BP_SRC_DIR)/library/ext/imc
 endif # end ENABLE_IMC
+
+if ENABLE_BIBE
+bpcflags += -I$(BP_SRC_DIR)/bibe
+endif # end ENABLE_BIBE
 
 bpbin = \
 	bpadmin \

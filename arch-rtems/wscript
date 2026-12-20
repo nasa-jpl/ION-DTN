@@ -299,7 +299,6 @@ def build(bld):
         '../bpv7/tcp',
         '../bpv7/udp',
         '../bpv7/library/ext/snw',
-        '../bpv7/bibe',
         '../bpv7/imc',
         '../bpv7/saga',
         '../bpv7/dtn2',
@@ -310,6 +309,9 @@ def build(bld):
         '../bpv7/library/ext/imc',
         '../bpv7/utils',
     ]
+
+    if ENABLE_BIBE == 1:
+        bpinclude += ['../bpv7/bibe']
 
     # nm and adm are not used, list not vetted
     nmsource = [
