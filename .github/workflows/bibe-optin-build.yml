@@ -1,0 +1,75 @@
+name: BIBE Opt-in Build
+
+# BIBE is off by default, so no other workflow compiles it.  This builds
+# ION with --enable-bibe to keep the opt-in path compiling.  It runs no
+# tests.  Delete this workflow when BIBE is removed.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches:
+      - integration
+    paths:
+      - "bpv7/**"
+      - "ici/include/**"
+      - "Makefile.am"
+      - "configure.ac"
+      - ".github/workflows/bibe-optin-build.yml"
+  pull_request:
+    branches:
+      - integration
+    paths:
+      - "bpv7/**"
+      - "ici/include/**"
+      - "Makefile.am"
+      - "configure.ac"
+      - ".github/workflows/bibe-optin-build.yml"
+  workflow_dispatch:
+
+jobs:
+  bibe-optin-build:
+    name: Build with --enable-bibe
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential autoconf automake libtool libtool-bin \
+            pkg-config libexpat1-dev
+
+      - name: Configure with BIBE enabled
+        run: |
+          autoreconf -fi
+          ./configure --enable-bibe --disable-dependency-tracking
+
+      - name: Build
+        run: make -j"$(nproc)"
+
+      # configure only warns about an option it does not know, so a
+      # renamed or removed option would leave BIBE out and still build.
+      - name: Verify BIBE was built
+        run: |
+          status=0
+          for bin in bibeadmin bibeclo; do
+            if [ ! -x "$bin" ]; then
+              echo "::error::$bin was not built"
+              status=1
+            fi
+          done
+          if ! nm -D --defined-only .libs/libbp.so | grep -q ' bibeAdd$'; then
+            echo "::error::libbp.so does not export the BIBE library"
+            status=1
+          fi
+          exit "$status"
