@@ -110,8 +110,6 @@ dgr/test/tcp2file.c
 
 my @bp_sources; # Quick approach
 if ($use_bpv7) {
-# BIBE (bpv7/bibe) is deprecated and excluded by default as of 4.2.1,
-# slated for removal in 4.2.2.
 @bp_sources = qw(
 	bpv7/dtn2/libdtn2fw.c
 	bpv7/library/libbp.c
@@ -182,7 +180,7 @@ bpv7/daemon/bpclock.c
 bpv7/daemon/bptransit.c
 bpv7/daemon/bpclm.c
     );
-# bibe, dgr, brs executables
+# dgr, brs executables
 # bpv7/test/bping.c  # FIXME
 
 # These aren't ION_LWT ready

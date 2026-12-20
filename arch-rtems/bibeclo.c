@@ -1,1 +1,0 @@
-../bpv7/bibe/bibeclo.c

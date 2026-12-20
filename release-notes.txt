@@ -72,6 +72,9 @@ BP library and no longer installs the bibeadmin or bibeclo tools; a node
 that receives a BIBE PDU or custody signal on a default build logs the
 record and discards it.
 
+The RTEMS port (arch-rtems) no longer includes BIBE and has no option to
+build it.
+
 BIBE is deprecated and is slated for removal in ION 4.2.2, where it may be
 replaced by a new implementation tracking the CCSDS Bundle-in-Bundle
 Encapsulation Orange Book.  Deployments that still depend on the existing

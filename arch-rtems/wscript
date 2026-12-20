@@ -77,9 +77,6 @@ def build(bld):
     ENABLE_DGR = 1
     ENABLE_TCPCL = 1
     ENABLE_AMS = 1
-    # BIBE is deprecated and off by default as of 4.2.1 (slated for removal
-    # in 4.2.2).  Set to 1 to build the legacy Bundle-in-Bundle CL.
-    ENABLE_BIBE = 0
 
     # NO_NET: build with no IP networking stack (no rtems-libbsd). Required by
     # the Cortex-R5 RPU BSP, which has no network stack; bundles move over the
@@ -139,9 +136,6 @@ def build(bld):
 
     if ENABLE_TCPCL == 1:
         iondefines += ['ENABLE_TCPCL']
-
-    if ENABLE_BIBE == 1:
-        iondefines += ['ENABLE_BIBE']
 
     if ENABLE_AMS == 1:
         iondefines += ['ENABLE_AMS']
@@ -323,11 +317,6 @@ def build(bld):
         'libcgr.c',
     ]
 
-    # Conditionally add the deprecated BIBE convergence layer sources
-    if ENABLE_BIBE == 1:
-        bpsources += ['bibeadmin.c', 'bibeclo.c']
-        bplibsources += ['bibe.c']
-
     bpinclude = [
         './',
         '../bpv7/include',
@@ -355,9 +344,6 @@ def build(bld):
         '../bpv7/library/ext/imc',
         '../bpv7/utils',
     ]
-
-    if ENABLE_BIBE == 1:
-        bpinclude += ['../bpv7/bibe']
 
     # nm and adm are not used, list not vetted
     nmsource = [
