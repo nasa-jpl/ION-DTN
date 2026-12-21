@@ -203,13 +203,9 @@ void	*allocFromIonMemory(const char *fileName, int lineNbr, size_t length)
 	PsmAddress	address;
 	void		*block;
 
-//fprintf(stderr,"allocFromIonMemory(%s, lineNbr:%d, length:%zu) called\n", fileName, lineNbr, length);
-
 	address = Psm_zalloc(fileName, lineNbr, ionwm, length);
 	if (address == 0)
 	{
-fprintf(stderr,"FAILED*** allocFromIonMemory(%s, lineNbr:%d, length:%zu) called\n", fileName, lineNbr, length);
-
 		putErrmsg("Can't allocate ION working memory.", itoa(length));
 		return NULL;
 	}
