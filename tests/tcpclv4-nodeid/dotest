@@ -1,0 +1,233 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026 Sebastian Jennen
+#
+# NODE-ID authentication test for the TCPCLv4 CLA (RFC 9174 4.4.4.3).
+#
+# A certificate authenticates a peer's node ID only when it carries an
+# id-on-bundleEID otherName naming that node (RFC 9174 4.4.1).  Without
+# one, the peer's SESS_INIT is just a claim, and RFC 9174 7.9 ("Threat:
+# BP Node Impersonation") is why a claim must not be enough to collect
+# that node's traffic.
+#
+# Two phases, each with a certificate that carries no NODE-ID:
+#
+#   -E require  the session must be refused with "Contact Failure", and
+#               no bundle may get through.
+#   -E prefer   the session comes up, but the accepted (passive) side is
+#               marked inbound only, so a peer that merely claims a node
+#               ID cannot be selected to carry bundles to it.  Egress
+#               still works over the session this node opened, whose node
+#               ID came from the egress plan rather than the wire.
+#
+# Requires openssl (1.1.1+ for -addext) plus the standard bp test tools.
+#
+
+# Tear ION down on every exit path, a skip or a failure included.
+. ../test_utils.sh
+
+trap 'killm f >/dev/null 2>&1' EXIT
+
+TCP_PORT="${TCPCLV4_PORT:-4758}"
+TCPDUCT="127.0.0.1:${TCP_PORT}"
+CONFIGDIR="./config"
+
+# Short path: ION caps an induct command at 255 characters and 11
+# arguments (see the loopback test).
+CERTDIR="${TMPDIR:-/tmp}/tcpclv4-nodeid"
+CERT="$CERTDIR/n.pem"
+KEY="$CERTDIR/n.key"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing RFC 9174 4.4.4.3 NODE-ID authentication policy and"
+echo "         that an unauthenticated node ID cannot attract egress."
+echo
+echo "########################################"
+
+FAIL=0
+fail() { echo "FAILURE: $1"; FAIL=1; }
+
+# Wait for a delivered copy of $1 rather than sleeping a fixed span:
+# loopback delivery takes a fraction of a second, where the fixed waits
+# this replaces were five to eight of them.  $2 caps the wait in seconds
+# (default 6).  $3, when given, is a marker in ion.log meaning the bundle
+# is not coming, so a phase that expects a refusal need not wait the cap
+# out.
+await_file()
+{
+    _af_src="$1"
+    _af_marker="${3:-}"
+    waitForPredicate _af_done $((${2:-6} * 1000)) 100 2>/dev/null
+    [ -f testfile1 ] && cmp -s "$_af_src" testfile1
+}
+
+# True once the copy is complete, or the marker says it is not coming.
+# It is called through waitForPredicate.
+# shellcheck disable=SC2317
+_af_done()
+{
+    { [ -f testfile1 ] && cmp -s "$_af_src" testfile1; } ||
+        { [ -n "$_af_marker" ] &&
+            grep -q "$_af_marker" ion.log 2>/dev/null; }
+}
+
+# The daemon is ready when it says so in the log, rather than after a
+# fixed wait.  Returns 1 if it never said so, which start_node's own
+# check then reports.
+await_running()
+{
+    waitForLog "tcpclv4 is running" ion.log 5000 2>/dev/null
+}
+
+for t in tcpclv4 openssl bpsendfile bprecvfile; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+echo "Killing old ION..."
+killm f >/dev/null 2>&1
+pkill -9 -x tcpclv4 2>/dev/null
+./cleanup 2>/dev/null
+sleep 1
+rm -f ion.log testfile* sendfile
+rm -rf "$CERTDIR"
+mkdir -p "$CERTDIR" || { echo "SKIP: cannot create $CERTDIR."; exit 2; }
+
+# A valid, self-signed, self-trusted certificate that identifies the host
+# but says nothing about any node ID.
+echo "Generating a certificate with no NODE-ID..."
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -keyout "$KEY" -out "$CERT" -days 1 -nodes -subj "/CN=localhost" \
+    -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+    -addext "extendedKeyUsage=serverAuth,clientAuth,1.3.6.1.5.5.7.3.35" \
+    >/dev/null 2>&1
+if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
+    echo "SKIP: could not generate a certificate."
+    exit 2
+fi
+if openssl x509 -in "$CERT" -outform DER 2>/dev/null |
+        od -A n -t x1 | tr -d ' \n' | grep -q '06082b0601050507080b'; then
+    echo "SKIP: certificate unexpectedly carries a NODE-ID."
+    exit 2
+fi
+
+dd if=/dev/urandom of=sendfile bs=512 count=1 2>/dev/null
+
+# Bring the node up with the given tcpclv4 command line.
+start_node()
+{
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" -e "s|CLICMD|$1|g" \
+        -e "s|config/loopback.ipnrc|config/loopback_runtime.ipnrc|g" \
+        "${CONFIGDIR}/loopback.bprc" > "${CONFIGDIR}/loopback_runtime.bprc"
+    sed -e "s|TCPDUCT|${TCPDUCT}|g" \
+        "${CONFIGDIR}/loopback.ipnrc" > "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+    killm f >/dev/null 2>&1
+    sleep 1
+    ionadmin "${CONFIGDIR}/loopback.ionrc" >/dev/null 2>&1
+    sleep 1
+    bpadmin "${CONFIGDIR}/loopback_runtime.bprc" >/dev/null 2>&1
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x tcpclv4 >/dev/null && break
+        sleep 1
+    done
+    await_running
+}
+
+stop_node()
+{
+    pkill -9 -x tcpclv4 2>/dev/null
+    sleep 1
+    ionstop >/dev/null 2>&1
+    sleep 1
+    killm f >/dev/null 2>&1
+}
+
+# --- Phase 1: -E require refuses a peer with no NODE-ID ----------------
+echo "Phase 1: -E require refuses a certificate with no NODE-ID..."
+: > ion.log
+start_node "tcpclv4 -c $CERT -k $KEY -C $CERT -E require"
+
+if ! pgrep -x tcpclv4 >/dev/null; then
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
+fi
+
+rm -f testfile*
+bprecvfile ipn:1.2 & RP=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 sendfile >/dev/null 2>&1
+await_file sendfile 6 "carries no NODE-ID and policy requires one"
+kill $RP 2>/dev/null; wait $RP 2>/dev/null
+
+if grep -q "carries no NODE-ID and policy requires one" ion.log; then
+    echo "  PASS: session refused for want of a NODE-ID."
+else
+    fail "session was not refused under -E require."
+fi
+if grep -q "session established" ion.log; then
+    fail "a session was established despite -E require."
+else
+    echo "  PASS: no session established."
+fi
+if [ -f testfile1 ]; then
+    fail "a bundle was delivered over a refused session."
+else
+    echo "  PASS: no bundle delivered."
+fi
+stop_node
+
+# --- Phase 2: -E prefer keeps the session but not for egress -----------
+echo "Phase 2: -E prefer allows the session, inbound only when accepted..."
+: > ion.log
+start_node "tcpclv4 -c $CERT -k $KEY -C $CERT -E prefer"
+
+if ! pgrep -x tcpclv4 >/dev/null; then
+    echo "ERROR: daemon did not start."
+    tail -20 ion.log 2>/dev/null
+    stop_node
+    exit 1
+fi
+
+rm -f testfile*
+bprecvfile ipn:1.2 & RP=$!
+sleep 1
+bpsendfile ipn:1.1 ipn:1.2 sendfile >/dev/null 2>&1
+await_file sendfile 6
+kill $RP 2>/dev/null; wait $RP 2>/dev/null
+
+if grep "session established" ion.log | grep -q "node ID not authenticated"
+then
+    echo "  PASS: node ID reported as unauthenticated."
+else
+    fail "node ID was not reported as unauthenticated."
+fi
+
+# The accepted side must not be selectable for egress; the side this node
+# opened may be, because its node ID came from the egress plan.
+if grep "session established" ion.log | grep -q "inbound only"; then
+    echo "  PASS: accepted session marked inbound only."
+else
+    fail "no session was marked inbound only ($(grep -o \
+        'session established.*' ion.log | tail -1))."
+fi
+if [ -f testfile1 ] && cmp -s sendfile testfile1; then
+    echo "  PASS: egress still works over the session this node opened."
+else
+    fail "bundle not delivered under -E prefer."
+fi
+stop_node
+
+echo "Cleaning up..."
+rm -f testfile* sendfile bpacq.*
+rm -rf "$CERTDIR"
+rm -f "${CONFIGDIR}/loopback_runtime.bprc" "${CONFIGDIR}/loopback_runtime.ipnrc"
+
+exit $FAIL

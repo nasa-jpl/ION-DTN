@@ -1,0 +1,10 @@
+# bprc for node 2, which accepts the session and ends it with its idle
+# timer (-t) while the capture runs.  PORT2 and SEGMRU are substituted by
+# dotest.  The small Segment MRU (-S) has node 1 send a bundle as several
+# XFER_SEGMENTs.
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:2.1 q
+a protocol tcpclv4
+a induct  tcpclv4 127.0.0.1:PORT2 'tcpclv4 -T none -S SEGMRU -t 3'
+s

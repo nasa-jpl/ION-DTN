@@ -1,0 +1,2 @@
+# Node 1 sends to node 2 over the session it dials.
+a plan 2 tcpclv4/127.0.0.1:PORT2

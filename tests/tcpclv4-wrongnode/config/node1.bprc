@@ -1,0 +1,11 @@
+# bprc for node 1, the sender.  It has an outduct to node 2's address and
+# one to node 3's, where its plan for node 2 points at first.  PORT1,
+# PORT2, PORT3 and CLICMD are substituted by dotest.
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:1.1 q
+a protocol tcpclv4
+a induct  tcpclv4 127.0.0.1:PORT1 'CLICMD'
+a outduct tcpclv4 127.0.0.1:PORT2 ''
+a outduct tcpclv4 127.0.0.1:PORT3 ''
+s
