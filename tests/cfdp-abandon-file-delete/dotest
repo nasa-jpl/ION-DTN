@@ -21,10 +21,10 @@ trap 'killm f' EXIT
 
 . ../test_utils.sh
 
-SYSUP=../../../system_up
-PYTHON_CMD="python3"
-EXISTING="$PWD/existing.txt"
-PDU="$PWD/metadata.pdu"
+sysup=../../../system_up
+python_cmd="python3"
+existing="$PWD/existing.txt"
+pdu="$PWD/metadata.pdu"
 
 echo "########################################"
 echo "NAME: cfdp-abandon-file-delete"
@@ -32,7 +32,7 @@ echo "PURPOSE: Verify the CFDP receiver does not delete a pre-existing"
 echo "         destination file on a sender-driven abandon."
 echo "########################################"
 
-if ! command -v "$PYTHON_CMD" >/dev/null 2>&1; then
+if ! command -v "$python_cmd" >/dev/null 2>&1; then
     echo "SKIP: python3 not found (needed to craft the Metadata PDU)."
     exit 2
 fi
@@ -42,18 +42,18 @@ export ION_NODE_LIST_DIR="$PWD"
 rm -f ion_nodes
 
 echo "Creating the destination file outside node 3's working directory ..."
-echo "DO_NOT_DELETE" >"$EXISTING"
+echo "DO_NOT_DELETE" >"$existing"
 
-echo "Writing the Metadata PDU (dest=$EXISTING) ..."
-"$PYTHON_CMD" make_metadata_pdu.py --out "$PDU" \
-    --src-entity 2 --dst-entity 3 --txn 77 --dest "$EXISTING"
+echo "Writing the Metadata PDU (dest=$existing) ..."
+"$python_cmd" make_metadata_pdu.py --out "$pdu" \
+    --src-entity 2 --dst-entity 3 --txn 77 --dest "$existing"
 
 echo "Starting node 3 (bputa receiver) and node 2 (sender) ..."
 (cd 3.ipn.tcp && ./ionstart) >3.ipn.tcp/start.log 2>&1
 (cd 2.ipn.tcp && ./ionstart) >2.ipn.tcp/start.log 2>&1
 
 for n in 3 2; do
-    ( cd "$n.ipn.tcp" && "$SYSUP" -i "p 30" -b "p 30" ) >/dev/null 2>&1
+    ( cd "$n.ipn.tcp" && "$sysup" -i "p 30" -b "p 30" ) >/dev/null 2>&1
     if [ $? -ne 2 ]; then
         echo "FAIL: node $n did not come up"
         cat "$n.ipn.tcp/start.log"
@@ -64,37 +64,37 @@ sleep 2
 
 echo ""
 echo "Delivering the Metadata PDU to ipn:3.65 ..."
-(cd 2.ipn.tcp && bpsendfile ipn:2.1 ipn:3.65 "$PDU") >2.ipn.tcp/send.log 2>&1
+(cd 2.ipn.tcp && bpsendfile ipn:2.1 ipn:3.65 "$pdu") >2.ipn.tcp/send.log 2>&1
 
 # The receiver must reach the "File already exists." branch for the test to
 # mean anything; wait for it (bounded) and give the abandon cleanup time to run.
 waitForLog "File already exists" 3.ipn.tcp/ion.log 60000 >/dev/null 2>&1
-SEEN=$(grep -c "File already exists" 3.ipn.tcp/ion.log 2>/dev/null)
+seen=$(grep -c "File already exists" 3.ipn.tcp/ion.log 2>/dev/null)
 sleep 2
 
-if [ -f "$EXISTING" ]; then
-    CONTENT=$(cat "$EXISTING" 2>/dev/null)
+if [ -f "$existing" ]; then
+    content=$(cat "$existing" 2>/dev/null)
 else
-    CONTENT="<missing>"
+    content="<missing>"
 fi
 
-ASSERTS=$(grep -c "Assertion failed" 3.ipn.tcp/ion.log 2>/dev/null)
-ALIVE=$(pgrep -x bputa 2>/dev/null | wc -l | tr -d ' ')
+asserts=$(grep -c "Assertion failed" 3.ipn.tcp/ion.log 2>/dev/null)
+alive=$(pgrep -x bputa 2>/dev/null | wc -l | tr -d ' ')
 
 echo ""
 echo "=== evidence ==="
-echo "receiver reached filestore-rejection: ${SEEN:-0} (>=1 expected)"
-echo "destination file content:             ${CONTENT} (DO_NOT_DELETE expected)"
-echo "SDR/PSM assertion failures:           ${ASSERTS:-0} (0 expected)"
-echo "bputa still running:                  ${ALIVE:-0} (>=1 expected)"
+echo "receiver reached filestore-rejection: ${seen:-0} (>=1 expected)"
+echo "destination file content:             ${content} (DO_NOT_DELETE expected)"
+echo "SDR/PSM assertion failures:           ${asserts:-0} (0 expected)"
+echo "bputa still running:                  ${alive:-0} (>=1 expected)"
 
-RETVAL=0
-[ "${SEEN:-0}" -ge 1 ] || { echo "FAIL: receiver never reached the filestore-rejection path; test is inconclusive."; RETVAL=1; }
-[ "$CONTENT" = "DO_NOT_DELETE" ] || { echo "FAIL: the existing destination file was removed or altered."; RETVAL=1; }
-[ "${ASSERTS:-0}" -eq 0 ] || { echo "FAIL: an SDR/PSM assertion fired."; RETVAL=1; }
-[ "${ALIVE:-0}" -ge 1 ] || { echo "FAIL: bputa is no longer running."; RETVAL=1; }
+retval=0
+[ "${seen:-0}" -ge 1 ] || { echo "FAIL: receiver never reached the filestore-rejection path; test is inconclusive."; retval=1; }
+[ "$content" = "DO_NOT_DELETE" ] || { echo "FAIL: the existing destination file was removed or altered."; retval=1; }
+[ "${asserts:-0}" -eq 0 ] || { echo "FAIL: an SDR/PSM assertion fired."; retval=1; }
+[ "${alive:-0}" -ge 1 ] || { echo "FAIL: bputa is no longer running."; retval=1; }
 
-if [ "$RETVAL" -ne 0 ]; then
+if [ "$retval" -ne 0 ]; then
     echo "----- node 3 ion.log (tail) -----"
     tail -30 3.ipn.tcp/ion.log 2>/dev/null
 else
@@ -103,4 +103,4 @@ fi
 
 echo ""
 echo "Stopping ION ..."
-exit $RETVAL
+exit $retval
