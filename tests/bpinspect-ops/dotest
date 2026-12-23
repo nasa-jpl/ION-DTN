@@ -8,6 +8,8 @@
 trap 'killm f' EXIT
 set -e
 
+. ../test_utils.sh
+
 CONFIGFILES=" \
 ./node2/config.bprc \
 ./node2/config.ionconfig \
@@ -73,6 +75,11 @@ if [ "$STATUS" -ne 2 ]; then
     exit 1
 fi
 cd ..
+
+if ! waitForLog "udpcli is running" node2/ion.log 30000; then
+    echo "Node 2 induct not started: Aborting Test"
+    exit 1
+fi
 
 echo ""
 echo "Running Python test suite..."
