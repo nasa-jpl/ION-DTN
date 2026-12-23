@@ -88,52 +88,55 @@ class BPInspectTester:
 
         return result.stdout
 
-    def wait_for_bundles(
-        self, expected_count: int, timeout_sec: int = 10, poll_interval: float = 0.5
+    def queue_states(self, dest: str) -> list[str]:
+        """Returns the queue state bpinspect reports for each bundle to dest."""
+        states = []
+        for line in self.run_bpinspect(["-t", dest, "-l"]).splitlines():
+            # A bundle row reads: |source dest size ttl priority queue|
+            fields = line.strip("|").split()
+            if len(fields) == 6 and fields[1].startswith(dest):
+                states.append(fields[5])
+        return states
+
+    def wait_for_queue(
+        self,
+        dest: str,
+        queue: str,
+        expected_count: int,
+        timeout_sec: int = 20,
+        poll_interval: float = 0.2,
     ) -> bool:
         """
-        Polls the 'bplist' command line utility to check if the expected
-        number of bundles have arrived in the network.
+        Polls bpinspect until exactly expected_count bundles to dest are
+        listed and all of them are in the given queue state.
 
         Args:
-            expected_count: The total number of bundles we are waiting for.
+            dest: Destination EID prefix of the bundles we are waiting for.
+            queue: Queue state as bpinspect prints it ("Delivery", "Planned").
+            expected_count: The number of bundles we are waiting for.
             timeout_sec: Maximum time in seconds to wait before giving up.
-            poll_interval: How often to poll the bplist command in seconds.
+            poll_interval: How often to poll bpinspect in seconds.
 
         Returns:
-            True if the expected number of bundles are found, False if we timeout.
+            True once the bundles are in the queue, False if we timeout.
 
         """
-        start_time = time.time()
-        current_count = 0
+        deadline = time.monotonic() + timeout_sec
 
-        while time.time() - start_time < timeout_sec:
-            result = subprocess.run(
-                ["bplist"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                cwd=NODE2DIR,
-                text=True,
-                check=False,
-            )
-
-            try:
-                self.check_for_ion_errors(result.stdout, "bplist")
-            except IonInitializationError as e:
-                print(e)
-                sys.exit(1)
-
-            # Based on the bplist output format, we can count the occurrences
-            # of "**** Bundle" to reliably determine how many bundles exist.
-            current_count = result.stdout.count("**** Bundle")
-
-            if current_count >= expected_count:
+        while True:
+            states = self.queue_states(dest)
+            if states == [queue] * expected_count:
+                print(f"  OK: {expected_count} bundles in {queue} queue for '{dest}'")
                 return True
+
+            if time.monotonic() >= deadline:
+                break
 
             time.sleep(poll_interval)
 
         print(
-            f"  WARNING: Timeout reached. Expected {expected_count} bundles, but found {current_count}."
+            f"  WARNING: Timeout reached. Expected {expected_count} {queue} "
+            f"bundles for '{dest}', but found {states}."
         )
         return False
 
@@ -176,14 +179,13 @@ class BPInspectTester:
         self.send_bundle("ipn:2.1", "test data 2")
         self.send_bundle("ipn:2.1", "test data 3")
 
-        if not self.wait_for_bundles(expected_count=3):
+        if not self.wait_for_queue("ipn:2.1", "Delivery", 3):
             self.report_result("Basic bundle cancellation", False)
             return
 
         queued_ok = self.verify_count(["-t", "ipn:2.1", "-l"], "ipn:2.1", 3)
         print("  Canceling bundles...")
         self.run_bpinspect(["-t", "ipn:2.1", "-c", "-n"])
-        time.sleep(1)
         canceled_ok = self.verify_count(["-t", "ipn:2.1", "-l"], "ipn:2.1", 0)
 
         self.report_result("Basic bundle cancellation", queued_ok and canceled_ok)
@@ -194,14 +196,16 @@ class BPInspectTester:
         self.send_bundle("ipn:2.2", "to endpoint 2.2")
         self.send_bundle("ipn:2.3", "to endpoint 2.3")
 
-        if not self.wait_for_bundles(expected_count=2):
+        if not (
+            self.wait_for_queue("ipn:2.2", "Delivery", 1)
+            and self.wait_for_queue("ipn:2.3", "Delivery", 1)
+        ):
             self.report_result("Filtered cancel", False)
             return
 
         ok_queued = self.verify_count(["-l"], "ipn:2.", 2)
         print("  Canceling only bundles to ipn:2.2...")
         self.run_bpinspect(["-t", "ipn:2.2", "-c", "-n"])
-        time.sleep(1)
 
         ok_22 = self.verify_count(["-l"], "ipn:2.2", 0)
         ok_23 = self.verify_count(["-l"], "ipn:2.3", 1)
@@ -214,7 +218,7 @@ class BPInspectTester:
         print("  Sending bundle to ipn:2.3...")
         self.send_bundle("ipn:2.3", "dry-run test")
 
-        if not self.wait_for_bundles(expected_count=1):
+        if not self.wait_for_queue("ipn:2.3", "Delivery", 1):
             self.report_result("Dry-run mode", False)
             return
 
@@ -237,14 +241,13 @@ class BPInspectTester:
         self.send_bundle("ipn:2.1", "bundle 1")
         self.send_bundle("ipn:2.1", "bundle 2")
 
-        if not self.wait_for_bundles(expected_count=2):
+        if not self.wait_for_queue("ipn:2.1", "Delivery", 2):
             self.report_result("Multiple bundle cancel", False)
             return
 
         queued_ok = self.verify_count(["-t", "ipn:2.1", "-l"], "ipn:2.1", 2)
         print("  Canceling all bundles to ipn:2.1...")
         self.run_bpinspect(["-t", "ipn:2.1", "-c", "-n"])
-        time.sleep(1)
         canceled_ok = self.verify_count(["-t", "ipn:2.1", "-l"], "ipn:2.1", 0)
 
         self.report_result("Multiple bundle cancel", queued_ok and canceled_ok)
@@ -257,7 +260,7 @@ class BPInspectTester:
             "ipn:1.2", "standard priority", src_node="dtn:none", priority=1
         )
 
-        if not self.wait_for_bundles(expected_count=2):
+        if not self.wait_for_queue("ipn:1.2", "Planned", 2):
             self.report_result("Priority filter cancel", False)
             return
 
@@ -265,7 +268,6 @@ class BPInspectTester:
 
         print("  Canceling only bulk priority bundles (-p 0)...")
         self.run_bpinspect(["-t", "ipn:1.2", "-p", "0", "-c", "-n"])
-        time.sleep(1)
 
         ok_remaining = self.verify_count(["-t", "ipn:1.2", "-l"], "ipn:1.2", 1)
 
@@ -278,7 +280,7 @@ class BPInspectTester:
         self.send_bundle("ipn:1.4", "suspend 1", src_node="dtn:none")
         self.send_bundle("ipn:1.4", "suspend 2")
 
-        if not self.wait_for_bundles(expected_count=2):
+        if not self.wait_for_queue("ipn:1.4", "Planned", 2):
             self.report_result("Basic bundle suspension", False)
             return
 
@@ -286,7 +288,6 @@ class BPInspectTester:
 
         print("  Suspending bundles...")
         self.run_bpinspect(["-t", "ipn:1.4", "-u", "-n"])
-        time.sleep(1)
 
         suspended_ok = self.verify_count(
             ["-q", "limbo", "-t", "ipn:1.4", "-l"], "ipn:1.4", 2
@@ -298,12 +299,12 @@ class BPInspectTester:
         print("Test 7: Resume suspended bundles")
         print("  Resuming bundles from limbo...")
         self.run_bpinspect(["-q", "limbo", "-t", "ipn:1.4", "-R", "-n"])
-        time.sleep(1)
 
+        # A resumed bundle is routed again on its way back to the plan queue.
+        queue_ok = self.wait_for_queue("ipn:1.4", "Planned", 2)
         resumed_ok = self.verify_count(
             ["-q", "limbo", "-t", "ipn:1.4", "-l"], "ipn:1.4", 0
         )
-        queue_ok = self.verify_count(["-t", "ipn:1.4", "-l"], "ipn:1.4", 2)
 
         self.run_bpinspect(["-t", "ipn:1.4", "-c", "-n"])
         self.report_result("Resume suspended bundles", resumed_ok and queue_ok)
@@ -314,13 +315,15 @@ class BPInspectTester:
         self.send_bundle("ipn:1.5", "to 1.5", src_node="dtn:none")
         self.send_bundle("ipn:1.6", "to 1.6", src_node="dtn:none")
 
-        if not self.wait_for_bundles(expected_count=2):
+        if not (
+            self.wait_for_queue("ipn:1.5", "Planned", 1)
+            and self.wait_for_queue("ipn:1.6", "Planned", 1)
+        ):
             self.report_result("Filter suspend", False)
             return
 
         print("  Suspending only bundles to ipn:1.5...")
         self.run_bpinspect(["-t", "ipn:1.5", "-u", "-n"])
-        time.sleep(1)
 
         limbo_15_ok = self.verify_count(
             ["-q", "limbo", "-t", "ipn:1.5", "-l"], "ipn:1.5", 1
@@ -338,13 +341,12 @@ class BPInspectTester:
         print("  Sending bundle to ipn:1.7...")
         self.send_bundle("ipn:1.7", "dry-run suspend test", src_node="dtn:none")
 
-        if not self.wait_for_bundles(expected_count=1):
+        if not self.wait_for_queue("ipn:1.7", "Planned", 1):
             self.report_result("Dry-run suspend/resume", False)
             return
 
         print("  Running dry-run suspend (-D flag)...")
         self.run_bpinspect(["-t", "ipn:1.7", "-D", "-u", "-n"])
-        time.sleep(1)
 
         limbo_empty = self.verify_count(
             ["-q", "limbo", "-t", "ipn:1.7", "-l"], "ipn:1.7", 0
@@ -352,11 +354,9 @@ class BPInspectTester:
 
         # Actual suspend for the resume test
         self.run_bpinspect(["-t", "ipn:1.7", "-u", "-n"])
-        time.sleep(1)
 
         print("  Running dry-run resume (-D flag)...")
         self.run_bpinspect(["-q", "limbo", "-t", "ipn:1.7", "-D", "-R", "-n"])
-        time.sleep(1)
 
         limbo_full = self.verify_count(
             ["-q", "limbo", "-t", "ipn:1.7", "-l"], "ipn:1.7", 1
