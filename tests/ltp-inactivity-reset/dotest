@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+#
+# Regression test for LTP import session inactivity timer reset, idle
+# cancellation, and live disabling to zero.
+#
+# Verifies three cases on a receiver span with sessionInactivityLimit = 3 s:
+#   1. Active transfer (session 101): red data segments arrive every 1 s for
+#      5 s (> 3 s limit) before EORP/EOB.  The timer must reset on each
+#      segment so the session completes cleanly with 0 inactivity cancels.
+#   2. Idle transfer (session 202): 1 partial red segment arrives, then peer
+#      goes silent for 5 s (> 3 s limit).  The stale session must be canceled.
+#   3. Live zero-limit disable (session 303): 1 partial red segment arrives
+#      while limit = 3 s, then 'm span 2 inactivity 0' disables the timeout
+#      live.  After 5 s of silence the session must NOT be canceled, and must
+#      complete cleanly when its final EORP/EOB segment arrives.
+#
+
+set -u
+cd "$(dirname "$0")" || exit 1
+
+trap 'killm f >/dev/null 2>&1' EXIT
+
+echo "########################################"
+echo "NAME: ltp-inactivity-reset"
+echo "PURPOSE: Verify LTP import session inactivity timer resets during active"
+echo "         transfers, cancels idle transfers, and honors live limit=0."
+echo "########################################"
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "SKIP: python3 is required to drive timed LTP segments."
+    exit 2
+fi
+
+bash ./cleanup
+export ION_NODE_LIST_DIR="$PWD"
+
+(cd 3.ipn.ltp && bash ./ionstart) >3.ipn.ltp/node3.stdout 2>&1
+(cd 3.ipn.ltp && bash ../../../system_up -i "p 30" -l "p 30") >/dev/null 2>&1
+if [ $? -ne 2 ]; then
+    echo "FAIL: node 3 did not come up."
+    cat 3.ipn.ltp/node3.stdout
+    cat 3.ipn.ltp/ion.log 2>/dev/null || true
+    exit 1
+fi
+
+# Wait for the +1s contact to become active in rfxclock before injecting segments.
+sleep 3
+
+# Listen on client service 1 for 120 bytes total (60 B from session 101 +
+# 60 B from session 303).
+(cd 3.ipn.ltp && exec ltpcounter 1 120 >ltpcounter.out 2>&1) &
+LTPC_PID=$!
+sleep 0.5
+
+python3 - <<'PYEOF'
+import socket, subprocess, sys, time
+
+def sdnv(val):
+    out = [val & 0x7f]
+    val >>= 7
+    while val:
+        out.append((val & 0x7f) | 0x80)
+        val >>= 7
+    return bytes(reversed(out))
+
+def make_red_seg(seg_type, engine_id, session_nbr, client_id, offset, payload,
+                 ckpt=None, rpt=None):
+    pkt = bytearray()
+    pkt.append(seg_type)
+    pkt += sdnv(engine_id)
+    pkt += sdnv(session_nbr)
+    pkt.append(0x00)
+    pkt += sdnv(client_id)
+    pkt += sdnv(offset)
+    pkt += sdnv(len(payload))
+    if ckpt is not None:
+        pkt += sdnv(ckpt)
+        pkt += sdnv(rpt)
+    pkt += payload
+    return bytes(pkt)
+
+def parse_sdnv(buf, pos):
+    val = 0
+    while True:
+        b = buf[pos]
+        pos += 1
+        val = (val << 7) | (b & 0x7f)
+        if not (b & 0x80):
+            return val, pos
+
+def drain_and_ack_rs(sock, dest, target_session, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        sock.settimeout(max(0.1, deadline - time.monotonic()))
+        try:
+            pkt, _ = sock.recvfrom(4096)
+        except socket.timeout:
+            return False
+        seg_type = pkt[0] & 0x0f
+        if seg_type == 8:  # LtpRS
+            pos = 1
+            eng, pos = parse_sdnv(pkt, pos)
+            sess, pos = parse_sdnv(pkt, pos)
+            pos += 1  # header/trailer extension counts
+            rpt_sn, pos = parse_sdnv(pkt, pos)
+            ra = bytearray([9]) + sdnv(eng) + sdnv(sess) + bytearray([0]) + sdnv(rpt_sn)
+            sock.sendto(bytes(ra), dest)
+            if sess == target_session:
+                return True
+    return False
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sock.bind(("127.0.0.1", 2112))
+dest = ("127.0.0.1", 3113)
+
+# Case 1: Active session 101 spanning 5 s (> 3 s inactivity limit).
+for i in range(5):
+    sock.sendto(make_red_seg(0, 2, 101, 1, i * 10, b"A" * 10), dest)
+    time.sleep(1.0)
+sock.sendto(make_red_seg(3, 2, 101, 1, 50, b"B" * 10, ckpt=1, rpt=0), dest)
+if not drain_and_ack_rs(sock, dest, 101, timeout=3.0):
+    print("FAIL: Did not receive RS for active session 101", file=sys.stderr)
+    sys.exit(1)
+
+time.sleep(0.5)
+
+# Case 2: Idle session 202 stalls for 5 s (> 3 s limit) -> must cancel.
+sock.sendto(make_red_seg(0, 2, 202, 1, 0, b"Z" * 10), dest)
+time.sleep(5.0)
+
+# Case 3: Session 303 opens while limit = 3 s, then limit is set to 0 live.
+sock.sendto(make_red_seg(0, 2, 303, 1, 0, b"C" * 10), dest)
+time.sleep(0.5)
+rc = subprocess.run(
+    ["ltpadmin"],
+    input="m span 2 inactivity 0\n",
+    text=True,
+    cwd="3.ipn.ltp",
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+)
+if rc.returncode != 0:
+    print(f"FAIL: ltpadmin disable failed: {rc.stderr}", file=sys.stderr)
+    sys.exit(1)
+
+# Wait 5 s (> original 3 s limit) with no segments; session 303 must survive.
+time.sleep(5.0)
+
+# Complete session 303 (remaining 50 bytes, total 60 bytes).
+sock.sendto(make_red_seg(3, 2, 303, 1, 10, b"D" * 50, ckpt=1, rpt=0), dest)
+if not drain_and_ack_rs(sock, dest, 303, timeout=3.0):
+    print("FAIL: Did not receive RS for zero-limit session 303", file=sys.stderr)
+    sys.exit(1)
+
+sock.close()
+PYEOF
+PY_RC=$?
+
+# Wait briefly for ltpcounter to finish receiving 120 bytes and exit.
+WAIT_S=0
+while kill -0 "$LTPC_PID" 2>/dev/null && [ "$WAIT_S" -lt 5 ]; do
+    sleep 1
+    WAIT_S=$((WAIT_S + 1))
+done
+if kill -0 "$LTPC_PID" 2>/dev/null; then
+    kill -2 "$LTPC_PID" >/dev/null 2>&1 || true
+    sleep 0.5
+    kill -9 "$LTPC_PID" >/dev/null 2>&1 || true
+fi
+wait "$LTPC_PID" >/dev/null 2>&1 || true
+
+LOG="3.ipn.ltp/ion.log"
+LTPCOUT="3.ipn.ltp/ltpcounter.out"
+
+echo "=== ltpcounter output ==="
+cat "$LTPCOUT"
+echo "=== inactivity cancellations in ion.log ==="
+grep "Canceling stale import session" "$LOG" || echo "(none)"
+
+OK=1
+if [ "$PY_RC" -ne 0 ]; then
+    echo "FAIL: LTP segment driver exited with $PY_RC"
+    OK=0
+fi
+
+# Case 1: Active session 101 must NOT be canceled.
+if grep -q "Canceling stale import session due to inactivity: 101" "$LOG"; then
+    echo "FAIL: Active session 101 was prematurely canceled."
+    OK=0
+fi
+
+# Case 2: Idle session 202 MUST be canceled.
+if ! grep -q "Canceling stale import session due to inactivity: 202" "$LOG"; then
+    echo "FAIL: Idle session 202 was not canceled after inactivity timeout."
+    OK=0
+fi
+
+# Case 3: Session 303 must NOT be canceled after live inactivity 0.
+if grep -q "Canceling stale import session due to inactivity: 303" "$LOG"; then
+    echo "FAIL: Session 303 was canceled after live change to inactivity 0."
+    OK=0
+fi
+
+# Both active session 101 (60 B) and zero-limit session 303 (60 B) must deliver.
+if ! grep -q "Bytes received: 120" "$LTPCOUT"; then
+    echo "FAIL: Expected 120 bytes delivered (sessions 101 + 303)."
+    OK=0
+fi
+
+if [ "$OK" -eq 1 ]; then
+    echo "PASS: active reset, idle cancellation, and live zero-limit disable all verified."
+    exit 0
+fi
+
+exit 1
