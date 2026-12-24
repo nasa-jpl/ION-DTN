@@ -171,6 +171,11 @@ static int	tryAuthHeader(LtpRecvSeg* segment, Lyst trailerExtensions,
 	char			*keyValue;
 	int			keyLength;
 
+	if (trailerExtensions == NULL)
+	{
+		return 0;
+	}
+
 	for (trailerElt = lyst_first(trailerExtensions); trailerElt;
 			trailerElt = lyst_next(trailerElt))
 	{
@@ -303,6 +308,12 @@ int	verifyAuthExtensionField(LtpRecvSeg* segment, Lyst headerExtensions,
 		/*	Found the matching rule.  Now process each
 		 *	LTP authentication extension header field
 		 *	in the context of this rule.			*/
+
+		if (headerExtensions == NULL)
+		{
+			sdr_exit_xn(sdr);
+			return 0;	/*	Segment is not authentic. */
+		}
 
 		for (headerElt = lyst_first(headerExtensions);
 				headerElt; headerElt = lyst_next(headerElt))

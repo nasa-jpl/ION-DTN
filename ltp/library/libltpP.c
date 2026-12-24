@@ -7034,12 +7034,13 @@ static int	queueForDelivery(unsigned int clientSvcId, uvast sourceEngineId,
 	return 0;
 }
 
-static int	handleDataSegment(uvast sourceEngineId, LtpDB *ltpdb,
+static int	handleDataSegment(uvast sourceEngineId,
 			unsigned int sessionNbr, LtpRecvSeg *segment,
 			char **cursor, int *bytesRemaining,
 			Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb			*ltpvdb = _ltpvdb(NULL);
 	LtpPdu			*pdu = &(segment->pdu);
 	char			*endOfHeader;
@@ -7077,6 +7078,7 @@ static int	handleDataSegment(uvast sourceEngineId, LtpDB *ltpdb,
 	 *	is usable.						*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)
 	{
@@ -8024,11 +8026,12 @@ putErrmsg(xmitbuf, NULL);
 	return 0;
 }
 
-static int	handleRS(LtpDB *ltpdb, unsigned int sessionNbr,
+static int	handleRS(unsigned int sessionNbr,
 			LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
 			Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb			*ltpvdb = _ltpvdb(NULL);
 	LtpPdu			*pdu = &(segment->pdu);
 	int			ltpMemIdx = getIonMemoryMgr();
@@ -8117,6 +8120,7 @@ putErrmsg("Discarding report.", NULL);
 	/*	Now determine whether or not the RS is usable.		*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	getSessionContext(ltpdb, sessionNbr, &sessionObj,
 			&sessionBuf, &spanObj, &spanBuf, &vspan, &vspanElt);
 	if (spanObj == 0)	/*	Invalid provenance.		*/
@@ -8685,12 +8689,13 @@ putErrmsg(claimbuf, itoa(sessionBuf.sessionNbr));
 	return 1;	/*	Report handled successfully.		*/
 }
 
-static int	handleRA(uvast sourceEngineId, LtpDB *ltpdb,
+static int	handleRA(uvast sourceEngineId,
 			unsigned int sessionNbr, LtpRecvSeg *segment,
 			char **cursor, int *bytesRemaining,
 			Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpPdu			*pdu = &(segment->pdu);
 	char			*endOfHeader;
 	unsigned int		rptSerialNbr;
@@ -8713,6 +8718,7 @@ putErrmsg("Handling report ack.", utoa(sessionNbr));
 	/*	Report is being acknowledged.				*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)	/*	Random segment.			*/
 	{
@@ -8836,12 +8842,13 @@ putErrmsg(buf, itoa(sessionNbr));
 	return sdr_end_xn(sdr);
 }
 
-static int	handleCS(uvast sourceEngineId, LtpDB *ltpdb,
+static int	handleCS(uvast sourceEngineId,
 			unsigned int sessionNbr, LtpRecvSeg *segment,
 			char **cursor, int *bytesRemaining,
 			Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr		sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb		*ltpvdb = _ltpvdb(NULL);
 	LtpPdu		*pdu = &(segment->pdu);
 	char		*endOfHeader;
@@ -8861,6 +8868,7 @@ putErrmsg("Handling cancel by sender.", utoa(sessionNbr));
 	/*	Source of block is requesting cancellation of session.	*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)
 	{
@@ -8963,11 +8971,12 @@ putErrmsg("Discarding stray segment.", itoa(sessionNbr));
 	return 1;
 }
 
-static int	handleCAS(LtpDB *ltpdb, unsigned int sessionNbr,
+static int	handleCAS(unsigned int sessionNbr,
 			LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
 			Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpPdu			*pdu = &(segment->pdu);
 	char			*endOfHeader;
 	SdrObject		sessionObj;
@@ -8986,6 +8995,7 @@ putErrmsg("Handling ack of cancel by sender.", utoa(sessionNbr));
 	 *	cancellation of session.				*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	getCanceledExport(sessionNbr, &sessionObj, &sessionElt);
 	if (sessionObj == 0)	/*	Nothing to apply ack to.	*/
 	{
@@ -9147,11 +9157,12 @@ suppressed for %d seconds.", sessionNbr,
 	writeMemo(memoBuf);
 }
 
-static int	handleCR(uvast sourceEngineId, LtpDB *ltpdb, unsigned int sessionNbr,
+static int	handleCR(uvast sourceEngineId, unsigned int sessionNbr,
 			LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
 			Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb			*ltpvdb = _ltpvdb(NULL);
 	SdrObject		dbobj = getLtpDbObject();
 	LtpPdu			*pdu = &(segment->pdu);
@@ -9176,6 +9187,7 @@ putErrmsg("Handling cancel by receiver.", utoa(sessionNbr));
 	 *	session.						*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)
 	{
@@ -9318,12 +9330,13 @@ notice.", NULL);
 	return 1;
 }
 
-static int	handleCAR(uvast sourceEngineId, LtpDB *ltpdb,
+static int	handleCAR(uvast sourceEngineId,
 			unsigned int sessionNbr, LtpRecvSeg *segment,
 			char **cursor, int *bytesRemaining,
 			Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr		sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpPdu		*pdu = &(segment->pdu);
 	char		*endOfHeader;
 	LtpVspan	*vspan = NULL;
@@ -9341,6 +9354,7 @@ putErrmsg("Handling ack of cancel by receiver.", utoa(sessionNbr));
 	 *	cancellation of session.				*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)	/*	Stray segment.			*/
 	{
@@ -9419,7 +9433,6 @@ putErrmsg("Discarding stray segment.", itoa(sessionNbr));
 
 int	ltpHandleInboundSegment(char *buf, int length)
 {
-	Sdr		sdr;
 	LtpRecvSeg	segment;
 	char		versionNbr;
 	LtpPdu		*pdu = &segment.pdu;
@@ -9428,11 +9441,10 @@ int	ltpHandleInboundSegment(char *buf, int length)
 	uvast		sourceEngineId;
 	unsigned int	sessionNbr;
 	unsigned int	extensionCounts;
-	Lyst		headerExtensions;
-	Lyst		trailerExtensions;
+	Lyst		headerExtensions = NULL;
+	Lyst		trailerExtensions = NULL;
 	unsigned int	extensionOffset;
 	int		i;
-	OBJ_POINTER(LtpDB, ltpdb);
 	int		result = 0;
 
 	CHKERR(buf);
@@ -9477,32 +9489,38 @@ int	ltpHandleInboundSegment(char *buf, int length)
 	pdu->trailerExtensionsCount = extensionCounts & 0x0f;
 	cursor++;
 	bytesRemaining--;
-	if ((headerExtensions = lyst_create_using(getIonMemoryMgr())) == NULL)
+	if (pdu->headerExtensionsCount > 0)
 	{
-		return -1;
-	}
-
-	if ((trailerExtensions = lyst_create_using(getIonMemoryMgr())) == NULL)
-	{
-		lyst_destroy(headerExtensions);
-		return -1;
-	}
-
-	extensionOffset = cursor - buf;
-	for (i = 0; i < pdu->headerExtensionsCount; i++)
-	{
-		switch (ltpei_parse_extension(&cursor, &bytesRemaining,
-				headerExtensions, &extensionOffset))
+		headerExtensions = lyst_create_using(getIonMemoryMgr());
+		if (headerExtensions == NULL)
 		{
-		case -1:
-			ltpei_discard_extensions(headerExtensions);
-			ltpei_discard_extensions(trailerExtensions);
-			return -1;	/*	System failure.		*/
+			return -1;
+		}
 
-		case 0:
+		extensionOffset = cursor - buf;
+		for (i = 0; i < pdu->headerExtensionsCount; i++)
+		{
+			switch (ltpei_parse_extension(&cursor, &bytesRemaining,
+					headerExtensions, &extensionOffset))
+			{
+			case -1:
+				ltpei_discard_extensions(headerExtensions);
+				return -1;	/*	System failure.	*/
+
+			case 0:
+				ltpei_discard_extensions(headerExtensions);
+				return 0;	/*	Ignore segment.	*/
+			}
+		}
+	}
+
+	if (pdu->trailerExtensionsCount > 0)
+	{
+		trailerExtensions = lyst_create_using(getIonMemoryMgr());
+		if (trailerExtensions == NULL)
+		{
 			ltpei_discard_extensions(headerExtensions);
-			ltpei_discard_extensions(trailerExtensions);
-			return 0;	/*	Ignore segment.		*/
+			return -1;
 		}
 	}
 
@@ -9510,9 +9528,6 @@ int	ltpHandleInboundSegment(char *buf, int length)
 
 	/*	Handle segment according to its segment type code.	*/
 
-	CHKERR(sdr_begin_xn((sdr = getIonsdr())));
-	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
-	sdr_exit_xn(sdr);
 	if ((pdu->segTypeCode & LTP_CTRL_FLAG) == 0)	/*	Data.	*/
 	{
 		if ((_ltpvdb(NULL))->watching & WATCH_s)
@@ -9526,7 +9541,7 @@ int	ltpHandleInboundSegment(char *buf, int length)
 				iwatch('s');
 #endif
 		}
-		result = handleDataSegment(sourceEngineId, ltpdb, sessionNbr,
+		result = handleDataSegment(sourceEngineId, sessionNbr,
 				&segment, &cursor, &bytesRemaining,
 				headerExtensions, trailerExtensions);
 	}
@@ -9548,7 +9563,7 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleRS(ltpdb, sessionNbr,
+			result = handleRS(sessionNbr,
 					&segment, &cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
@@ -9565,7 +9580,7 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleRA(sourceEngineId, ltpdb, sessionNbr,
+			result = handleRA(sourceEngineId, sessionNbr,
 					&segment, &cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
@@ -9582,7 +9597,7 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCS(sourceEngineId, ltpdb, sessionNbr,
+			result = handleCS(sourceEngineId, sessionNbr,
 					&segment, &cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
@@ -9599,7 +9614,7 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCAS(ltpdb, sessionNbr,
+			result = handleCAS(sessionNbr,
 					&segment, &cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
@@ -9616,7 +9631,7 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCR(sourceEngineId, ltpdb, sessionNbr,
+			result = handleCR(sourceEngineId, sessionNbr,
 					&segment, &cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
@@ -9633,7 +9648,7 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCAR(sourceEngineId, ltpdb, sessionNbr,
+			result = handleCAR(sourceEngineId, sessionNbr,
 					&segment, &cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
@@ -9643,8 +9658,16 @@ int	ltpHandleInboundSegment(char *buf, int length)
 		}
 	}
 
-	ltpei_discard_extensions(headerExtensions);
-	ltpei_discard_extensions(trailerExtensions);
+	if (headerExtensions != NULL)
+	{
+		ltpei_discard_extensions(headerExtensions);
+	}
+
+	if (trailerExtensions != NULL)
+	{
+		ltpei_discard_extensions(trailerExtensions);
+	}
+
 	return result;		/*	Ignore the segment.		*/
 }
 
