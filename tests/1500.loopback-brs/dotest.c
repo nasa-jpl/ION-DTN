@@ -20,6 +20,8 @@
 #include "check.h"
 #include "testutil.h"
 
+extern void checkBrsTeardown(void);
+
 static BpSAP	rxSap;
 static char testEid[] = "ipn:1.1";
 static char testLine[] = "Loopback bundle over ION";
@@ -120,6 +122,8 @@ int main(int argc, char **argv)
 	fail_unless(sdr_end_xn(sdr) >= 0);
 	bp_release_delivery(&rxDlv, 1);
 	bp_close(rxSap);
+
+	checkBrsTeardown();
 
 	/* Detach from ION */
 	writeErrmsgMemos();

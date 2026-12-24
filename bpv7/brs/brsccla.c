@@ -66,8 +66,6 @@ static void	interruptThread(int signum)
 typedef struct
 {
 	pthread_mutex_t	*mutex;
-	char		protocolName[MAX_CL_PROTOCOL_NAME_LEN + 1];
-	char		ductName[MAX_CL_DUCT_NAME_LEN + 1];
 	int		*ductSocket;
 	int		*running;
 } KeepaliveThreadParms;
@@ -91,8 +89,7 @@ static void	*sendKeepalives(void *parm)
 		/*	Time to send a keepalive.			*/
 
 		pthread_mutex_lock(parms->mutex);
-		bytesSent = sendBundleByStcp(parms->protocolName,
-				parms->ductName, parms->ductSocket, 0, 0, NULL);
+		bytesSent = sendBundleByBrs(*parms->ductSocket, 0, 0, NULL);
 		pthread_mutex_unlock(parms->mutex);
 		if (bytesSent <= 0)
 		{
@@ -123,6 +120,7 @@ typedef struct
 	VInduct		*vduct;
 	int		*ductSocket;
 	int		*running;
+	sm_SemId	 outductSemaphore;
 } ReceiverThreadParms;
 
 static void	*receiveBundles(void *parm)
@@ -173,12 +171,12 @@ static void	*receiveBundles(void *parm)
 		{
 		case -1:
 			putErrmsg("can't acquire bundle.", NULL);
-			killMainThread();
-
 			/* FALLTHROUGH */
 
-		case 0:				/*	Normal stop.	*/
+		case 0:
 			*(parms->running) = 0;
+			stopBrsSender(*parms->ductSocket,
+					parms->outductSemaphore);
 			continue;
 
 		default:
@@ -413,6 +411,7 @@ number>");
 	/*	Start the receiver thread.				*/
 
 	receiverParms.vduct = vinduct;
+	receiverParms.outductSemaphore = voutduct->semaphore;
 	receiverParms.ductSocket = &ductSocket;
 	receiverParms.running = &running;
 	if (pthread_begin(&receiverThread, NULL, receiveBundles,
@@ -430,8 +429,6 @@ number>");
 
 	pthread_mutex_init(&mutex, NULL);
 	ktparms.mutex = &mutex;
-	istrcpy(ktparms.protocolName, protocol.name, MAX_CL_PROTOCOL_NAME_LEN);
-	istrcpy(ktparms.ductName, ductName, MAX_CL_DUCT_NAME_LEN);
 	ktparms.ductSocket = &ductSocket;
 	ktparms.running = &running;
 	if (pthread_begin(&keepaliveThread, NULL, sendKeepalives, &ktparms))
@@ -469,8 +466,8 @@ number>");
 		bundleLength = zco_length(sdr, bundleZco);
 		sdr_exit_xn(sdr);
 		pthread_mutex_lock(&mutex);
-		bytesSent = sendBundleByStcp(protocol.name, ductName,
-				&ductSocket, bundleLength, bundleZco, buffer);
+		bytesSent = sendBundleByBrs(ductSocket, bundleLength, bundleZco,
+				buffer);
 		pthread_mutex_unlock(&mutex);
 		if (bytesSent < 0)
 		{

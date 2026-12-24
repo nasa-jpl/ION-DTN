@@ -48,6 +48,23 @@ terminated by B<bpadmin> in response to an 'x' (STOP) command.  B<brsccla>
 can also be spawned and terminated in response to START and STOP commands
 that pertain specifically to the BRSC convergence layer protocol.
 
+=head1 RECEIVE LIMIT
+
+STCP and both BRS receivers accept serialized bundles up to 50 MiB by
+default.  The limit includes all bundle headers and blocks, excluding
+the four-byte length prefix.  A larger bundle closes the connection,
+so transfers accepted by earlier releases may now fail.  Check the
+receiving peer's limit before sending large application data units.
+
+To change the limit, define C<STCPCLA_MAX_BUNDLE_LEN> in bytes when
+building ION.  The receiver also enforces C<INT_MAX>.  Acquisition
+space is reserved as each chunk arrives.
+
+After a disconnect, restart the client protocol in B<bpadmin> with
+C<x protocol brsc> followed by C<s protocol brsc> once the server is
+available.  This resets the outduct as well as the induct and affects
+all BRSC connections on the node.
+
 =head1 EXIT STATUS
 
 =over 4
