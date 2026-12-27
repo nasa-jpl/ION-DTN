@@ -43,3 +43,13 @@ c54454e08043778b8a54d78a6b56fcf3bea5462b
 9327cfa1a0a4cecd2d742d65b6fe0c07722c403e
 # tests/cpsync/dotest: Fix typo about contact expiration
 88e0fd27209da75e588f1be335d9d3fbe0ebb18c
+# fix .c and .h file line encoding
+5f017f1fb404c1a8c7fb7eb8463b486fd5161832
+# Updating benchmark demos with corrupted scripts.
+9f4c0d006381723ba0744feff539907e54ac49d7
+# Fixing corrupted check_memory script for benchmark demos.
+5a4a56938bb4ece55463345043fc63bcba8ed2fc
+# Changed newline format to Mac style so the script will work on a mac
+4beda183e93e95b9e2b536aa30f3879648164241
+# Fix line endings in release-notes.txt
+93915951687f69ef5bac50b02d570b2bb59f904b
