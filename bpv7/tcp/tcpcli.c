@@ -18,6 +18,7 @@
 #else
 #define	TCPCL_BUFSZ		(64 * 1024)
 #endif
+#define	TCPCL_SEG_HDR_MAX	(11)	/*	1-byte flags + 10-byte SDNV. */
 
 #ifndef MAX_RESCAN_INTERVAL
 #if defined (TCPCL_LOW_CYCLE)
@@ -916,7 +917,6 @@ static int sendBundleByTcpcl(SenderThreadParms *stp, SdrObject bundleZco)
 	uvast		bytesToSend;
 	int		firstByte;
 	Sdnv		segLengthSdnv;
-	char		segHeader[4];
 	int		segHeaderLen;
 
 	if (session->sock == -1)
@@ -970,9 +970,16 @@ pipeline.", session->outductName);
 			flags |= 0x01;		/*	Last segment.	*/
 		}
 
+		firstByte = 0x10 | flags;
+		stp->buffer[0] = firstByte;
+		encodeSdnv(&segLengthSdnv, bytesToLoad);
+		memcpy(stp->buffer + 1, segLengthSdnv.text,
+				segLengthSdnv.length);
+		segHeaderLen = 1 + segLengthSdnv.length;
+
 		CHKERR(sdr_begin_xn(sdr));
 		bytesToSend = zco_transmit(sdr, &reader, bytesToLoad,
-				stp->buffer);
+				stp->buffer + segHeaderLen);
 		if (sdr_end_xn(sdr) < 0 || bytesToSend != bytesToLoad)
 		{
 			putErrmsg("Incomplete zco_transmit.",
@@ -980,29 +987,12 @@ pipeline.", session->outductName);
 			return -1;
 		}
 
-		firstByte = 0x10 | flags;
-		segHeader[0] = firstByte;
-		encodeSdnv(&segLengthSdnv, bytesToLoad);
-		memcpy(segHeader + 1, segLengthSdnv.text, segLengthSdnv.length);
-		segHeaderLen = 1 + segLengthSdnv.length;
 		pthread_mutex_lock(&(session->socketMutex));
-		if (itcp_send(&(session->sock), segHeader, segHeaderLen) < 1)
+		if (itcp_send(&(session->sock), stp->buffer,
+				segHeaderLen + bytesToSend) < 1)
 		{
 			pthread_mutex_unlock(&(session->socketMutex));
-			writeMemoNote("[?] tcpcl session lost (seg header)",
-					neighbor->vplan->neighborEid);
-			if (session->segmentAcks)
-			{
-				return 0; /* In the pipeline. */
-			}
-
-			return returnBundle(session, bundleZco);
-		}
-
-		if (itcp_send(&(session->sock), stp->buffer, bytesToSend) < 1)
-		{
-			pthread_mutex_unlock(&(session->socketMutex));
-			writeMemoNote("[?] tcpcl session lost (seg content)",
+			writeMemoNote("[?] tcpcl session lost (seg send)",
 					neighbor->vplan->neighborEid);
 			if (session->segmentAcks)
 			{
@@ -1088,7 +1078,7 @@ static void	*sendBundles(void *parm)
 
 	/*	Load other required sender thread parms.		*/
 
-	stp->buffer = MTAKE(TCPCL_BUFSZ);
+	stp->buffer = MTAKE(TCPCL_BUFSZ + TCPCL_SEG_HDR_MAX);
 	if (stp->buffer == NULL)
 	{
 		MRELEASE(stp);
@@ -2379,6 +2369,15 @@ static void	*spawnReceivers(void *parm)
 			stp->running = 0;
 			continue;
 		}
+
+#ifdef TCP_NODELAY
+		{
+			int	nodelay = 1;
+
+			oK(setsockopt(newSocket, IPPROTO_TCP, TCP_NODELAY,
+					(char *) &nodelay, sizeof(nodelay)));
+		}
+#endif
 
 		pthread_mutex_lock(stp->backlogMutex);
 		elt = lyst_insert_last(stp->backlog, (void *) newSocket);

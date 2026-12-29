@@ -303,6 +303,7 @@ extern int			rtems_shell_main_cp(int argc, char *argv[]);
 #ifndef RTEMS
 #include <netinet/ip.h>
 #include <netinet/udp.h>
+#include <netinet/tcp.h>
 #endif
 
 #ifndef SOCK_CLOEXEC

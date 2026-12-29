@@ -200,7 +200,14 @@ int	sendBundleByStcp(char *protocolName, char *ductName,
 		int *sock, unsigned int bundleLength,
 		SdrObject bundleZco, char *buffer)
 {
+	Sdr		sdr;
 	unsigned int	preamble;
+	ZcoReader	reader;
+	uvast		bytesRemaining;
+	uvast		bytesToLoad;
+	int		bytesToSend;
+	int		prefixLen;
+	int		bytesSent;
 
 	/*	Connect to CLI as necessary.				*/
 
@@ -222,44 +229,71 @@ int	sendBundleByStcp(char *protocolName, char *ductName,
 		}
 	}
 
-	/*	Send preamble (length), telling CLI how much to read.	*/
-
 	preamble = htonl(bundleLength);
-	switch (itcp_send(sock, (char *) &preamble, sizeof preamble))
-	{
-	case -1:
-		putErrmsg("Failed to send bundle by STCP.", NULL);
-		return -1;
-
-	case 0:
-		writeMemo("[?] Lost connection to CLI.");
-		closeStcpOutductSocket(sock);
-		return handleStcpFailure(bundleZco);
-
-	default:
-		break;		/*	Out of switch.			*/
-	}
-
 	if (bundleLength == 0)	/*	Just a keep-alive.		*/
 	{
-		return 1;	/*	Impossible length; means "OK".	*/
+		switch (itcp_send(sock, (char *) &preamble, sizeof preamble))
+		{
+		case -1:
+			putErrmsg("Failed to send keepalive by STCP.", NULL);
+			return -1;
+
+		case 0:
+			writeMemo("[?] Lost connection to CLI.");
+			closeStcpOutductSocket(sock);
+			return handleStcpFailure(bundleZco);
+
+		default:
+			return 1;	/*	Impossible length; means "OK". */
+		}
 	}
 
-	/*	Send the bundle itself.					*/
+	/*	Coalesce the 4-byte length preamble with the first
+	 *	chunk of bundle payload into a single TCP send to
+	 *	avoid extra syscalls and Nagle/delayed-ACK stalls.	*/
 
-	switch(ionSendZcoByTCP(sock, bundleZco, buffer, STCPCLA_BUFSZ))
+	CHKERR(bundleZco);
+	CHKERR(buffer);
+	sdr = getIonsdr();
+	memcpy(buffer, (char *) &preamble, sizeof preamble);
+	prefixLen = (int) sizeof preamble;
+	zco_start_transmitting(bundleZco, &reader);
+	zco_track_file_offset(&reader);
+	bytesRemaining = bundleLength;
+	while (bytesRemaining > 0)
 	{
-	case -1:
-		putErrmsg("Failed to send bundle by STCP.", NULL);
-		return -1;
+		bytesToLoad = bytesRemaining;
+		if (bytesToLoad > (uvast) (STCPCLA_BUFSZ - prefixLen))
+		{
+			bytesToLoad = STCPCLA_BUFSZ - prefixLen;
+		}
 
-	case 0:
-		writeMemo("[?] Lost connection to CLI.");
-		closeStcpOutductSocket(sock);
-		return handleStcpFailure(bundleZco);
+		CHKERR(sdr_begin_xn(sdr));
+		bytesToSend = zco_transmit(sdr, &reader, bytesToLoad,
+				buffer + prefixLen);
+		if (sdr_end_xn(sdr) < 0 || (uvast) bytesToSend != bytesToLoad)
+		{
+			putErrmsg("Incomplete zco_transmit.", NULL);
+			return -1;
+		}
 
-	default:
-		break;		/*	Out of switch.			*/
+		bytesSent = itcp_send(sock, buffer, prefixLen + bytesToSend);
+		switch (bytesSent)
+		{
+		case -1:
+			putErrmsg("Failed to send bundle by STCP.", NULL);
+			return -1;
+
+		case 0:
+			writeMemo("[?] Lost connection to CLI.");
+			closeStcpOutductSocket(sock);
+			return handleStcpFailure(bundleZco);
+
+		default:
+			bytesRemaining -= bytesToSend;
+			prefixLen = 0;
+			break;
+		}
 	}
 
 	if (bpHandleXmitSuccess(bundleZco) < 0)
