@@ -52,10 +52,37 @@
 #endif
 
 /*----------------------------------------------------------------------------
- *  A local mutex that only protects ownerTask, ownerThread, depth from TSan
- *  warnings in *this process*.
+ *  Per-thread re-entrancy tracking for PSM partition locks.
+ *
+ *  Each thread tracks the partitions it currently holds in thread-local
+ *  storage so lockPartition() and unlockPartition() avoid a process-global
+ *  local mutex, avoid getpid()/pthread_self() on every call, and never
+ *  read or write shared PartitionMap ownership fields without holding the
+ *  cross-process lock.
+ *
+ *  Up to PSM_TLS_INLINE_SLOTS simultaneously locked distinct partitions
+ *  are stored inline with zero heap allocation; deeper cross-partition
+ *  nesting overflows to a small heap array freed as soon as it empties.
  *----------------------------------------------------------------------------*/
-static pthread_mutex_t  _psmLocalMutex = PTHREAD_MUTEX_INITIALIZER;
+#define PSM_TLS_INLINE_SLOTS	8
+
+typedef struct
+{
+	int		partId;		/*	Mapping-independent ID.	*/
+	void		*unlockMap;	/*	Original PartitionMap *.*/
+	int		depth;		/*	Nested lock count.	*/
+} PsmHeldLock;
+
+typedef struct
+{
+	PsmHeldLock	inlineSlots[PSM_TLS_INLINE_SLOTS];
+	int		inlineCount;
+	PsmHeldLock	*extra;
+	int		extraCount;
+	int		extraCap;
+} PsmTlsLocks;
+
+static ION_THREAD_LOCAL PsmTlsLocks	_psmTlsLocks;
 
 /*
  * The overhead on a small block is PSM_BLK_ALIGN bytes (= WORD_SIZE on LP64;
@@ -161,9 +188,9 @@ typedef struct			/*	Global view in shared memory.	*/
 	pthread_mutex_t	partLock;
 	int		partLockCreated;	/*	Boolean.	*/
 #endif
-	int		ownerTask;	/*	Last took the lock.	*/
-	pthread_t	ownerThread;	/*	Last took the lock.	*/
-	int		depth;		/*	Count of nested takes.	*/
+	int		partitionId;	/*	Immutable while MANAGED.*/
+	pthread_t	ownerThread;	/*	Reserved (layout).	*/
+	int		depth;		/*	Reserved (layout).	*/
 	int		desperate;
 	size_t		partitionSize;
 	char		name[32];
@@ -205,46 +232,153 @@ static char	*_noTraceMsg()
 
 /*	*	Non-platform-specific implementation	*	*	*/
 
+static PsmHeldLock	*findHeldLock(int partId, int *isExtra, int *idx)
+{
+	int	i;
+
+	for (i = _psmTlsLocks.inlineCount - 1; i >= 0; i--)
+	{
+		if (_psmTlsLocks.inlineSlots[i].partId == partId)
+		{
+			if (isExtra) *isExtra = 0;
+			if (idx) *idx = i;
+			return &_psmTlsLocks.inlineSlots[i];
+		}
+	}
+
+	for (i = _psmTlsLocks.extraCount - 1; i >= 0; i--)
+	{
+		if (_psmTlsLocks.extra[i].partId == partId)
+		{
+			if (isExtra) *isExtra = 1;
+			if (idx) *idx = i;
+			return &_psmTlsLocks.extra[i];
+		}
+	}
+
+	return NULL;
+}
+
+static void	pushHeldLock(int partId, PartitionMap *map)
+{
+	if (_psmTlsLocks.inlineCount < PSM_TLS_INLINE_SLOTS)
+	{
+		PsmHeldLock	*slot = &_psmTlsLocks.inlineSlots[
+					_psmTlsLocks.inlineCount++];
+
+		slot->partId = partId;
+		slot->unlockMap = (void *) map;
+		slot->depth = 1;
+		return;
+	}
+
+	if (_psmTlsLocks.extraCount >= _psmTlsLocks.extraCap)
+	{
+		int		newCap = (_psmTlsLocks.extraCap == 0)
+					? 8 : _psmTlsLocks.extraCap * 2;
+		PsmHeldLock	*newExtra;
+
+		if (newCap < _psmTlsLocks.extraCap
+		|| (size_t) newCap > ((size_t) -1) / sizeof(PsmHeldLock))
+		{
+			putErrmsg("PSM TLS lock table overflow.", map->name);
+			sm_Abort();
+		}
+
+		newExtra = (PsmHeldLock *) realloc(_psmTlsLocks.extra,
+				(size_t) newCap * sizeof(PsmHeldLock));
+		if (newExtra == NULL)
+		{
+			putErrmsg("Can't grow PSM TLS lock table.", map->name);
+			sm_Abort();
+		}
+
+		_psmTlsLocks.extra = newExtra;
+		_psmTlsLocks.extraCap = newCap;
+	}
+
+	_psmTlsLocks.extra[_psmTlsLocks.extraCount].partId = partId;
+	_psmTlsLocks.extra[_psmTlsLocks.extraCount].unlockMap = (void *) map;
+	_psmTlsLocks.extra[_psmTlsLocks.extraCount].depth = 1;
+	_psmTlsLocks.extraCount++;
+}
+
+static void	removeHeldLock(int isExtra, int idx)
+{
+	if (!isExtra)
+	{
+		int	last = --_psmTlsLocks.inlineCount;
+
+		if (idx != last)
+		{
+			_psmTlsLocks.inlineSlots[idx] =
+					_psmTlsLocks.inlineSlots[last];
+		}
+
+		/*	If overflow entries exist, promote one into the
+		 *	freed inline slot so extraCount == 0 whenever
+		 *	inlineCount < PSM_TLS_INLINE_SLOTS.		*/
+
+		if (_psmTlsLocks.extraCount > 0)
+		{
+			_psmTlsLocks.inlineSlots[_psmTlsLocks.inlineCount++] =
+					_psmTlsLocks.extra[
+						--_psmTlsLocks.extraCount];
+			if (_psmTlsLocks.extraCount == 0)
+			{
+				free(_psmTlsLocks.extra);
+				_psmTlsLocks.extra = NULL;
+				_psmTlsLocks.extraCap = 0;
+			}
+		}
+	}
+	else
+	{
+		int	last = --_psmTlsLocks.extraCount;
+
+		if (idx != last)
+		{
+			_psmTlsLocks.extra[idx] = _psmTlsLocks.extra[last];
+		}
+
+		if (_psmTlsLocks.extraCount == 0)
+		{
+			free(_psmTlsLocks.extra);
+			_psmTlsLocks.extra = NULL;
+			_psmTlsLocks.extraCap = 0;
+		}
+	}
+}
+
 /******************************************************************************
  *  lockPartition
  *
  *  Acquires the partition for the calling thread.  If this thread already owns
- *  the partition, simply increments the re-entrant depth. Otherwise, takes
- *  cross-process ownership (via sm_SemTake()) and marks the partition as owned.
- *
- *  A process-local mutex (_psmLocalMutex) is used to protect reads/writes to
- *  ownerTask, ownerThread, and depth against concurrent threads in the same
- *  process.
+ *  the partition (tracked in thread-local storage), simply increments its
+ *  re-entrant depth.  Otherwise, takes cross-process ownership (via robust
+ *  mutex or sm_SemTake()) and records the held partition in TLS.
  ******************************************************************************/
 static void lockPartition(PartitionMap *map)
 {
-	int		selfTask;
-	pthread_t	selfThread;
+	int	partId;
 
 	CHKVOID(map->status == MANAGED);
-	selfTask = sm_TaskIdSelf();
-	selfThread = pthread_self();
+	partId = map->partitionId;
 
-	/*
-	 * Acquire local mutex to safely read the ownership fields;
-	 * prevents data races within this process.
-	 */
-	pthread_mutex_lock(&_psmLocalMutex);
+	/*	Re-entrant call by this thread (possibly through a
+	 *	different mapping of the same partition); increment
+	 *	depth using the mapping-independent partitionId.	*/
 
-	/* Re-entrant call by this thread; just increment depth. */
-	if (map->ownerTask == selfTask
-	&& pthread_equal(map->ownerThread, selfThread))
+	if (_psmTlsLocks.inlineCount > 0)
 	{
-		map->depth++;
-		pthread_mutex_unlock(&_psmLocalMutex);
-		return;
-	}
+		PsmHeldLock	*held = findHeldLock(partId, NULL, NULL);
 
-	/*  If we get here, we do NOT own the partition, so we must release
-	 *  the local mutex before blocking on the cross-process lock.
-	 *  (Otherwise we can deadlock ourselves.)
-	 */
-	pthread_mutex_unlock(&_psmLocalMutex);
+		if (held != NULL)
+		{
+			held->depth++;
+			return;
+		}
+	}
 
 #ifdef ION_HAVE_ROBUST_MUTEX
 	{
@@ -312,72 +446,76 @@ previous holder died mid-operation). Aborting.", map->name);
 	oK(sm_SemTake(map->semaphore));
 #endif
 
-	/*
-	 * Now that we hold the partition across processes, lock the local mutex
-	 * again to safely update the ownership fields in this process.
-	 */
-	pthread_mutex_lock(&_psmLocalMutex);
-	map->ownerThread = selfThread;
-	map->ownerTask   = selfTask;
-	map->depth       = 1;
-	pthread_mutex_unlock(&_psmLocalMutex);
+	pushHeldLock(partId, map);
 }
 
 
 /******************************************************************************
  *  unlockPartition
  *
- *  If the calling thread owns the partition, decrements the re-entrant depth.
- *  Once depth is zero, releases cross-process ownership (via sm_SemGive()).
- *
- *  Uses the same local mutex (_psmLocalMutex) to protect reads/writes of
- *  ownerTask, ownerThread, and depth in this process.
+ *  If the calling thread owns the partition (matched by mapping-independent
+ *  partitionId), decrements its thread-local re-entrant depth.  Once depth
+ *  reaches zero, removes the TLS entry and releases cross-process ownership
+ *  via the original acquisition mapping (robust mutex or sm_SemGive()).
  ******************************************************************************/
 static void unlockPartition(PartitionMap *map)
 {
-	pthread_mutex_lock(&_psmLocalMutex);
+	int		partId;
+	int		isExtra = 0;
+	int		idx = 0;
+	PsmHeldLock	*held;
+	PartitionMap	*unlockMap;
 
-	if (map->status == MANAGED
-	&& map->ownerTask == sm_TaskIdSelf()
-	&& pthread_equal(map->ownerThread, pthread_self()))
+	if (_psmTlsLocks.inlineCount == 0)
 	{
-		map->depth--;
-		if (map->depth == 0)
+		return;		/*	Thread holds no partition lock.	*/
+	}
+
+	partId = map->partitionId;
+
+	/*	LIFO fast path: most unlocks match the newest inline
+	 *	entry when no overflow entries are present.		*/
+
+	if (_psmTlsLocks.extraCount == 0
+	&& _psmTlsLocks.inlineSlots[_psmTlsLocks.inlineCount - 1].partId
+			== partId)
+	{
+		idx = _psmTlsLocks.inlineCount - 1;
+		held = &_psmTlsLocks.inlineSlots[idx];
+	}
+	else
+	{
+		held = findHeldLock(partId, &isExtra, &idx);
+		if (held == NULL)
 		{
-			/* No more re-entrant locks held by this thread. */
-			map->ownerTask = -1;
-
-#ifdef ION_HAVE_ROBUST_MUTEX
-			if (map->partLockCreated)
-			{
-				/*
-				 * Release local mutex before releasing the
-				 * cross-process lock to avoid holding two
-				 * locks simultaneously.
-				 */
-				pthread_mutex_unlock(&_psmLocalMutex);
-				oK(pthread_mutex_unlock(&map->partLock));
-				return;
-			}
-#else
-			if (map->semaphore != -1)
-			{
-				/*
-				 * Release local mutex before calling sm_SemGive()
-				 * to avoid holding two locks simultaneously.
-				 */
-				sm_SemId semId = map->semaphore;
-				pthread_mutex_unlock(&_psmLocalMutex);
-
-				sm_SemGive(semId);
-				return;
-			}
-#endif
+			return;	/*	Not owned by this thread.	*/
 		}
 	}
 
-	/*  If we don't actually own the partition, do nothing. */
-	pthread_mutex_unlock(&_psmLocalMutex);
+	held->depth--;
+	if (held->depth > 0)
+	{
+		return;
+	}
+
+	unlockMap = (PartitionMap *) held->unlockMap;
+	removeHeldLock(isExtra, idx);
+	if (unlockMap->status != MANAGED)
+	{
+		return;
+	}
+
+#ifdef ION_HAVE_ROBUST_MUTEX
+	if (unlockMap->partLockCreated)
+	{
+		oK(pthread_mutex_unlock(&unlockMap->partLock));
+	}
+#else
+	if (unlockMap->semaphore != -1)
+	{
+		sm_SemGive(unlockMap->semaphore);
+	}
+#endif
 }
 
 
@@ -546,7 +684,21 @@ actual name.", map->name);
 	}
 #endif
 
-	map->ownerTask = -1;
+	map->partitionId = sm_GetUniqueKey();
+	if (map->partitionId == SM_NO_KEY || map->partitionId == 0)
+	{
+#ifdef ION_HAVE_ROBUST_MUTEX
+		oK(pthread_mutex_destroy(&map->partLock));
+		map->partLockCreated = 0;
+#else
+		sm_SemDelete(map->semaphore);
+		map->semaphore = SM_SEM_NONE;
+#endif
+		discard(partition);
+		putErrmsg("Can't assign unique ID to partition.", name);
+		return -1;
+	}
+
 	map->depth = 0;
 	map->status = MANAGED;
 	*psmp = partition;
