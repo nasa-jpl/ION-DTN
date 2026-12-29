@@ -3121,14 +3121,15 @@ tests_1400_loopback_stcp_dotest_CPPFLAGS = \
 	$(testutil_cppflags)
 tests_1400_loopback_stcp_dotest_LDADD = libtestutil.la libbp.la libici.la
 
-tests_1500_loopback_brs_dotest_SOURCES = tests/1500.loopback-brs/dotest.c
-tests_1500_loopback_brs_dotest_CPPFLAGS = \
+tests_1500_loopback_brs_dotest_SOURCES = tests/1500.loopback-brs/dotest.c \
+	tests/1500.loopback-brs/teardown.c
+tests_1500_loopback_brs_dotest_CPPFLAGS = $(bpcflags) \
 	$(AM_CPPFLAGS) \
 	-I$(srcdir)/ici/include \
 	-I$(srcdir)/bpv7/include \
 	-I$(srcdir)/bpv7/library \
 	$(testutil_cppflags)
-tests_1500_loopback_brs_dotest_LDADD = libtestutil.la libbp.la libici.la
+tests_1500_loopback_brs_dotest_LDADD = libtestutil.la libstcpcla.la libbp.la libici.la $(PTHREAD_LIBS)
 EXTRA_DIST += \
 	configs/loopback-brs/1.brs \
 	configs/loopback-brs/loopback.bprc \

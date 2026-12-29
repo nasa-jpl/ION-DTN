@@ -33,6 +33,22 @@ extern "C" {
 #define BRSTERM			(5)
 #endif
 
+/* A sender may be waiting for a bundle or writing to a peer that
+ * stopped reading.  Wake both waits before joining.  The connection
+ * owner still closes the descriptor after the sender has finished. */
+static inline void stopBrsSender(int sock, sm_SemId semaphore)
+{
+	if (sock >= 0)
+	{
+		shutdown(sock, SHUT_RDWR);
+	}
+
+	if (semaphore != SM_SEM_NONE)
+	{
+		sm_SemEnd(semaphore);
+	}
+}
+
 #define DIGEST_LEN		20
 #define REGISTRATION_LEN	(DIGEST_LEN + 4)
 

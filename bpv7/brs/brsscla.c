@@ -59,7 +59,6 @@ typedef struct
 	unsigned int		fqnn;
 	int			*authenticated;
 	pthread_t		senderThread;
-	int			hasSender;
 	SenderThreadParms	stp;
 } ReceiverThreadParms;
 
@@ -83,7 +82,6 @@ static void	*sendBundles(void *parm)
 	unsigned int		bundleLength;
 	int			bytesSent;
 
-	parms->hasSender = 1;
 	snooze(1);	/*	Let main thread become interruptable.	*/
 	buffer = MTAKE(STCPCLA_BUFSZ);
 	if (buffer == NULL)
@@ -121,8 +119,8 @@ static void	*sendBundles(void *parm)
 		CHKNULL(sdr_begin_xn(sdr));
 		bundleLength = zco_length(sdr, bundleZco);
 		sdr_exit_xn(sdr);
-		bytesSent = sendBundleByStcp("", "", &(parms->bundleSocket),
-				bundleLength, bundleZco, buffer);
+		bytesSent = sendBundleByBrs(parms->bundleSocket, bundleLength,
+				bundleZco, buffer);
 
 		/*	Note that TCP I/O errors never block the
 		 *	brsscla induct's output functions; those
@@ -255,15 +253,10 @@ static int	startSendingThread(ReceiverThreadParms *rtp)
 
 static void	stopSendingThread(ReceiverThreadParms *rtp)
 {
-	if (rtp->stp.vduct && rtp->stp.vduct->semaphore != SM_SEM_NONE)
-	{
-		sm_SemEnd(rtp->stp.vduct->semaphore);
-	}
-
-	if (rtp->hasSender)
-	{
-		pthread_join(rtp->senderThread, NULL);
-	}
+	/* Only called after successful thread creation.  The receiver
+	 * can finish before the new sender gets its first time slice. */
+	stopBrsSender(rtp->bundleSocket, rtp->stp.vduct->semaphore);
+	pthread_join(rtp->senderThread, NULL);
 
 	removeOutduct("brss", rtp->stp.outductName);
 }
