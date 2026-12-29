@@ -1979,6 +1979,11 @@ static void	manageSpanInactivityLimit(int tokenCount, char **tokens)
 	span.inactivityLimitSet = 1;
 	sdr_write(sdr, spanObj, (char *) &span, sizeof(LtpSpan));
 	vspan->sessionInactivityLimit = newLimit;
+	if (newLimit == 0)
+	{
+		ltpCancelSpanInactivityEvents(vspan);
+	}
+
 	if (sdr_end_xn(sdr) < 0)
 	{
 		putErrmsg("Can't set span inactivity limit.", utoa(engineId));

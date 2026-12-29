@@ -943,8 +943,9 @@ extern int		ltpResendReport(uvast engineId,
 				unsigned int report_serial_number);
 extern int		ltpResendRecvCancel(uvast engineId,
 				unsigned int sessionNbr);
+extern void		ltpCancelSpanInactivityEvents(LtpVspan *vspan);
 extern int		ltpHandleStaleImportSession(uvast engineId,
-				unsigned int sessionNbr);
+				unsigned int sessionNbr, SdrObject eventElt);
 
 extern void		ltpSpanTally(LtpVspan *vspan, unsigned int idx,
 				unsigned int size);
