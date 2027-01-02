@@ -105,6 +105,33 @@ extern "C" {
 #define MAX_CLAIMS_PER_RS	20
 #endif
 
+/*	Maximum repair rounds a session may consume before its block is
+ *	abandoned to BP.  Default, bounds, and rationale (a 5% segment-
+ *	loss ceiling) are documented under maxrepairrounds in ltprc(5).	*/
+
+#ifndef LTP_DEFAULT_REPAIR_ROUNDS
+#define LTP_DEFAULT_REPAIR_ROUNDS	8
+#endif
+
+/*	Sanity ceiling on the configured value, so that a mistyped round
+ *	limit cannot authorise an unbounded session.			*/
+
+#ifndef LTP_MAX_REPAIR_ROUNDS
+#define LTP_MAX_REPAIR_ROUNDS		256
+#endif
+
+/*	Extra rounds a receiving engine grants itself beyond the
+ *	configured limit, so the sender's limit is the one that governs;
+ *	see the peer-interaction note under maxrepairrounds in ltprc(5).	*/
+
+#ifndef LTP_RECV_BUDGET_HEADROOM
+#ifdef LTP_LEGACY_BUDGET
+#define LTP_RECV_BUDGET_HEADROOM	0
+#else
+#define LTP_RECV_BUDGET_HEADROOM	2
+#endif
+#endif
+
 /*	LTP segment structure definitions.				*/
 
 typedef struct
@@ -475,6 +502,50 @@ typedef struct
 	SdrObject importSessionsHash;
 	SdrObject closedImports; /* SDR list: session nbr */
 	SdrObject deadImports;	 /* SDR list: ImportSession */
+
+	/*	NOTE: members added to LtpSpan belong here, at the end
+	 *	of the structure.  Nothing validates a recovered
+	 *	database against sizeof(LtpSpan) -- ltpInit passes NULL
+	 *	for the type argument of sdr_find and no size is
+	 *	checked anywhere -- so a node started against a
+	 *	database written by an earlier release reads past the
+	 *	end of each span object.  That is unsupported, and the
+	 *	release notes require a new database, but appending
+	 *	confines the damage to the new members rather than
+	 *	displacing the SDR list handles above.			*/
+
+	/*	Persistent per-span configuration overrides.  The
+	 *	working copies of these values live in LtpVspan and
+	 *	are rebuilt from here by raiseSpan on every startup;
+	 *	these are the values of record.  A zero value means
+	 *	"not overridden", i.e. take the global default from
+	 *	LtpDB, matching the convention already applied to the
+	 *	volatile copies when a span is raised.			*/
+
+	int		hasSpanOverride;/*	0=global, 1=override	*/
+	int		useSplitMode;	/*	0=unified, 1=split	*/
+	unsigned int	maxRetries;	/*	Both directions.	*/
+	float		maxSegmentLossRate;/*	Both directions.	*/
+	unsigned int	maxRetriesXmit;	/*	Outbound data segments.	*/
+	unsigned int	maxRetriesRecv;	/*	Inbound reports.	*/
+	float		maxSegLossRateXmit;/*	Outbound loss rate.	*/
+	float		maxSegLossRateRecv;/*	Inbound loss rate.	*/
+
+	/*	The session inactivity limit needs its own "is set"
+	 *	flag rather than the zero convention above: zero is
+	 *	itself a valid configured value there, disabling the
+	 *	inactivity timer for the span.				*/
+
+	unsigned int	sessionInactivityLimit;	/*	Seconds, 0=off.	*/
+	int		inactivityLimitSet;/*	Boolean.		*/
+
+	/*	Maximum number of repair rounds a session over this
+	 *	span may consume.  Zero means "not overridden", i.e.
+	 *	take the global default from LtpDB.  Read directly
+	 *	from here by the two callers of getMaxReports; no
+	 *	volatile copy exists.				*/
+
+	unsigned int	maxRepairRounds;
 } LtpSpan;
 
 /* LtpSeat structure characterizes one of the link-service-layer input
@@ -724,6 +795,13 @@ typedef struct
 	unsigned long	heapBytesOccupied;
 	unsigned long	heapSpaceBytesReserved;
 	unsigned long	heapSpaceBytesOccupied;
+
+	/*	Global default repair round limit.  As with LtpSpan
+	 *	above, new members belong at the end of this
+	 *	structure: nothing validates a recovered database
+	 *	against sizeof(LtpDB).				*/
+
+	unsigned int	defaultMaxRepairRounds;
 } LtpDB;
 
 /* The volatile database object encapsulates the current volatile state
@@ -825,9 +903,27 @@ extern int		enqueueNotice(LtpVclient *client,
 				SdrObject data);
 
 extern void		computeRetransmissionLimits(LtpVspan *vspan);
+
+/*	Discards a span's recorded per-span parameter overrides,
+ *	returning it to the current global defaults both immediately
+ *	and across subsequent restarts.  Returns 1 on success, 0 if
+ *	the span is unknown, -1 on any other failure.			*/
+
+extern int		clearSpanOverride(uvast engineId);
+extern int		setDefaultMaxRepairRounds(unsigned int rounds);
+extern int		setSpanMaxRepairRounds(uvast engineId,
+				unsigned int rounds);
 extern int		getMaxReports(int redPartLength,
 				LtpVspan *vspan,
-				int asReceiver);
+				int asReceiver,
+				unsigned int maxRounds);
+
+/*	Resolves the repair round limit in effect for a span,
+ *	preferring the per-span override over the global default and
+ *	falling back to a safe value if neither is usable.  Not static
+ *	because ltpmeter computes the sender's budget.			*/
+
+extern unsigned int	resolveMaxRepairRounds(LtpDB *ltpdb, LtpSpan *span);
 
 extern int		ltpDequeueOutboundSegment(LtpVspan *vspan, char **buf);
 extern int		ltpHandleInboundSegment(char *buf, int length);

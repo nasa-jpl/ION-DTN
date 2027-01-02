@@ -27,34 +27,34 @@
  **  08/22/15  E. Birrane     Updates for new schema and dynamic user permissions. (Secure DTN - NASA: NNX14CS58P)
  **  10/20/18  E. Birrane     Updates for AMPv0.5 (JHU/APL)
  *****************************************************************************/
-#ifdef HAVE_MYSQL
 
 #ifndef NM_MGR_DB_H
 #define NM_MGR_DB_H
 
-/* System Headers */
-#include "stdio.h"
-#include "unistd.h"
-#include <mysql.h>
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
+#ifdef HAVE_MYSQL
 
 /* ION headers. */
 #include "platform.h"
 
+/* System Headers */
+#include <mysql.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+
 /* Application headers. */
-#include "../shared/adm/adm.h"
-#include "../shared/msg/ion_if.h"
-#include "../shared/msg/msg.h"
-#include "../shared/primitives/report.h"
-#include "../shared/primitives/rules.h"
-#include "../shared/primitives/ctrl.h"
-
-#include "../shared/utils/db.h"
-#include "../shared/utils/utils.h"
-#include "../shared/utils/vector.h"
-
-#include "nm_mgr_ui.h"
 #include "agents.h"
-
+#include "shared/msg/msg.h"
+#include "shared/primitives/ari.h"
+#include "shared/primitives/blob.h"
+#include "shared/utils/db.h"
+#include "shared/utils/debug.h"
+#include "shared/utils/nm_types.h"
+#include "shared/utils/vector.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -252,6 +252,6 @@ void db_logf_msg(size_t dbidx, const char* msg, const char* details, int level, 
 }
 #endif
 
-#endif /* NM_MGR_DB_H */
+#endif /* HAVE_MYSQL */
 
-#endif // HAVE_MYSQL
+#endif /* !NM_MGR_DB_H */

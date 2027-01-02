@@ -312,7 +312,7 @@ static int proactivelyFragment(Bundle *bundle, SdrObject *bundleObj,
 }
 
 static int enqueueToEntryNode(CgrRoute *route, Bundle *bundle,
-		SdrObject bundleObj, IonNode *terminusNode)
+		SdrObject *bundleObj, IonNode *terminusNode)
 {
 	Sdr		sdr = getIonsdr();
 	PsmPartition	ionwm = getIonwm();
@@ -332,16 +332,51 @@ static int enqueueToEntryNode(CgrRoute *route, Bundle *bundle,
 	/* Parameter intentionally unused. */
 	(void)terminusNode;
 
-	/*	Note that a copy is being sent on the route through
-	 *	this neighbor.						*/
+	/*	The xmitCopies list exists solely to keep a critical
+	 *	bundle -- which is forwarded on every plausible route
+	 *	at once -- from being sent to the same neighbor twice.
+	 *	It is read only by proxNodeRedundant(), which is
+	 *	reached only from sendCriticalBundle().  So note that a
+	 *	copy is being sent on the route through this neighbor,
+	 *	and enforce the list's capacity, for critical bundles
+	 *	only.
+	 *
+	 *	Note what the count measures: copies *enqueued*.  It is
+	 *	incremented here, at bpEnqueue() time, not when the
+	 *	bundle is dequeued to a duct and not when anything is
+	 *	actually transmitted.  So it tallies distinct neighbors
+	 *	scheduled -- an upper bound on copies sent -- and is
+	 *	bounded by the number of neighbors having egress plans,
+	 *	not by elapsed time or by retransmission.
+	 *
+	 *	A non-critical bundle is forwarded on a single route at
+	 *	a time, but over its lifetime it may be re-forwarded
+	 *	any number of times: at the end of every contact in
+	 *	which it was not transmitted, whenever a higher-
+	 *	priority bundle overbooks the contact it was scheduled
+	 *	into, on convergence-layer failure, and on every
+	 *	release from limbo.  Charging those re-forwards against
+	 *	MAX_XMIT_COPIES capped the total number of times such a
+	 *	bundle could ever be enqueued; on reaching the cap it
+	 *	could no longer be forwarded on any route, so it merely
+	 *	cycled between limbo and the forwarder until its TTL
+	 *	expired.  A non-critical bundle's forwarding is bounded
+	 *	by its TTL, not by a count of copies.			*/
 
-	if (bundle->xmitCopiesCount == MAX_XMIT_COPIES)
+	if (bundle->ancillaryData.flags & BP_MINIMUM_LATENCY)
 	{
-		return 0;	/*	Reached forwarding limit.	*/
+		if (bundle->xmitCopiesCount == MAX_XMIT_COPIES)
+		{
+			putFqn(nbrBuf, route->toFqnn);
+			writeMemoNote("[?] Critical bundle already has copies \
+on MAX_XMIT_COPIES routes; not forwarding to another neighbor", nbrBuf);
+			return 0;	/*	Reached copy limit.	*/
+		}
+
+		bundle->xmitCopies[bundle->xmitCopiesCount] = route->toFqnn;
+		bundle->xmitCopiesCount++;
 	}
 
-	bundle->xmitCopies[bundle->xmitCopiesCount] = route->toFqnn;
-	bundle->xmitCopiesCount++;
 	bundle->dlvConfidence = cgr_get_dlv_confidence(bundle, route);
 
 	/*	If the bundle is NOT critical, then:			*/
@@ -354,9 +389,10 @@ static int enqueueToEntryNode(CgrRoute *route, Bundle *bundle,
 
 		if (route->maxVolumeAvbl < route->bundleECCC
 		&& bundle->payload.length > 1
-		&& !(bundle->bundleProcFlags & BDL_DOES_NOT_FRAGMENT))
+		&& !(bundle->bundleProcFlags & BDL_DOES_NOT_FRAGMENT)
+		&& !bpFragmentationDisabled())
 		{
-			if (proactivelyFragment(bundle, &bundleObj, route) < 0)
+			if (proactivelyFragment(bundle, bundleObj, route) < 0)
 			{
 				putErrmsg("Anticipatory fragmentation failed.",
 						NULL);
@@ -373,7 +409,7 @@ static int enqueueToEntryNode(CgrRoute *route, Bundle *bundle,
 		addr = sm_list_data(ionwm, sm_list_first(ionwm, route->hops));
 		contact = (IonCXref *) psp(ionwm, addr);
 		event.time = contact->toTime;
-		event.ref = bundleObj;
+		event.ref = *bundleObj;
 		bundle->overdueElt = insertBpTimelineEvent(&event);
 		if (bundle->overdueElt == 0)
 		{
@@ -381,7 +417,7 @@ static int enqueueToEntryNode(CgrRoute *route, Bundle *bundle,
 			return -1;
 		}
 
-		sdr_write(getIonsdr(), bundleObj, (char *) bundle,
+		sdr_write(getIonsdr(), *bundleObj, (char *) bundle,
 				sizeof(Bundle));
 	}
 
@@ -395,7 +431,7 @@ static int enqueueToEntryNode(CgrRoute *route, Bundle *bundle,
 	isprintf(neighborEid, sizeof neighborEid, "ipn:%s.0", nbrBuf);
 	findPlan(neighborEid, &vplan, &vplanElt);
 	CHKERR(vplanElt);
-	if (bpEnqueue(vplan, bundle, bundleObj) < 0)
+	if (bpEnqueue(vplan, bundle, *bundleObj) < 0)
 	{
 		putErrmsg("Can't enqueue bundle.", NULL);
 		return -1;
@@ -403,7 +439,15 @@ static int enqueueToEntryNode(CgrRoute *route, Bundle *bundle,
 
 	/*	And we reserve transmission volume for this bundle
 	 *	on every contact along the end-to-end path for the
-	 *	bundle.							*/
+	 *	bundle.
+	 *
+	 *	Known limitation: this reservation records an enqueue,
+	 *	not a transmission, and is not credited back when the
+	 *	bundle is later re-forwarded onto another route.
+	 *	Residual volume is therefore an underestimate -- the
+	 *	safe direction, since it makes overbooking a contact
+	 *	less likely -- and is restored when the contact is
+	 *	next created.						*/
 
 	priority = bundle->priority;
 	for (elt = sm_list_first(ionwm, route->hops); elt;
@@ -490,7 +534,7 @@ static SdrObject nextBundle(QueueControl *queueControls, int *queueIdx)
 }
 
 static int	manageOverbooking(CgrRoute *route, Bundle *newBundle,
-			CgrTrace *trace)
+			SdrObject newBundleObj, CgrTrace *trace)
 {
 	Sdr		sdr = getIonsdr();
 	char		nbrBuf[FQN_MAX_LENGTH];
@@ -576,6 +620,14 @@ static int	manageOverbooking(CgrRoute *route, Bundle *newBundle,
 		}
 
 		bundleObj = sdr_list_data(sdr, elt);
+		if (bundleObj == newBundleObj)
+		{
+			/*	Don't reforward the bundle being
+			 *	accommodated; bump other bundles.	*/
+
+			continue;
+		}
+
 		sdr_stage(sdr, (char *) &bundle, bundleObj, sizeof(Bundle));
 		eccc = computeECCC(guessBundleSize(&bundle));
 
@@ -597,6 +649,13 @@ static int	manageOverbooking(CgrRoute *route, Bundle *newBundle,
 		removeBundleFromQueue(&bundle, &plan);
 		sdr_write(sdr, planObj, (char *) &plan, sizeof(BpPlan));
 		sdr_write(sdr, bundleObj, (char *) &bundle, sizeof(Bundle));
+
+		/*	Count this as a reforward, like the convergence-
+		 *	layer-failure and overdue-timeout reforward paths
+		 *	do, so overbooking activity is visible in the
+		 *	reforward (rfw) statistics.			*/
+
+		bpDbTally(BP_DB_REQUEUED_FOR_FWD, bundle.payload.length);
 		if (bpReforwardBundle(bundleObj) < 0)
 		{
 			putErrmsg("Overbooking management failed.", NULL);
@@ -671,7 +730,7 @@ static int sendCriticalBundle(Bundle *bundle, SdrObject bundleObj,
 			bundleObj = newBundleObj;
 		}
 
-		if (enqueueToEntryNode(route, bundle, bundleObj, terminusNode))
+		if (enqueueToEntryNode(route, bundle, &bundleObj, terminusNode))
 		{
 			putErrmsg("Can't queue for neighbor.", NULL);
 			lyst_destroy(bestRoutes);
@@ -784,7 +843,7 @@ static int	forwardOkay(CgrRoute *route, Bundle *bundle)
 	return 1;
 }
 
-static int tryCGR(Bundle *bundle, SdrObject bundleObj, IonNode *terminusNode,
+static int tryCGR(Bundle *bundle, SdrObject *bundleObjPtr, IonNode *terminusNode,
 		time_t atTime, CgrTrace *trace, int preview)
 {
 	IonVdb		*ionvdb = getIonVdb();
@@ -797,6 +856,7 @@ static int tryCGR(Bundle *bundle, SdrObject bundleObj, IonNode *terminusNode,
 	CgrRoute	*route;
 	Bundle		newBundle;
 	SdrObject	newBundleObj;
+	SdrObject	bundleObj = *bundleObjPtr;
 
 	/*	Determine whether or not the contact graph for the
 	 *	terminus node identifies one or more routes over
@@ -912,18 +972,25 @@ static int tryCGR(Bundle *bundle, SdrObject bundleObj, IonNode *terminusNode,
 		TRACE(CgrUseRoute, route->toFqnn);
 		if (!preview && forwardOkay(route, bundle))
 		{
-			if (enqueueToEntryNode(route, bundle, bundleObj,
+			if (enqueueToEntryNode(route, bundle, &bundleObj,
 					terminusNode))
 			{
 				putErrmsg("Can't queue for neighbor.", NULL);
 				return -1;
 			}
 
+			/*	enqueueToEntryNode may replace the bundle
+			 *	with a proactively-fragmented first
+			 *	fragment; propagate the current object so
+			 *	the caller acts on it, not the original.*/
+
+			*bundleObjPtr = bundleObj;
+
 #if (MANAGE_OVERBOOKING == 1)
 			/*	Handle any contact overbooking caused
 			 *	by enqueuing this bundle.		*/
 
-			if (manageOverbooking(route, bundle, trace))
+			if (manageOverbooking(route, bundle, bundleObj, trace))
 			{
 				putErrmsg("Can't manage overbooking", NULL);
 				return -1;
@@ -1154,7 +1221,7 @@ static int enqueueBundle(Bundle *bundle, SdrObject bundleObj, CgrSAP sap)
 
 	if (ionRegionOf(fqnn, 0, &regionNbr) >= 0)
 	{
-		if (tryCGR(bundle, bundleObj, node, getCtime(), trace, 0))
+		if (tryCGR(bundle, &bundleObj, node, getCtime(), trace, 0))
 		{
 			putErrmsg("CGR failed.", NULL);
 			return -1;

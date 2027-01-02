@@ -97,7 +97,6 @@ ltp/daemon/ltpclock.c
 ltp/daemon/ltpmeter.c
 ltp/daemon/ltpdeliv.c
 ltp/udp/udplsi.c
-ltp/dccp/dccplsi.c
     );
 # ltp/udp/udplso.c  # TODO: needs updates for VxWorks
 my @dgr_sources = qw(
@@ -112,7 +111,6 @@ dgr/test/tcp2file.c
 my @bp_sources; # Quick approach
 if ($use_bpv7) {
 @bp_sources = qw(
-	bpv7/bibe/bibe.c
 	bpv7/dtn2/libdtn2fw.c
 	bpv7/library/libbp.c
 	bpv7/library/libbpP.c
@@ -160,8 +158,6 @@ bpv7/ipnd/ipnd.c
 bpv7/ipnd/helper.c
 bpv7/ipnd/beacon.c
 bpv7/ipnd/bpa.c
-bpv7/bssp/bsspcli.c
-bpv7/bssp/bsspclo.c
 bpv7/ltp/ltpcli.c
 bpv7/ltp/ltpclo.c
 bpv7/tcp/tcpcli.c
@@ -184,7 +180,7 @@ bpv7/daemon/bpclock.c
 bpv7/daemon/bptransit.c
 bpv7/daemon/bpclm.c
     );
-# bibe, dccp, dgr, brs executables
+# dgr, brs executables
 # bpv7/test/bping.c  # FIXME
 
 # These aren't ION_LWT ready
@@ -195,7 +191,7 @@ bpv7/daemon/bpclm.c
 }
 
 # Optional: ENABLE_IMC
-# Skipped TC, DTKA, AMS, CFDP, BSS, BSSP, dTPC, ionrestart, ionexit
+# Skipped TC, DTKA, AMS, CFDP, BSS, dTPC, ionrestart, ionexit
 
 
 # Skipped: NM Manager not intended for embedded use

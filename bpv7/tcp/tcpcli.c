@@ -43,6 +43,10 @@
 #define	MAX_PIPELINE_LENGTH	(100)
 #endif
 
+#ifndef THROTTLE_POLL_USEC
+#define THROTTLE_POLL_USEC (1000000)
+#endif
+
 #ifndef TCPCL_SEGMENT_ACKS
 #define	TCPCL_SEGMENT_ACKS	(1)
 #endif
@@ -109,7 +113,7 @@ typedef struct
 	int			reconnectInterval;
 	int			secUntilReconnect;
 	int			secSinceReception;
-	int			timeoutCount;
+	int			acquiring;	/*	Boolean.	*/
 	int			segmentAcks;	/*	Boolean.	*/
 	int			reactiveFrags;	/*	Boolean.	*/
 	int			bundleRefusals;	/*	Boolean.	*/
@@ -208,12 +212,12 @@ static int	receiveSdnv(TcpclSession *p, uvast *val)
 
 		/*	Receive next byte of SDNV.			*/
 
-		switch (irecv(p->sock, (char *) &byte, 1, 0))
+		switch (recv(p->sock, (char *) &byte, 1, 0))
 		{
 		case -1:
 			if (errno != EINTR)	/*	(Shutdown)	*/
 			{
-				putSysErrmsg("irecv() error on TCP socket",
+				putSysErrmsg("recv() error on TCP socket",
 						p->outductName);
 			}
 
@@ -402,7 +406,7 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 	if (session->pipeline == NULL)
 	{
 		putErrmsg("tcpcli can't create pipeline list.", NULL);
-		closesocket(newSocket);
+		close(newSocket);
 		session->sock = -1;
 		return -1;
 	}
@@ -415,7 +419,7 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 		lyst_destroy(session->pipeline);
 		session->pipeline = NULL;
 		putErrmsg("tcpcli can't open pipeline.", NULL);
-		closesocket(newSocket);
+		close(newSocket);
 		session->sock = -1;
 		return -1;
 	}
@@ -462,7 +466,7 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 		lyst_destroy(session->pipeline);
 		session->pipeline = NULL;
 		putErrmsg("tcpcli can't allocate new receiver parms.", NULL);
-		closesocket(newSocket);
+		close(newSocket);
 		session->sock = -1;
 		return -1;
 	}
@@ -496,7 +500,7 @@ static int	beginSession(LystElt neighborElt, int newSocket, int sessionIdx)
 		lyst_destroy(session->pipeline);
 		session->pipeline = NULL;
 		putSysErrmsg("tcpcli can't create new receiver thread", NULL);
-		closesocket(newSocket);
+		close(newSocket);
 		session->sock = -1;
 		return -1;
 	}
@@ -540,7 +544,7 @@ static int	reopenSession(TcpclSession *session)
 
 	if (watchSocket(session->sock) < 0)
 	{
-		closesocket(session->sock);
+		close(session->sock);
 		putErrmsg("tcpcli can't watch socket.", session->outductName);
 		return -1;
 	}
@@ -579,8 +583,8 @@ static void	stopAdminThread(TcpclSession *session)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
-		closesocket(session->sock);
+		shutdown(session->sock, SHUT_RDWR);
+		close(session->sock);
 		session->sock = -1;
 	}
 
@@ -595,8 +599,8 @@ static void	stopSenderThread(TcpclSession *session)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
-		closesocket(session->sock);
+		shutdown(session->sock, SHUT_RDWR);
+		close(session->sock);
 		session->sock = -1;
 	}
 
@@ -686,6 +690,7 @@ static void	closeSession(TcpclSession *session)
 		return;
 	}
 
+	session->keepaliveInterval = 0; /* Disarm the reception timer. */
 	session->secUntilKeepalive = -1;
 	if (session->hasAdmin)
 	{
@@ -699,8 +704,8 @@ static void	closeSession(TcpclSession *session)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
-		closesocket(session->sock);
+		shutdown(session->sock, SHUT_RDWR);
+		close(session->sock);
 		session->sock = -1;
 	}
 
@@ -885,6 +890,19 @@ static void	shutDownNeighbors(Lyst neighbors)
 
 /*	*	*	Sender thread functions		*	*	*/
 
+/* Hands an unsent bundle back to BP for reforwarding. */
+static int returnBundle(TcpclSession *session, SdrObject bundleZco)
+{
+	if (bpHandleXmitFailure(bundleZco) < 0)
+	{
+		putErrmsg("tcpcli can't return unsent bundle.",
+				session->outductName);
+		return -1;
+	}
+
+	return 0;
+}
+
 static int sendBundleByTcpcl(SenderThreadParms *stp, SdrObject bundleZco)
 {
 	Sdr		sdr = getIonsdr();
@@ -903,17 +921,26 @@ static int sendBundleByTcpcl(SenderThreadParms *stp, SdrObject bundleZco)
 
 	if (session->sock == -1)
 	{
-		return 0;	/*	Session has been lost.	*/
+		return returnBundle(session, bundleZco);
 	}
 
 	if (session->segmentAcks)
 	{
-		if (llcv_wait(session->throttle, pipeline_not_full,
-					LLCV_BLOCKING))
+		/* Wait for room in the pipeline until the session closes. */
+		while (llcv_wait(session->throttle, pipeline_not_full,
+				       THROTTLE_POLL_USEC) < 0)
 		{
-			putErrmsg("Wait on TCPCL pipeline throttle condition \
-failed.", session->outductName);
-			return -1;
+			if (errno != ETIMEDOUT)
+			{
+				putErrmsg("Wait on TCPCL pipeline throttle condition failed.",
+						session->outductName);
+				return -1;
+			}
+
+			if (session->sock == -1)
+			{
+				return returnBundle(session, bundleZco);
+			}
 		}
 
 		pthread_mutex_lock(&(session->plMutex));
@@ -964,7 +991,12 @@ pipeline.", session->outductName);
 			pthread_mutex_unlock(&(session->socketMutex));
 			writeMemoNote("[?] tcpcl session lost (seg header)",
 					neighbor->vplan->neighborEid);
-			return 0;
+			if (session->segmentAcks)
+			{
+				return 0; /* In the pipeline. */
+			}
+
+			return returnBundle(session, bundleZco);
 		}
 
 		if (itcp_send(&(session->sock), stp->buffer, bytesToSend) < 1)
@@ -972,7 +1004,12 @@ pipeline.", session->outductName);
 			pthread_mutex_unlock(&(session->socketMutex));
 			writeMemoNote("[?] tcpcl session lost (seg content)",
 					neighbor->vplan->neighborEid);
-			return 0;
+			if (session->segmentAcks)
+			{
+				return 0; /* In the pipeline. */
+			}
+
+			return returnBundle(session, bundleZco);
 		}
 
 		pthread_mutex_unlock(&(session->socketMutex));
@@ -1042,6 +1079,7 @@ static void	*sendBundles(void *parm)
 	SenderThreadParms	*stp = (SenderThreadParms *) parm;
 	TcpclSession		*session = stp->session;
 	TcpclNeighbor		*neighbor = session->neighbor;
+	int			 interval;
 
 	session->hasSender = 1;
 	session->newlyAdded = 0;
@@ -1082,10 +1120,10 @@ static void	*sendBundles(void *parm)
 
 			/*	Reset keepalive countdown.		*/
 
-			if (session->keepaliveInterval > 0)
+			interval = session->keepaliveInterval;
+			if (interval > 0)
 			{
-				session->secUntilKeepalive =
-						session->keepaliveInterval;
+				session->secUntilKeepalive = interval;
 			}
 
 			/*	Make sure other tasks get to run.	*/
@@ -1101,8 +1139,8 @@ static void	*sendBundles(void *parm)
 
 	if (session->sock != -1)
 	{
-		shutdown(session->sock, SD_BOTH);
-		closesocket(session->sock);
+		shutdown(session->sock, SHUT_RDWR);
+		close(session->sock);
 		session->sock = -1;
 	}
 
@@ -1188,7 +1226,13 @@ failed.", tag);
 				{
 					writeMemoNote("[?] tcpcl session \
 lost (keepalive)", tag);
-					ionKillMainThread(procName());
+
+					/*	Unblock the receiver thread,
+					 *	which may be blocked in
+					 *	recv() on a half-dead
+					 *	socket, before we exit.		*/
+
+					shutdown(session->sock, SHUT_RDWR);
 					running = 0;
 					break;
 				}
@@ -1208,7 +1252,11 @@ lost (keepalive)", tag);
 			{
 				writeMemoNote("[?] tcpcl session lost \
 (ack)", tag);
-				ionKillMainThread(procName());
+
+				/*	Unblock the receiver thread (see
+				 *	the keepalive path above).	*/
+
+				shutdown(session->sock, SHUT_RDWR);
 				running = 0;
 				break;
 			}
@@ -1333,6 +1381,7 @@ static int	receiveContactHeader(ReceiverThreadParms *rtp)
 
 	memcpy((char *) &keepaliveInterval, (char *) (header + 6), 2);
 	keepaliveInterval = ntohs(keepaliveInterval);
+	session->secSinceReception = 0;
 	if (keepaliveInterval < KEEPALIVE_INTERVAL)
 	{
 		session->keepaliveInterval = keepaliveInterval;
@@ -1356,6 +1405,17 @@ static int	receiveContactHeader(ReceiverThreadParms *rtp)
 	if (receiveSdnv(session, &eidLength) < 1)
 	{
 		putErrmsg("Can't get EID length in TCPCL contact header",
+				session->outductName);
+		return 0;
+	}
+
+	if (eidLength >= MAX_EID_LEN)
+	{
+		/*	A peer's own EID is bounded by MAX_EID_LEN, so
+		 *	an overstated length is a malformed header:
+		 *	reject it rather than allocating it.		*/
+
+		writeMemoNote("[?] TCPCL contact header EID too long",
 				session->outductName);
 		return 0;
 	}
@@ -1596,6 +1656,39 @@ plan for neighbor.", eidbuf);
 	return result;
 }
 
+/* Receives length bytes, restarting the reception timer on each recv. */
+static int receiveExtent(TcpclSession *session, char *into, int length)
+{
+	int received = 0;
+	int bytesRead;
+
+	while (received < length)
+	{
+		if (session->sock == -1)
+		{
+			return 0;
+		}
+
+		bytesRead = recv(session->sock, into + received,
+				length - received, 0);
+		if (bytesRead < 1)
+		{
+			if (bytesRead < 0 && errno != EINTR)
+			{
+				putSysErrmsg("recv() error on TCP socket",
+						session->outductName);
+			}
+
+			return 0;
+		}
+
+		session->secSinceReception = 0;
+		received += bytesRead;
+	}
+
+	return received;
+}
+
 static int	handleDataSegment(ReceiverThreadParms *rtp,
 			unsigned char msgtypeByte)
 {
@@ -1616,7 +1709,6 @@ static int	handleDataSegment(ReceiverThreadParms *rtp,
 	if (dataLength == 0)		/*	Nuisance data segment.	*/
 	{
 		session->secSinceReception = 0;
-		session->timeoutCount = 0;
 		return 1;		/*	Ignore.			*/
 	}
 
@@ -1647,8 +1739,7 @@ static int	handleDataSegment(ReceiverThreadParms *rtp,
 			bytesToRead = TCPCL_BUFSZ;
 		}
 
-		extentSize = itcp_recv(&session->sock, rtp->buffer,
-				bytesToRead);
+		extentSize = receiveExtent(session, rtp->buffer, bytesToRead);
 		if (extentSize < 1)
 		{
 			writeMemoNote("[?] Lost TCPCL neighbor",
@@ -1656,8 +1747,12 @@ static int	handleDataSegment(ReceiverThreadParms *rtp,
 			return 0;
 		}
 
-		if (bpContinueAcq(rtp->work, rtp->buffer, extentSize,
-				&(rtp->attendant), 0) < 0)
+		/* Pause the reception timer while waiting for ZCO space. */
+		session->acquiring = 1;
+		result = bpContinueAcq(rtp->work, rtp->buffer, extentSize,
+				&(rtp->attendant), 0);
+		session->acquiring = 0;
+		if (result < 0)
 		{
 			return -1;
 		}
@@ -1697,7 +1792,6 @@ static int	handleDataSegment(ReceiverThreadParms *rtp,
 	}
 
 	session->secSinceReception = 0;
-	session->timeoutCount = 0;
 	return 1;
 }
 
@@ -1859,7 +1953,6 @@ static int	handleKeepalive(ReceiverThreadParms *rtp,
 	(void)msgtypeByte;
 
 	session->secSinceReception = 0;
-	session->timeoutCount = 0;
 	return 1;
 }
 
@@ -1874,13 +1967,13 @@ static int	handleShutdown(ReceiverThreadParms *rtp,
 
 	if (msgtypeByte & 0x02)
 	{
-		result = irecv(session->sock, (char *) &reasonCode, 1, 0);
+		result = recv(session->sock, (char *) &reasonCode, 1, 0);
 		switch (result)
 		{
 		case -1:
 			if (errno != EINTR)	/*	(Shutdown)	*/
 			{
-				putSysErrmsg("irecv() error on TCP socket",
+				putSysErrmsg("recv() error on TCP socket",
 						neighbor->vplan->neighborEid);
 			}
 
@@ -1940,12 +2033,12 @@ static int	handleMessages(ReceiverThreadParms *rtp)
 
 	while (1)
 	{
-		switch (irecv(session->sock, (char *) &msgtypeByte, 1, 0))
+		switch (recv(session->sock, (char *) &msgtypeByte, 1, 0))
 		{
 		case -1:
 			if (errno != EINTR)	/*	Not shutdown.	*/
 			{
-				putSysErrmsg("irecv() error on TCP socket",
+				putSysErrmsg("recv() error on TCP socket",
 						session->outductName);
 			}
 
@@ -1955,6 +2048,7 @@ static int	handleMessages(ReceiverThreadParms *rtp)
 			return 0;
 		}
 
+		session->secSinceReception = 0;
 		msgType = (msgtypeByte >> 4) & 0x0f;
 		switch (msgType)
 		{
@@ -2196,7 +2290,6 @@ static void	*handleContacts(void *parm)
 		}
 
 		session->secSinceReception = 0;
-		session->timeoutCount = 0;
 		if (handleMessages(rtp) < 0)
 		{
 			ionKillMainThread(procName());
@@ -2274,13 +2367,13 @@ static void	*spawnReceivers(void *parm)
 
 		if (stp->running == 0)	/*	Main thread shutdown.	*/
 		{
-			closesocket(newSocket);
+			close(newSocket);
 			continue;
 		}
 
 		if (watchSocket(newSocket) < 0)
 		{
-			closesocket(newSocket);
+			close(newSocket);
 			putErrmsg("tcpcli can't watch socket.", NULL);
 			ionKillMainThread(procName());
 			stp->running = 0;
@@ -2364,7 +2457,7 @@ static int	beginSessionForDuct(ClockThreadParms *ctp, LystElt neighborElt,
 		session = &(neighbor->sessions[TCPCL_CHANCE]);
 		if (session->outductName)
 		{
-			closesocket(sock);
+			close(sock);
 			writeMemoNote("[?] Already have an accepted TCPCL \
 session with this neighbor", eid);
 			return 0;
@@ -2372,7 +2465,7 @@ session with this neighbor", eid);
 
 		if ((session->outductName = MTAKE(len)) == NULL)
 		{
-			closesocket(sock);
+			close(sock);
 			putErrmsg("tcpcli can't copy duct name.", outductName);
 			return -1;
 		}
@@ -2422,7 +2515,7 @@ session with this neighbor", eid);
 
 	if (watchSocket(sock) < 0)
 	{
-		closesocket(sock);
+		close(sock);
 		putErrmsg("tcpcli can't watch socket.", session->outductName);
 		return -1;
 	}
@@ -2638,7 +2731,7 @@ static int	clearBacklog(ClockThreadParms *ctp)
 		sdr_exit_xn(sdr);		/*	Unlock.		*/
 		if (neighborElt == NULL)
 		{
-			closesocket(sock);
+			close(sock);
 			pthread_mutex_unlock(ctp->backlogMutex);
 			putErrmsg("tcpcli can't add temporary tcpcl neighbor.",
 					NULL);
@@ -2650,7 +2743,7 @@ static int	clearBacklog(ClockThreadParms *ctp)
 		isprintf(outductName, sizeof outductName, "#:%d", sock);
 		if (addOutduct("tcp", outductName, "", 0) < 0)
 		{
-			closesocket(sock);
+			close(sock);
 			pthread_mutex_unlock(ctp->backlogMutex);
 			putErrmsg("tcpcli can't add automatic outduct.",
 					outductName);
@@ -2665,7 +2758,7 @@ static int	clearBacklog(ClockThreadParms *ctp)
 		sdr_exit_xn(sdr);		/*	Unlock.		*/
 		if (result < 0)
 		{
-			closesocket(sock);
+			close(sock);
 			pthread_mutex_unlock(ctp->backlogMutex);
 			putErrmsg("tcpcli can't add responsive session.", NULL);
 			return -1;
@@ -2684,6 +2777,11 @@ static int	clearBacklog(ClockThreadParms *ctp)
 
 static void	checkSession(TcpclSession *session)
 {
+	TcpclNeighbor *neighbor = session->neighbor;
+	char	      *eid = NULL;
+	int	       sock;
+	int	       interval;
+
 	/*	Track idleness in bundle traffic.			*/
 
 	if (session->secUntilShutdown > 0)
@@ -2697,20 +2795,25 @@ static void	checkSession(TcpclSession *session)
 		return;
 	}
 
-	/*	Track idleness in all reception.			*/
-
-	if (session->keepaliveInterval != 0)
+	/*
+	 * Track idleness in all reception. After more than two
+	 * keepalive intervals of silence, shut down the socket; the
+	 * receiver thread then closes the session.
+	 */
+	sock = session->sock;
+	if (session->keepaliveInterval != 0 && sock != -1 && !session->acquiring)
 	{
 		session->secSinceReception++;
-		if (session->secSinceReception ==
-				session->keepaliveInterval)
+		if (session->secSinceReception > 2 * session->keepaliveInterval)
 		{
-			session->timeoutCount++;
-			if (session->timeoutCount > 1)
+			session->secSinceReception = 0;
+			shutdown(sock, SHUT_RDWR);
+			if (neighbor->vplan)
 			{
-				endSession(session, 0);
-				return;
+				eid = neighbor->vplan->neighborEid;
 			}
+
+			writeMemoNote("[?] tcpcl session timed out", eid);
 		}
 	}
 
@@ -2729,8 +2832,8 @@ static void	checkSession(TcpclSession *session)
 		}
 		else
 		{
-			session->secUntilKeepalive
-					= session->keepaliveInterval;
+			interval = session->keepaliveInterval;
+			session->secUntilKeepalive = interval > 0 ? interval : -1;
 		}
 	}
 
@@ -2861,7 +2964,7 @@ static void	dropPendingSession(LystElt elt, void *userdata)
 
 	if (sock != -1)
 	{
-		closesocket(sock);
+		close(sock);
 	}
 }
 
@@ -2893,7 +2996,7 @@ static void	wakeUpServerThread(int serverSocket, IonNetworkAddress *localAddr)
 		/*	Connection result doesn't matter - shutdown()
 		 *	already did the job. Close the socket.		*/
 
-		closesocket(sock);
+		close(sock);
 	}
 }
 
@@ -3007,7 +3110,7 @@ int	main(int argc, char *argv[])
 
 	if (listen(stp.serverSocket, 5) < 0)
 	{
-		closesocket(stp.serverSocket);
+		close(stp.serverSocket);
 		lyst_destroy(backlog);
 		lyst_destroy(neighbors);
 		putSysErrmsg("Can't listen on TCP server socket", NULL);
@@ -3035,7 +3138,7 @@ int	main(int argc, char *argv[])
 	ctp.backlogMutex = &backlogMutex;
 	if (pthread_begin(&clockThread, NULL, handleEvents, &ctp))
 	{
-		closesocket(stp.serverSocket);
+		close(stp.serverSocket);
 		lyst_destroy(backlog);
 		lyst_destroy(neighbors);
 		putSysErrmsg("tcpcli can't create clock thread", NULL);
@@ -3058,7 +3161,7 @@ int	main(int argc, char *argv[])
 			pthread_join(clockThread, NULL);
 		}
 
-		closesocket(stp.serverSocket);
+		close(stp.serverSocket);
 		lyst_destroy(backlog);
 		lyst_destroy(neighbors);
 		putSysErrmsg("tcpcli can't create server thread", NULL);
@@ -3099,7 +3202,7 @@ int	main(int argc, char *argv[])
 		pthread_join(clockThread, NULL);
 	}
 
-	closesocket(stp.serverSocket);
+	close(stp.serverSocket);
 	pthread_mutex_destroy(&backlogMutex);
 	lyst_destroy(backlog);
 	lyst_destroy(neighbors);

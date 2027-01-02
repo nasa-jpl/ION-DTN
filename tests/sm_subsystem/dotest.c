@@ -3,11 +3,19 @@
  * Author: Shawn Ostermann @ OHIO
  * Date: August 2022			*/
 
-#include <bputa.h>
-#include <cfdp.h>
+#include "platform.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
-#include <sys/ipc.h>
-#include "check.h"
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
 #include "testutil.h"
 
 static int debug = 0;
@@ -38,8 +46,6 @@ static void reaper(int sig)
 		}
 		reaper_exit_val_total += WEXITSTATUS(status);
 	}
-	/* schedule myself again */
-	signal(SIGCHLD, reaper);
 }
 
 static void wait_for_children(void)
@@ -382,11 +388,14 @@ static int multi_thread_semtest(void)
 
 	for (i = 0; i < nthreads; i++)
 	{
-		int exitValue;
-		pthread_join(threads[i], (void *) &exitValue);
-		if (exitValue != 0)
-			fprintf(stderr, "Thread %d returned with exit value %d\n",
+		void *exitValue;
+		(void) pthread_join(threads[i], &exitValue);
+		if (exitValue != NULL)
+		{
+			(void) fprintf(stderr,
+					"Thread %d returned with non-NULL value %p\n",
 					i, exitValue);
+		}
 	}
 
 	gettimeofday(&time_end, NULL);
@@ -754,7 +763,7 @@ int main(void)
 	fflush(stdout);
 
 	// don't let ION clean up my child processes
-	signal(SIGCHLD, reaper);
+	isignal(SIGCHLD, reaper);
 
 	if (exhaustive_test_multiplier != 1)
 	{

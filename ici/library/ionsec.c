@@ -20,6 +20,11 @@
 	06-27-19  SB	   Extracted LTP and BP functions.
 
 									*/
+
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include "ionsec.h"
 #include "ion.h"
 #include "platform.h"
@@ -239,9 +244,7 @@ static SecVdb	*_secvdb(char **name)
 		}
 
 		vdb = (SecVdb *) psp(wm, vdbAddress);
-#if !USING_BSL
-		vdb->bpsecPolicyRules = 0;
-#endif
+		memset(vdb, 0, sizeof(*vdb));
 		vdb->publicKeys = sm_rbt_create(wm);
 		if (vdb->publicKeys == 0)
 		{
@@ -306,6 +309,9 @@ int	secInitialize(void)
 #if !USING_BSL
 		secdbBuf.bpSecPolicyRules = sdr_list_create(ionsdr);
 		secdbBuf.bpSecEventSets   = sdr_list_create(ionsdr);
+#else
+		secdbBuf.bpSecPolicyRules = 0;
+		secdbBuf.bpSecEventSets = 0;
 #endif
 
 		secdbObject = sdr_malloc(ionsdr, sizeof(SecDB));
@@ -421,8 +427,8 @@ static SdrObject locatePublicKey(uvast fqnn, time_t effectiveTime,
 	}
 
 	CHKZERO(vdb);
-	isprintf(keyId, sizeof keyId, UVAST_FIELDSPEC ":%lu", fqnn,
-			effectiveTime);
+	isprintf(keyId, sizeof keyId, UVAST_FIELDSPEC ":%lld", fqnn,
+			(long long)effectiveTime);
 	argRef->fqnn = fqnn;
 	argRef->effectiveTime = effectiveTime;
 	rbtNode = sm_rbt_search(wm, vdb->publicKeys, orderKeyRefs, argRef,
@@ -499,8 +505,8 @@ int	sec_addPublicKey(uvast fqnn, time_t effectiveTime,
 	CHKERR(fqnn > 0);
 	CHKERR(keyLen > 0);
 	CHKERR(keyValue);
-	isprintf(keyId, sizeof keyId, UVAST_FIELDSPEC ":%lu", fqnn,
-			effectiveTime);
+	isprintf(keyId, sizeof keyId, UVAST_FIELDSPEC ":%lld", fqnn,
+			(long long)effectiveTime);
 	argRef.fqnn = fqnn;
 	argRef.effectiveTime = effectiveTime;
 	CHKERR(sdr_begin_xn(sdr));
@@ -648,7 +654,7 @@ int	sec_addOwnPublicKey(time_t effectiveTime, int keyLen,
 	CHKERR(secdb);
 	CHKERR(keyLen > 0);
 	CHKERR(keyValue);
-	isprintf(keyId, sizeof keyId, ":%lu", effectiveTime);
+	isprintf(keyId, sizeof keyId, ":%lld", (long long)effectiveTime);
 	CHKERR(sdr_begin_xn(sdr));
 	if (locateOwnPublicKey(effectiveTime, &nextKey) != 0)
 	{
@@ -704,7 +710,7 @@ int	sec_removeOwnPublicKey(time_t effectiveTime)
 		return 0;
 	}
 
-	isprintf(keyId, sizeof keyId, ":%lu", effectiveTime);
+	isprintf(keyId, sizeof keyId, ":%lld", (long long)effectiveTime);
 	CHKERR(sdr_begin_xn(sdr));
 	keyElt = locateOwnPublicKey(effectiveTime, NULL);
 	if (keyElt == 0)
@@ -783,7 +789,7 @@ int	sec_addPrivateKey(time_t effectiveTime, int keyLen,
 	CHKERR(secdb);
 	CHKERR(keyLen > 0);
 	CHKERR(keyValue);
-	isprintf(keyId, sizeof keyId, ":%lu", effectiveTime);
+	isprintf(keyId, sizeof keyId, ":%lld", (long long)effectiveTime);
 	CHKERR(sdr_begin_xn(sdr));
 	if (locatePrivateKey(effectiveTime, &nextKey) != 0)
 	{
@@ -839,7 +845,7 @@ int	sec_removePrivateKey(time_t effectiveTime)
 		return 0;
 	}
 
-	isprintf(keyId, sizeof keyId, ":%lu", effectiveTime);
+	isprintf(keyId, sizeof keyId, ":%lld", (long long)effectiveTime);
 	CHKERR(sdr_begin_xn(sdr));
 	keyElt = locatePrivateKey(effectiveTime, NULL);
 	if (keyElt == 0)
@@ -1138,7 +1144,7 @@ static int	loadKeyValue(SecKey *key, char *fileName)
 	int	bytesRead;
 	int	keyfd;
 
-	keyfd = iopen(fileName, O_RDONLY, 0);
+	keyfd = open(fileName, O_RDONLY, 0);
 	if (keyfd < 0)
 	{
 		putSysErrmsg("Can't open key value file", fileName);

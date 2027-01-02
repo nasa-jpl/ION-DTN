@@ -14,17 +14,30 @@
  **  2020-04-16  AUTO             Auto-generated c file
  **
  ****************************************************************************/
-
 /*   START CUSTOM INCLUDES HERE  */
-#include "../shared/primitives/expr.h"
-#include "../shared/primitives/tnv.h"
+#include "ion.h"
+#include "ion_atomic.h"
+#include "platform.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+
 #include "instr.h"
-#include "../shared/msg/msg.h"
-#include "rda.h"
 #include "ldc.h"
-
+#include "rda.h"
+#include "shared/msg/msg.h"
+#include "shared/primitives/ctrl.h"
+#include "shared/primitives/edd_var.h"
+#include "shared/primitives/expr.h"
+#include "shared/primitives/report.h"
+#include "shared/primitives/rules.h"
+#include "shared/primitives/tnv.h"
+#include "shared/utils/db.h"
+#include "shared/utils/debug.h"
+#include "shared/utils/utils.h"
 /*   STOP CUSTOM INCLUDES HERE  */
-
 
 #include "shared/adm/adm.h"
 #include "adm_amp_agent_impl.h"
@@ -77,19 +90,44 @@ int amp_agent_build_ari_table(tbl_t *table, rhht_t *ht)
 int adm_agent_op_prep(uint8_t num, tnv_t **lval, tnv_t **rval, vector_t *stack)
 {
 	int success = AMP_OK;
+	tnv_t *tmp;
 
-	if(num > 0)
+	/* If 2 operands, the first pop goes to rval */
+	if(num > 1)
 	{
-		*rval = vec_pop(stack, &success);
-	}
-	else
-	{
-		*lval = vec_pop(stack, &success);
+		tmp = vec_pop(stack, &success);
+		if (rval != NULL)
+		{
+			*rval = tmp;
+		}
+		else
+		{
+			putErrmsg("adm_agent_op_prep: rval is NULL, "
+				"discarding popped TNV.", NULL);
+			if (tmp != NULL)
+			{
+				tnv_release(tmp, 1);
+			}
+		}
 	}
 
-	if((success == VEC_OK) && (num > 1))
+	/* If 1 or 2 operands, the next pop goes to lval */
+	if((success == VEC_OK || success == AMP_OK) && (num > 0))
 	{
-		*lval = vec_pop(stack, &success);
+		tmp = vec_pop(stack, &success);
+		if (lval != NULL)
+		{
+			*lval = tmp;
+		}
+		else
+		{
+			putErrmsg("adm_agent_op_prep: lval is NULL, "
+				"discarding popped TNV.", NULL);
+			if (tmp != NULL)
+			{
+				tnv_release(tmp, 1);
+			}
+		}
 	}
 
 	return success;
@@ -673,8 +711,9 @@ tnv_t *amp_agent_get_amp_epoch(tnvc_t *parms)
  */
 tbl_t *amp_agent_tblt_adms(ari_t *id)
 {
-	tbl_t *table = NULL;
-	if((table = tbl_create(id)) == NULL)
+	vecit_t it;
+	tbl_t  *table = tbl_create(id);
+	if (table == NULL)
 	{
 		return NULL;
 	}
@@ -684,14 +723,24 @@ tbl_t *amp_agent_tblt_adms(ari_t *id)
 	 * |START CUSTOM FUNCTION tblt_adms BODY
 	 * +-------------------------------------------------------------------------+
 	 */
-	tnvc_t *cur_row = NULL;
-
-	cur_row = tnvc_create(1);
-	tnvc_insert(cur_row, tnv_from_str("AMP AGENT"));
-	if(tbl_add_row(table, cur_row) != AMP_OK)
+	for (it = vecit_first(&g_adm_info); vecit_valid(it); it = vecit_next(it))
 	{
-		tbl_release(table, 1);
-		return NULL;
+		const adm_info_t *info = vecit_data(it);
+		if (info == NULL || info->id == ADM_ENUM_ALL)
+		{
+			continue;
+		}
+
+		tnvc_t *row = tnvc_create(1);
+		if (row == NULL ||
+				tnvc_insert(row, tnv_from_str(info->name)) !=
+						AMP_OK ||
+				tbl_add_row(table, row) != AMP_OK)
+		{
+			tnvc_release(row, 1);
+			tbl_release(table, 1);
+			return NULL;
+		}
 	}
 
 	/*

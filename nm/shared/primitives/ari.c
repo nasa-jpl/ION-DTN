@@ -23,13 +23,21 @@
  **                           implementation of MIDs for earlier AMP spec (JHU/APL)
  *****************************************************************************/
 
+#include "ari.h"
+
 #include "platform.h"
 
-#include "../utils/utils.h"
-#include "../utils/nm_types.h"
-#include "../utils/db.h"
+#include <string.h>
 
-#include "ari.h"
+#include "UsefulBuf.h"
+#include "blob.h"
+#include "shared/utils/cbor_utils.h"
+#include "shared/utils/db.h"
+#include "shared/utils/debug.h"
+#include "shared/utils/nm_types.h"
+#include "shared/utils/rhht.h"
+#include "shared/utils/utils.h"
+#include "shared/utils/vector.h"
 #include "tnv.h"
 
 /*
@@ -883,8 +891,10 @@ void ari_release(ari_t *ari, int destroy)
 
 int ari_replace_parms(ari_t *ari, tnvc_t *new_parms)
 {
-	CHKUSR(ari, AMP_FAIL);
-	CHKUSR((ari->type != AMP_TYPE_LIT), AMP_FAIL);
+	if (ari == NULL || ari->type == AMP_TYPE_LIT)
+	{
+		return AMP_FAIL;
+	}
 
 	tnvc_clear(&(ari->u.as_reg.parms));
 	return ari_add_parm_set(ari, new_parms);
@@ -899,7 +909,7 @@ int ari_replace_parms(ari_t *ari, tnvc_t *new_parms)
  */
 tnvc_t *ari_resolve_parms(tnvc_t *src_parms, tnvc_t *parent_parms)
 {
-	uint8_t idx;
+	int idx;
 	tnvc_t *result = NULL;
 
 

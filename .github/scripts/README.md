@@ -125,7 +125,8 @@ None (uses environment variables for configuration)
 
 1. Runs `autoreconf -fi` to generate configure script
 2. Runs `./configure --enable-crypto-mbedtls --enable-bpsec-debugging $EXTRA_CONFIGURE_FLAGS`
-3. Runs `$MAKE_CMD -j$(nproc) all` to compile ION
+3. Runs `$MAKE_CMD -j $CORES all` to compile ION
+  where $CORES is the ARC pod CPU limit or nproc if not defined
 4. Runs `$MAKE_CMD buildcheck` to validate build integrity
 
 **Exit Codes:**
@@ -255,7 +256,7 @@ compute-tier-cflags.sh --tier=__atomic
 **Notes:**
 Fallback tiers require both language mode (C99 via -std=c99 and ac_cv_c11=no)
 and tier dispatch (ION_TEST_FORCE_FALLBACK macros).
-See the ION-Coding-Guide.md ["Testing the Fallback Tiers"](../../gh-pages/docs/ION-Coding-Guide.md#testing-the-fallback-tiers)
+See the atomic-operations.md ["Testing the Fallback Tiers"](../../site-docs/docs/atomic-operations.md#testing-the-fallback-tiers)
 for details.
 
 ---
@@ -269,27 +270,38 @@ and determine overall test status.
 **Usage:**
 
 ```bash
-generate-test-summary.sh --platform <arc|solaris> [--artifact-pattern <pattern>]
+generate-test-summary.sh --platform <arc|asan|solaris|rtems> [--artifact-pattern <pattern>]
 ```
 
 **Parameters:**
 
 - `--platform <value>` (optional, default: "solaris"): Platform type
-  - `arc` - Generate summary for Arc workflow (per-runner status with batches)
+  - `arc` - Generate summary for Arc workflow (per-runner status with batches).
+    Artifact names may carry an optional `-high-speed` tag before `-batch-<N>`.
+    Without `--status-context-suffix`, the status context is `ci/arc-runner-set-<os>`.
+  - `asan` - Generate summary for ASAN workflow (per-runner status with batches;
+    rows are labeled `asan-<os>`, so ASAN results never share an identifier with ARC results).
+    Without `--status-context-suffix`, the status context is `ci/asan-arc-runner-set-<os>`.
+    Artifact names accept the same optional `-high-speed` tag.
   - `solaris` - Generate summary for Solaris workflow (per-job status)
+  - `rtems` - Generate summary for RTEMS workflow (matrix combination status)
 - `--artifact-pattern <pattern>` (optional, default: "all-artifacts/test-results-*"):
   Glob pattern for artifact directories
+
+**Tests:** `tests/ci-tests/test_generate_test_summary.py` covers the Arc and ASAN
+parsing paths with fixture artifact directories. Run it with `tests/ci-tests/dotest`
+or `python3 -m unittest test_generate_test_summary` from `tests/ci-tests/`.
 
 **Output (to $GITHUB_OUTPUT):**
 
 - `status` - Overall test status ("success" or "failure")
-- `status_payload` - (Arc only) JSON array of per-runner status objects
+- `status_payload` - (Arc and ASAN only) JSON array of per-runner status objects
   for set-pr-status action
 
 **Output (to $GITHUB_STEP_SUMMARY):**
 
 - Markdown table showing test results per job (Solaris)
-  or per runner/batch (Arc)
+  or per runner/batch (Arc, ASAN)
 - Columns: Result,
   Failed Tests,
   Skipped Tests
@@ -305,6 +317,8 @@ generate-test-summary.sh --platform <arc|solaris> [--artifact-pattern <pattern>]
 
 - [`.github/workflows/ci-workflow-arc.yml`](../workflows/ci-workflow-arc.yml)
   (aggregate-results job)
+- [`.github/workflows/ci-asan-tests.yml`](../workflows/ci-asan-tests.yml)
+  (aggregate-results job, `--platform asan`)
 - [`.github/workflows/ci-workflow-solaris.yml`](../workflows/ci-workflow-solaris.yml)
   (aggregate-results job)
 
@@ -315,11 +329,19 @@ generate-test-summary.sh --platform <arc|solaris> [--artifact-pattern <pattern>]
 generate-test-summary.sh --platform arc \
   --artifact-pattern "all-artifacts/test-results-*"
 
+# Generate ASAN workflow summary
+generate-test-summary.sh --platform asan \
+  --artifact-pattern "all-artifacts/asan-test-results-*-batch-*"
+
 # Generate Solaris workflow summary (default)
 generate-test-summary.sh --platform solaris
 ```
 
-**Status Payload Format (Arc only):**
+**Status Payload Format (Arc and ASAN):**
+
+The ASAN platform uses the same format, but each object's `runner` is `asan-<os>`
+and its `context` uses the `ci/asan-arc-runner-set-` prefix (e.g. `asan-u24` /
+`ci/asan-arc-runner-set-u24`). The step-summary heading is `## 📊 ASAN Test Overview`.
 
 ```json
 [
@@ -344,7 +366,7 @@ generate-test-summary.sh --platform solaris
 
 - Parses progress files from test artifact directories
 - Sets overall status to "failure" if any test fails or no results found
-- Arc platform generates per-runner status for fine-grained PR status checks
+- Arc and ASAN platforms generate per-runner status for fine-grained PR status checks
 - Solaris platform generates single overall status
 - Falls back gracefully when run outside GitHub Actions (for local testing)
 
@@ -392,7 +414,7 @@ rtems-verify-qemu-output.sh --qemu-output=<file> --report-output=<file>
 
 **Used By:**
 
-- [`.github/workflows/ci-rtems61-aarch64-libbsd.yml`](../workflows/ci-rtems61-aarch64-libbsd.yml)
+- [`.github/workflows/ci-rtems.yml`](../workflows/ci-rtems.yml)
   (verify step, QEMU output verification)
 
 **Example:**

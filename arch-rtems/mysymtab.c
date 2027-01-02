@@ -21,8 +21,10 @@ extern int	ltpadmin(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpclock(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpdeliv(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpmeter(int, int, int, int, int, int, int, int, int, int);
+#ifndef NO_NET
 extern int	udplsi(int, int, int, int, int, int, int, int, int, int);
 extern int	udplso(int, int, int, int, int, int, int, int, int, int);
+#endif
 extern int	bpadmin(int, int, int, int, int, int, int, int, int, int);
 extern int	bpclock(int, int, int, int, int, int, int, int, int, int);
 extern int	bptransit(int, int, int, int, int, int, int, int, int, int);
@@ -35,21 +37,17 @@ extern int	cpsd(int, int, int, int, int, int, int, int, int, int);
 #endif
 extern int	ltpcli(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpclo(int, int, int, int, int, int, int, int, int, int);
-extern int	bibeclo(int, int, int, int, int, int, int, int, int, int);
+#ifdef NO_NET
+extern int	eppcli(int, int, int, int, int, int, int, int, int, int);
+extern int	eppclo(int, int, int, int, int, int, int, int, int, int);
+extern int	sppclo(int, int, int, int, int, int, int, int, int, int);
+#endif
 extern int	ipnadmin(int, int, int, int, int, int, int, int, int, int);
 extern int	ipnfw(int, int, int, int, int, int, int, int, int, int);
 extern int	ipnadminep(int, int, int, int, int, int, int, int, int, int);
 extern int	lgagent(int, int, int, int, int, int, int, int, int, int);
 extern int	bpsource(int, int, int, int, int, int, int, int, int, int);
 extern int	bpsink(int, int, int, int, int, int, int, int, int, int);
-#ifdef ENABLE_BSSP
-extern int	bsspclock(int, int, int, int, int, int, int, int, int, int);
-extern int	bsspadmin(int, int, int, int, int, int, int, int, int, int);
-extern int	udpbsi(int, int, int, int, int, int, int, int, int, int);
-extern int	udpbso(int, int, int, int, int, int, int, int, int, int);
-extern int	tcpbsi(int, int, int, int, int, int, int, int, int, int);
-extern int	tcpbso(int, int, int, int, int, int, int, int, int, int);
-#endif
 #ifdef ENABLE_TCPCL
 extern int	tcpcli(int, int, int, int, int, int, int, int, int, int);
 extern int	tcpclo(int, int, int, int, int, int, int, int, int, int);
@@ -96,8 +94,10 @@ FUNCPTR	sm_FindFunction(char *name, int *priority, int *stackSize)
 		{ "ltpclock",	(FUNCPTR) ltpclock,	ICI_PRIORITY,	32768 },
 		{ "ltpdeliv",	(FUNCPTR) ltpdeliv,	ICI_PRIORITY,	32768 },
 		{ "ltpmeter",	(FUNCPTR) ltpmeter,	ICI_PRIORITY,	32768 },
+#ifndef NO_NET
 		{ "udplsi",	(FUNCPTR) udplsi,	ICI_PRIORITY,	32768 },
 		{ "udplso",	(FUNCPTR) udplso,	ICI_PRIORITY,	32768 },
+#endif
 		{ "bpadmin",	(FUNCPTR) bpadmin,	ICI_PRIORITY,	32768 },
 		{ "bpclock",	(FUNCPTR) bpclock,	ICI_PRIORITY,	4096  },
 		{ "bptransit",	(FUNCPTR) bptransit,	ICI_PRIORITY,	4096  },
@@ -110,21 +110,17 @@ FUNCPTR	sm_FindFunction(char *name, int *priority, int *stackSize)
 #endif
 		{ "ltpcli",	(FUNCPTR) ltpcli,	ICI_PRIORITY,	32768 },
 		{ "ltpclo",	(FUNCPTR) ltpclo,	ICI_PRIORITY,	32768 },
-		{ "bibeclo",	(FUNCPTR) bibeclo,	ICI_PRIORITY,	32768 },
+#ifdef NO_NET
+		{ "eppcli",	(FUNCPTR) eppcli,	ICI_PRIORITY,	32768 },
+		{ "eppclo",	(FUNCPTR) eppclo,	ICI_PRIORITY,	32768 },
+		{ "sppclo",	(FUNCPTR) sppclo,	ICI_PRIORITY,	32768 },
+#endif
 		{ "ipnadmin",	(FUNCPTR) ipnadmin,	ICI_PRIORITY,	32768 },
 		{ "ipnfw",	(FUNCPTR) ipnfw,	ICI_PRIORITY,	65536 },
 		{ "ipnadminep",	(FUNCPTR) ipnadminep,	ICI_PRIORITY,	24576 },
 		{ "lgagent",	(FUNCPTR) lgagent,	ICI_PRIORITY,	24576 },
 		{ "bpsource",	(FUNCPTR) bpsource,	ICI_PRIORITY,	4096  },
 		{ "bpsink",	(FUNCPTR) bpsink,	ICI_PRIORITY,	4096  },
-#ifdef ENABLE_BSSP
-		{ "bsspclock",	(FUNCPTR) bsspclock,	ICI_PRIORITY,	25576 },
-		{ "bsspadmin",	(FUNCPTR) bsspadmin,	ICI_PRIORITY,	25576 },
-		{ "udpbsi",	(FUNCPTR) udpbsi,	ICI_PRIORITY,	25576 },
-		{ "udpbso",	(FUNCPTR) udpbso,	ICI_PRIORITY,	25576 },
-		{ "tcpbsi",	(FUNCPTR) tcpbsi,	ICI_PRIORITY,	25576 },
-		{ "tcpbso",	(FUNCPTR) tcpbso,	ICI_PRIORITY,	25576 },
-#endif
 #ifdef ENABLE_TCPCL
 		{ "tcpcli",	(FUNCPTR) tcpcli,	ICI_PRIORITY,	32768 },
 		{ "tcpclo",	(FUNCPTR) tcpclo,	ICI_PRIORITY,	32768 },

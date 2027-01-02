@@ -27,15 +27,22 @@
  **  10/02/18  E. Birrane     Update to AMP v0.5 (JHUAPL)
  *****************************************************************************/
 
-#include "bp.h"
-
-#include "../utils/nm_types.h"
 #include "ion_if.h"
-#include "../utils/utils.h"
+
+#include "bp.h"
+#include "ion.h"
+#include "platform.h"
+#include "sdrmgt.h"
+#include "sdrxn.h"
+#include "zco.h"
+
+#include <stdint.h>
+#include <string.h>
 
 #include "msg.h"
-
-
+#include "shared/utils/debug.h"
+#include "shared/utils/nm_types.h"
+#include "shared/utils/utils.h"
 
 /******************************************************************************
  *
@@ -189,6 +196,7 @@ blob_t *iif_receive(iif_t *iif, msg_metadata_t *meta, int timeout, int *success)
 {
 	BpDelivery dlv;
 	ZcoReader reader;
+	vast      bytesReceived;
 	int content_len;
 	Sdr sdr = bp_get_sdr();
 	blob_t *result;
@@ -261,9 +269,15 @@ blob_t *iif_receive(iif_t *iif, msg_metadata_t *meta, int timeout, int *success)
 	}
 
 	zco_start_receiving(dlv.adu, &reader);
-	result->length = zco_receive_source(sdr, &reader, result->alloc, (char*)result->value);
 
-	if((sdr_end_xn(sdr) < 0) || (result->length == 0))
+	/*	Hold the result in a signed variable: blob_t.length is
+	 *	size_t, so a ZCO_SOURCE_ERROR return would become an
+	 *	enormous positive length and slip past the check below.	*/
+
+	bytesReceived = zco_receive_source(sdr, &reader, result->alloc,
+			(char*)result->value);
+
+	if((sdr_end_xn(sdr) < 0) || (bytesReceived < 1))
 	{
 		*success = AMP_SYSERR;
 
@@ -273,6 +287,8 @@ blob_t *iif_receive(iif_t *iif, msg_metadata_t *meta, int timeout, int *success)
 		bp_release_delivery(&dlv, 1);
 		return NULL;
 	}
+
+	result->length = bytesReceived;
 
 	/* Step 5: Set up the metadata. */
 

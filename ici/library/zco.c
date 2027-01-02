@@ -672,7 +672,7 @@ SdrObject zco_create_file_ref(Sdr sdr, char *pathName, char *cleanupScript,
 		return 0;
 	}
 
-	sourceFd = iopen(pathName, O_RDONLY, 0);
+	sourceFd = open(pathName, O_RDONLY, 0);
 	if (sourceFd == -1)
 	{
 		putSysErrmsg("Can't open source file", pathName);
@@ -757,7 +757,7 @@ int zco_revise_file_ref(Sdr sdr, SdrObject fileRefObj, char *pathName,
 		return -1;
 	}
 
-	sourceFd = iopen(pathName, O_RDONLY, 0);
+	sourceFd = open(pathName, O_RDONLY, 0);
 	if (sourceFd == -1)
 	{
 		putSysErrmsg("Can't open source file", pathName);
@@ -2302,7 +2302,7 @@ static int	reviseSource(Sdr sdr, SourceExtent *extent, vast bytesToSkip,
 	sdr_read(sdr, (char *) &fileLien, extent->location,
 			sizeof(ZcoFileLien));
 	sdr_read(sdr, (char *) &fileRef, fileLien.location, sizeof(FileRef));
-	fd = iopen(fileRef.pathName, O_WRONLY, 0);
+	fd = open(fileRef.pathName, O_WRONLY, 0);
 	if (fd < 0)
 	{
 		return -1;
@@ -2858,6 +2858,7 @@ static int	copyFromSource(Sdr sdr, char *buffer, SourceExtent *extent,
 	BulkRef		bulkRef;
 	ZcoFileLien	fileLien;
 	FileRef		fileRef;
+	static int	inodeChangeNoted = 0;
 	int		fd;
 	int		bytesRead;
 	struct stat	statbuf;
@@ -2892,28 +2893,59 @@ static int	copyFromSource(Sdr sdr, char *buffer, SourceExtent *extent,
 				sizeof(ZcoFileLien));
 		sdr_stage(sdr, (char *) &fileRef, fileLien.location,
 				sizeof(FileRef));
-		fd = iopen(fileRef.pathName, O_RDONLY, 0);
-		if (fd >= 0)
+		fd = open(fileRef.pathName, O_RDONLY, 0);
+		if (fd < 0)
+		{
+			putSysErrmsg("ZCO can't open source file",
+					fileRef.pathName);
+		}
+		else
 		{
 			if (fstat(fd, &statbuf) < 0)
 			{
+				putSysErrmsg("ZCO can't stat source file",
+						fileRef.pathName);
 				close(fd);	/*	Can't check.	*/
-			}
-			else if (statbuf.st_ino != fileRef.inode)
-			{
-				close(fd);	/*	File changed.	*/
 			}
 			else if (lseek(fd, extent->offset + bytesToSkip,
 					SEEK_SET) < 0)
 			{
+				putSysErrmsg("ZCO can't position in source \
+file", fileRef.pathName);
 				close(fd);	/*	Can't position.	*/
 			}
 			else
 			{
 				bytesRead = read(fd, buffer, bytesAvbl);
 				close(fd);
-				if (bytesRead == bytesAvbl)
+				if (bytesRead != bytesAvbl)
 				{
+					writeMemoNote("[?] ZCO short read from \
+source file", fileRef.pathName);
+				}
+				else
+				{
+					/*	Inode numbers are not
+					 *	stable identifiers
+					 *	everywhere: virtiofs
+					 *	reports a provisional
+					 *	number for a newly
+					 *	created file and
+					 *	renumbers it once, so a
+					 *	mismatch does not mean
+					 *	the content is wrong.
+					 *	The full read is the
+					 *	stronger check.		*/
+
+					if (statbuf.st_ino != fileRef.inode
+					&& !inodeChangeNoted)
+					{
+						inodeChangeNoted = 1;
+						writeMemoNote("[i] ZCO source \
+file inode changed; inode is not a stable identifier on this filesystem",
+							fileRef.pathName);
+					}
+
 					/*	Update xmit progress.	*/
 
 					if (xmitProgress > fileRef.xmitProgress)
@@ -2931,11 +2963,14 @@ static int	copyFromSource(Sdr sdr, char *buffer, SourceExtent *extent,
 			}
 		}
 
-		/*	On any problem reading from file, write fill
-		 *	and return read length zero.			*/
+		/*	On any problem reading from file, report the
+		 *	failure and leave the caller's buffer alone.
+		 *	Filling it and returning zero was
+		 *	indistinguishable from a legitimate zero-byte
+		 *	read, so a caller could transmit fill characters
+		 *	in place of payload without ever being told.	*/
 
-		memset(buffer, ZCO_FILE_FILL_CHAR, bytesAvbl);
-		return 0;
+		return ZCO_SOURCE_ERROR;
 	}
 }
 
@@ -3096,7 +3131,7 @@ vast	zco_transmit(Sdr sdr, ZcoReader *reader, vast length, char *buffer)
 
 	if (failed)
 	{
-		return 0;
+		return ZCO_SOURCE_ERROR;
 	}
 
 	return bytesTransmitted;
@@ -3179,7 +3214,7 @@ vast	zco_receive_headers(Sdr sdr, ZcoReader *reader, vast length,
 
 	if (failed)
 	{
-		return 0;
+		return ZCO_SOURCE_ERROR;
 	}
 
 	return bytesReceived;
@@ -3276,7 +3311,7 @@ vast	zco_receive_source(Sdr sdr, ZcoReader *reader, vast length,
 
 	if (failed)
 	{
-		return 0;
+		return ZCO_SOURCE_ERROR;
 	}
 
 	return bytesReceived;
@@ -3326,9 +3361,9 @@ vast	zco_receive_trailers(Sdr sdr, ZcoReader *reader, vast length,
 		if (buffer)
 		{
 			if (copyFromSource(sdr, buffer, &extent, bytesToSkip,
-					bytesAvbl, reader) == 0)
+					bytesAvbl, reader) < bytesAvbl)
 			{
-				failed = 1;	/*	File problem.	*/
+				failed = 1;	/*	Source problem.	*/
 			}
 
 			buffer += bytesAvbl;
@@ -3349,7 +3384,7 @@ vast	zco_receive_trailers(Sdr sdr, ZcoReader *reader, vast length,
 
 	if (failed)
 	{
-		return 0;
+		return ZCO_SOURCE_ERROR;
 	}
 
 	return bytesReceived;

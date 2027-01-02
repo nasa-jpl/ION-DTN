@@ -130,8 +130,9 @@ static void	*dgrMamsReceiver(void *parm)
 	while (1)
 	{
 		rc = DgrFailed;
-		oK(dgr_receive(dgrSap, &portNbr, &ipAddress,
-				buffer, &length, &errnbr, DGR_BLOCKING, &rc));
+		oK(dgr_receive(dgrSap, &portNbr, &ipAddress, buffer,
+				DGRTS_MAX_MSG_LEN, &length, &errnbr,
+				DGR_BLOCKING, &rc));
 		switch (rc)
 		{
 		case DgrFailed:
@@ -242,7 +243,8 @@ static void	*dgrAmsReceiver(void *parm)
 	{
 		rc = DgrFailed;
 		oK(dgr_receive(dgrSap, &portNbr, &ipAddress, buffer,
-				&length, &errnbr, DGR_BLOCKING, &rc));
+				DGRTS_MAX_MSG_LEN, &length, &errnbr,
+				DGR_BLOCKING, &rc));
 		switch (rc)
 		{
 		case DgrFailed:

@@ -10,6 +10,7 @@
 
 									*/
 #include "dgr.h"
+#include "dgrP.h"
 #include "ion_atomic.h"
 #include "memmgr.h"
 #include "llcv.h"
@@ -350,6 +351,9 @@ static int	hashDestId(unsigned short portNbr, unsigned int ipAddress)
 		unsigned short	portNbr;
 	} w;
 
+	/* Explicitly zero the entire footprint, including compiler padding */
+	memset(&w, 0, sizeof(w));
+
 	char		*name = (char *) &w;
 	int		length = sizeof(unsigned int) + sizeof(unsigned short);
 	int		i = 0;
@@ -582,13 +586,21 @@ static void	removeRecord(DgrSAP *sap, DgrRecord rec, LystElt arqElt,
 static void	adjustActiveDestChain(DgrSAP *sap, int destIdx)
 {
 	int	ceiling;
+	int	initialMoreActive;
 	DgrDest	*dest;
 	DgrDest	*other = NULL;
 	DgrDest	*next;
 	DgrDest	*prev;
 
 	dest = sap->dests + destIdx;
-	ceiling = dest->moreActiveDest;
+
+	/*
+	 * Static analysis note (scan-build): Cached locally to prevent
+	 * false null pointer dereference warnings after the loop.
+	 */
+	initialMoreActive = dest->moreActiveDest;
+	ceiling = initialMoreActive;
+
 	while (ceiling < DGR_MAX_DESTS)
 	{
 		other = sap->dests + ceiling;
@@ -602,23 +614,23 @@ static void	adjustActiveDestChain(DgrSAP *sap, int destIdx)
 		ceiling = other->moreActiveDest;
 	}
 
-	if (ceiling != dest->moreActiveDest)	/*	more active now	*/
+	if (ceiling != initialMoreActive)	/*	more active now	*/
 	{
 		/*	Detach from current neighbors in list.		*/
 
 		if (dest->lessActiveDest == -1)	/*	currently least	*/
 		{
-			sap->leastActiveDest = dest->moreActiveDest;
+			sap->leastActiveDest = initialMoreActive;
 		}
 		else	/*	Not currently the least active dest.	*/
 		{
 			prev = sap->dests + dest->lessActiveDest;
-			prev->moreActiveDest = dest->moreActiveDest;
+			prev->moreActiveDest = initialMoreActive;
 		}
 
 		/*	(Cannot already be the most active dest.)	*/
 
-		next = sap->dests + dest->moreActiveDest;
+		next = sap->dests + initialMoreActive;
 		next->lessActiveDest = dest->lessActiveDest;
 
 		/*	Insert before new ceiling, overtaking another.	*/
@@ -878,7 +890,7 @@ static int	sendMessage(DgrSAP *sap, DgrRecord rec, LystElt arqElt,
 	socketAddress.sin_family = AF_INET;
 	socketAddress.sin_port = htons(rec->portNbr);
 	socketAddress.sin_addr.s_addr = htonl(rec->ipAddress);
-	if (isendto(sap->udpSocket, sap->outputBuffer, length, 0, sockName,
+	if (sendto(sap->udpSocket, sap->outputBuffer, length, 0, sockName,
 			sizeof(struct sockaddr_in)) < 0)
 	{
 		putSysErrmsg("DGR can't send segment", NULL);
@@ -1771,7 +1783,7 @@ static int	sendAck(DgrSAP *sap, char *reportBuffer, int headerLength,
 
 	/*	ACK is now ready to transmit.				*/
 
-	if (isendto(sap->udpSocket, reportBuffer, length, 0, sockName,
+	if (sendto(sap->udpSocket, reportBuffer, length, 0, sockName,
 			sockaddrlen) < 0)
 	{
 		if (errno != EBADF)		/*	Socket closed.	*/
@@ -1850,7 +1862,7 @@ static int	sendReport(DgrSAP *sap, char *reportBuffer, int headerLength,
 
 	/*	Report is now ready to transmit.			*/
 
-	if (isendto(sap->udpSocket, reportBuffer, length, 0, sockName,
+	if (sendto(sap->udpSocket, reportBuffer, length, 0, sockName,
 			sockaddrlen) < 0)
 	{
 		if (errno != EBADF)		/*	Socket closed.	*/
@@ -1864,6 +1876,189 @@ static int	sendReport(DgrSAP *sap, char *reportBuffer, int headerLength,
 	return 0;
 }
 
+/*	See dgrP.h for the parser's contract.				*/
+
+int _dgrParseInboundSegment(char *buf, int length, uvast *engineId,
+		uvast *sessionNbr, uvast *ckptSerialNbr, uvast *rptSerialNbr,
+		int *headerLength, int *contentOffset, uvast *contentLength)
+{
+	unsigned char *cursor = (unsigned char *) buf;
+	int	       bytesRemaining = length;
+	unsigned int   versionNbr;
+	unsigned int   segmentType;
+	int	       sdnvLength;
+	uvast	       clientSvcId;
+	uvast	       svcDataOffset;
+	uvast	       svcDataLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0; /* Ignore random guck. */
+	}
+
+	versionNbr = ((*cursor) >> 4) & 0x0f;
+	if (versionNbr != 0)
+	{
+		return 0;
+	}
+
+	segmentType = (*cursor) & 0x0f;
+	cursor++;
+	bytesRemaining--;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	sdnvLength = decodeSdnv(engineId, cursor);
+	if (sdnvLength < 1)
+	{
+		return 0;
+	}
+
+	cursor += sdnvLength;
+	bytesRemaining -= sdnvLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	sdnvLength = decodeSdnv(sessionNbr, cursor);
+	if (sdnvLength < 1)
+	{
+		return 0;
+	}
+
+	cursor += sdnvLength;
+	bytesRemaining -= sdnvLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	if (*cursor != 0)
+	{
+		return 0; /* No extension support. */
+	}
+
+	cursor++;
+	bytesRemaining--;
+
+	if (bytesRemaining < 1) /* No content. */
+	{
+		return 0;
+	}
+
+	*headerLength = length - bytesRemaining;
+	if (segmentType == 8) /* Report. */
+	{
+		sdnvLength = decodeSdnv(rptSerialNbr, cursor);
+		if (sdnvLength < 1)
+		{
+			return 0;
+		}
+
+		return 8;
+	}
+
+	if (segmentType != 3) /* Not red data, EOB. */
+	{
+		return 0; /* Not supported. */
+	}
+
+	sdnvLength = decodeSdnv(&clientSvcId, cursor);
+	if (sdnvLength < 1)
+	{
+		return 0;
+	}
+
+	cursor += sdnvLength;
+	bytesRemaining -= sdnvLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	sdnvLength = decodeSdnv(&svcDataOffset, cursor);
+	if (sdnvLength < 1)
+	{
+		return 0;
+	}
+
+	if (svcDataOffset != 0)
+	{
+		return 0; /* Not supported. */
+	}
+
+	cursor += sdnvLength;
+	bytesRemaining -= sdnvLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	sdnvLength = decodeSdnv(&svcDataLength, cursor);
+	if (sdnvLength < 1)
+	{
+		return 0;
+	}
+
+	cursor += sdnvLength;
+	bytesRemaining -= sdnvLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	sdnvLength = decodeSdnv(ckptSerialNbr, cursor);
+	if (sdnvLength < 1)
+	{
+		return 0;
+	}
+
+	cursor += sdnvLength;
+	bytesRemaining -= sdnvLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	sdnvLength = decodeSdnv(rptSerialNbr, cursor);
+	if (sdnvLength < 1)
+	{
+		return 0;
+	}
+
+	cursor += sdnvLength;
+	bytesRemaining -= sdnvLength;
+
+	if (bytesRemaining < 1)
+	{
+		return 0;
+	}
+
+	if (svcDataLength > (uvast) bytesRemaining)
+	{
+		return 0; /* Overstated length. */
+	}
+
+	if (*rptSerialNbr != 0)
+	{
+		return 0; /* Not supported. */
+	}
+
+	*contentOffset = (int) (cursor - (unsigned char *) buf);
+	*contentLength = svcDataLength;
+	return 3;
+}
+
 static void	*receiver(void *parm)
 {
 	DgrSAP			*sap = (DgrSAP *) parm;
@@ -1872,20 +2067,14 @@ static void	*receiver(void *parm)
 	socklen_t		sockaddrlen;
 	unsigned short		portNbr;
 	int			length;
-	unsigned char		*cursor;
-	int			bytesRemaining;
-	unsigned int		versionNbr;
-	unsigned int		segmentType;
-	int			sdnvLength;
+	int			segmentType;
 	uvast			engineId;
 	uvast			sessionNbr;
-	unsigned int		extensionCounts;
-	int			headerLength;
-	uvast			clientSvcId;
-	uvast			svcDataOffset;
-	uvast			svcDataLength;
 	uvast			ckptSerialNbr;
 	uvast			rptSerialNbr;
+	int			headerLength;
+	int			contentOffset;
+	uvast			contentLength;
 	char			reportBuffer[64];
 	int			reclength;
 	DgrRecord		rec;
@@ -1896,7 +2085,7 @@ static void	*receiver(void *parm)
 	while (1)
 	{
 		sockaddrlen = sizeof(struct sockaddr_in);
-		length = irecvfrom(sap->udpSocket, sap->inputBuffer,
+		length = recvfrom(sap->udpSocket, sap->inputBuffer,
 				DGR_BUF_SIZE, 0, sockName, &sockaddrlen);
 		if (length < 0)
 		{
@@ -1923,105 +2112,28 @@ recvfrom");
 			break;		/*	Out of main loop.	*/
 		}
 
-		/*	Parse the LTP segment header.			*/
+		/* Parse the received segment. */
 
-		cursor = (unsigned char *) (sap->inputBuffer);
-		bytesRemaining = length;
-
-		/*	Version number.					*/
-
-		if (bytesRemaining < 1)
+		segmentType = _dgrParseInboundSegment(sap->inputBuffer, length,
+				&engineId, &sessionNbr, &ckptSerialNbr,
+				&rptSerialNbr, &headerLength, &contentOffset,
+				&contentLength);
+		if (segmentType == 8) /* Report. */
 		{
-			continue;	/*	Ignore random guck.	*/
-		}
-
-		versionNbr = ((*cursor) >> 4) & 0x0f;
-		if (versionNbr != 0)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		/*	Segment type.					*/
-
-		segmentType = (*cursor) & 0x0f;
-		cursor++;
-		bytesRemaining--;
-
-		/*	Engine ID.					*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		sdnvLength = decodeSdnv(&engineId, cursor);
-		if (sdnvLength < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		cursor += sdnvLength;
-		bytesRemaining -= sdnvLength;
-
-		/*	Session Nbr.					*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		sdnvLength = decodeSdnv(&sessionNbr, cursor);
-		if (sdnvLength < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		cursor += sdnvLength;
-		bytesRemaining -= sdnvLength;
-
-		/*	Extension counts.				*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		extensionCounts = *cursor;
-		if (extensionCounts != 0)
-		{
-			continue;	/*	No extension support.	*/
-		}
-
-		cursor++;
-		bytesRemaining--;
-
-		/*	Segment content.				*/
-
-		if (bytesRemaining < 1)	/*	No content.		*/
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		/*	Process content as indicated by segment type.	*/
-
-		headerLength = length - bytesRemaining;
-		if (segmentType == 8)	/*	Report.			*/
-		{
-			/*	Get report serial number.		*/
-
-			sdnvLength = decodeSdnv(&rptSerialNbr, cursor);
-			if (sdnvLength < 1)
+			if (sendAck(sap, reportBuffer, headerLength, rptSerialNbr,
+					    sockName, sockaddrlen) < 0)
 			{
-				continue;	/*	Invalid segment.*/
+				break; /* Out of main loop. */
 			}
 
-			cursor += sdnvLength;
-			bytesRemaining -= sdnvLength;
-			if (sendAck(sap, reportBuffer, headerLength,
-				rptSerialNbr, sockName, sockaddrlen) < 0)
-			{
-				break;		/*	Main loop.	*/
-			}
+			/*
+			 * Note: we always return report ACKs (9s), for
+			 * compliance, but we always ignore all received report
+			 * ACKs.  DGR reports are not retransmitted. If the
+			 * report isn't received, the data segment is
+			 * eventually retransmitted and is acknowledged at that
+			 * time.
+			 */
 
 			if (arq(sap, engineId, sessionNbr, DgrHandleRpt))
 			{
@@ -2032,129 +2144,43 @@ recvfrom");
 			continue;
 		}
 
-		/*	Note: we always return report ACKs (9s), for
-		 *	compliance, but we always ignore all received
-		 *	report ACKs.  DGR reports are not retransmitted.
-		 *	If the report isn't received, the data segment
-		 *	is eventually retransmitted and is acknowledged
-		 *	at that time.					*/
-
-		if (segmentType != 3)
+		if (segmentType != 3) /* Not red data, EOB. */
 		{
-			continue;	/*	Not supported.		*/
+			continue;     /* Malformed or unsupported. */
 		}
 
 		/*	Red data, EOB.  Extract sender's port nbr.	*/
 
 		portNbr = ntohs(socketAddress.sin_port);
-
-		/*	Client service ID.				*/
-
-		sdnvLength = decodeSdnv(&clientSvcId, cursor);
-		if (sdnvLength < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		cursor += sdnvLength;
-		bytesRemaining -= sdnvLength;
-
-		/*	Service data offset.				*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		sdnvLength = decodeSdnv(&svcDataOffset, cursor);
-		if (sdnvLength < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		if (svcDataOffset != 0)
-		{
-			continue;	/*	Not supported.		*/
-		}
-
-		cursor += sdnvLength;
-		bytesRemaining -= sdnvLength;
-
-		/*	Service data length.				*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		sdnvLength = decodeSdnv(&svcDataLength, cursor);
-		if (sdnvLength < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		cursor += sdnvLength;
-		bytesRemaining -= sdnvLength;
-
-		/*	Checkpoint serial number.			*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-		sdnvLength = decodeSdnv(&ckptSerialNbr, cursor);
-		if (sdnvLength < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		cursor += sdnvLength;
-		bytesRemaining -= sdnvLength;
-
-		/*	Report serial number.				*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		sdnvLength = decodeSdnv(&rptSerialNbr, cursor);
-		if (sdnvLength < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		cursor += sdnvLength;
-		bytesRemaining -= sdnvLength;
-
-		/*	Client service data.				*/
-
-		if (bytesRemaining < 1)
-		{
-			continue;	/*	Invalid segment.	*/
-		}
-
-		if (rptSerialNbr != 0)
-		{
-			continue;	/*	Not supported.		*/
-		}
-
 		if (_watching())
 		{
 			iwatch('s');
 		}
 
+		/*
+		 * Prevent 32-bit wrap. Ensure contentLength fits within
+		 * positive signed 32-bit int minus struct overhead.
+		 * Must check before sendReport to avoid ACKing dropped data.
+		 */
+		if (contentLength > (uvast) (INT_MAX
+				- sizeof(struct dgr_rec) + 1))
+		{
+			putErrmsg("Receiver dropped packet: length > capacity.",
+			          NULL);
+			continue;
+		}
+
 		/*	Now send acknowledgment (report).		*/
 
 		if (sendReport(sap, reportBuffer, headerLength, ckptSerialNbr,
-				svcDataLength, sockName, sockaddrlen) < 0)
+		               contentLength, sockName, sockaddrlen) < 0)
 		{
 			break;		/*	Out of main loop.	*/
 		}
 
 		/*	Create content arrival event.			*/
 
-		reclength = sizeof(struct dgr_rec) + (svcDataLength - 1);
+		reclength = sizeof(struct dgr_rec) + (contentLength - 1);
 		rec = (DgrRecord) MTAKE(reclength);
 		if (rec == NULL)
 		{
@@ -2166,10 +2192,11 @@ recvfrom");
 		rec->type = DgrMsgIn;
 		rec->portNbr = portNbr;
 		rec->ipAddress = ntohl(socketAddress.sin_addr.s_addr);
-		rec->contentLength = svcDataLength;
+		rec->contentLength = contentLength;
 		rec->segment.id.engineId = engineId;
 		rec->segment.id.sessionNbr = sessionNbr;
-		memcpy(rec->segment.content, cursor, svcDataLength);
+		memcpy(rec->segment.content, sap->inputBuffer + contentOffset,
+				contentLength);
 		if (insertEvent(sap, rec))
 		{
 			writeMemo("[?] DGR receiver thread dropped packet due to OOM.");
@@ -2203,7 +2230,7 @@ static void	cleanUpSAP(DgrSAP *sap)
 
 	if (sap->udpSocket >= 0)
 	{
-		closesocket(sap->udpSocket);
+		close(sap->udpSocket);
 	}
 
 	if (sap->outboundMsgs)
@@ -2502,7 +2529,7 @@ void	dgr_close(DgrSAP *sap)
 	}
 	else
 	{
-		if (isendto(sap->udpSocket, &shutdown, 1, 0, &sockName,
+		if (sendto(sap->udpSocket, &shutdown, 1, 0, &sockName,
 				sizeof(struct sockaddr_in)) < 0)
 		{
 			putSysErrmsg("DGR can't send shutdown packet", NULL);
@@ -2743,8 +2770,8 @@ rcSnoozes++;
 }
 
 int	dgr_receive(DgrSAP *sap, unsigned short *fromPortNbr,
-		unsigned int *fromIpAddress, char *content, int *length,
-		int *errnbr, int timeoutSeconds, DgrRC *rc)
+		unsigned int *fromIpAddress, char *content, int capacity,
+		int *length, int *errnbr, int timeoutSeconds, DgrRC *rc)
 {
 	int		timeoutUsec;
 	LystElt		elt;
@@ -2757,6 +2784,7 @@ int	dgr_receive(DgrSAP *sap, unsigned short *fromPortNbr,
 	CHKERR(length);
 	CHKERR(errnbr);
 	CHKERR(rc);
+	CHKERR(capacity > 0);
 	if (ion_atomic_get(&sap->state) == DgrSapDamaged)
 	{
 		writeMemo("[?] DGR access point damaged; close and reopen.");
@@ -2794,47 +2822,69 @@ int	dgr_receive(DgrSAP *sap, unsigned short *fromPortNbr,
 			return -1;
 		}
 
-		/*	Lyst is no longer empty, or SAP is now closed.	*/
+		/*	Lyst is no longer empty, or SAP is now closed.
+		 *	SAP might have been closed while we slept.	*/
 
-		break;				/*	Out of loop.	*/
-	}
+		if (ion_atomic_get(&sap->state) == DgrSapDamaged)
+		{
+			writeMemo("[?] DGR access point no longer usable.");
+			*rc = DgrFailed;
+			return 0;
+		}
 
-	/*	SAP might have been closed while we were sleeping.	*/
+		if (ion_atomic_get(&sap->state) == DgrSapClosed)
+		{
+			writeMemo("[i] DGR access point has been closed.");
+			*rc = DgrFailed;
+			return 0;
+		}
 
-	if (ion_atomic_get(&sap->state) == DgrSapDamaged)
-	{
-		writeMemo("[?] DGR access point no longer usable.");
-		*rc = DgrFailed;
-		return 0;
-	}
-
-	if (ion_atomic_get(&sap->state) == DgrSapClosed)
-	{
-		writeMemo("[i] DGR access point has been closed.");
-		*rc = DgrFailed;
-		return 0;
-	}
-
-	llcv_lock(sap->inboundCV);
-	elt = lyst_first(sap->inboundEvents);
-	if (elt == NULL)
-	{
+		llcv_lock(sap->inboundCV);
+		elt = lyst_first(sap->inboundEvents);
+		if (elt == NULL)
+		{
+			llcv_unlock(sap->inboundCV);
+			*rc = DgrInterrupted;
+			return 0;
+		}
+		rec = (DgrRecord) lyst_data(elt);
+		lyst_delete(elt);
 		llcv_unlock(sap->inboundCV);
-		*rc = DgrInterrupted;
-		return 0;
-	}
-	rec = (DgrRecord) lyst_data(elt);
-	lyst_delete(elt);
-	llcv_unlock(sap->inboundCV);
 
-	if (rec == NULL)
+		if (rec == NULL)
+		{
+			*rc =  DgrInterrupted;
+			return 0;
+		}
+
+		/*
+		 * Reject oversized inbound network payloads to prevent memory
+		 * corruption. The receiver bounds inbound content to DGR_BUF_SIZE
+		 * (65535 bytes), but callers may provide a smaller destination
+		 * capacity. Local delivery status records bypass this discard
+		 * and are safely truncated.
+		 */
+
+		if (rec->contentLength > capacity)
+		{
+			if (rec->type == DgrMsgIn)
+			{
+				putErrmsg("DGR receive aborted: record > dest capacity.", NULL);
+				MRELEASE(rec);
+				*rc = DgrFailed;
+				continue;
+			}
+		}
+
+		break;			/*	Deliver this event.	*/
+	}
+
+	*length = MIN(rec->contentLength, capacity);
+	if (*length > 0)
 	{
-		*rc =  DgrInterrupted;
-		return 0;
+		memcpy(content, rec->segment.content, *length);
 	}
 
-	*length = rec->contentLength;
-	memcpy(content, rec->segment.content, rec->contentLength);
 	switch (rec->type)
 	{
 	case DgrMsgIn:

@@ -4,7 +4,15 @@
 
 									*/
 
-#include <bp.h>
+#include "bp.h"
+#include "ion.h"
+#include "platform.h"
+#include "sdrmgt.h"
+#include "sdrxn.h"
+#include "zco.h"
+
+#include <string.h>
+
 #include "check.h"
 #include "testutil.h"
 
@@ -24,6 +32,8 @@ int main(int argc, char **argv)
 	int rxLen;
 	char rxContent[sizeof(testLine)];
 
+	(void) argc;
+
 	/* Clean up any leftover ION instance from a previous test */
 	synch_killm(60);
 
@@ -32,11 +42,8 @@ int main(int argc, char **argv)
 			NULL,
 			NULL,
 			"loopback-tcp/loopback.bprc",
-			"loopback-tcp/loopback.ipnrc",
+			NULL,
 			NULL);
-	ionstart_default_config(NULL, NULL, NULL,
-			"loopback-tcp/loopbackstart.bprc",
-			NULL, NULL);
 
 	/* Attach to ION */
 	fail_unless(bp_attach() >= 0);
@@ -78,5 +85,5 @@ int main(int argc, char **argv)
 	/* Stop ION */
 	ionstop();
 
-	CHECK_FINISH;
+	return check_summary(argv[0]);
 }

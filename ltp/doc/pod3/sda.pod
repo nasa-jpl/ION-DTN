@@ -70,7 +70,8 @@ Returns 0 on success, -1 on any system failure.
 
 =item void sda_interrupt(void)
 
-Interrupts sda_run().
+Interrupts sda_run().  This function is not async-signal-safe and is unsafe to
+call from a signal handler.
 
 =back
 

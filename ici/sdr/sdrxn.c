@@ -1001,7 +1001,7 @@ static void	clearTransaction(Sdr sdrv)
 			isprintf(logfilename, sizeof logfilename,
 					"%s%c%s.sdrlog", sdrv->sdr->pathName,
 					ION_PATH_DELIMITER, sdrv->sdr->name);
-			sdrv->logfile = iopen(logfilename,
+			sdrv->logfile = open(logfilename,
 					O_RDWR | O_CREAT | O_TRUNC, 0777);
 			if (sdrv->logfile == -1)
 			{
@@ -1371,7 +1371,7 @@ static int	createDsFile(SdrState *sdr, char *dsfilename)
 	}
 
 	memset(buffer, 0 , bufsize);
-	dsfile = iopen(dsfilename, O_RDWR | O_CREAT, 0777);
+	dsfile = open(dsfilename, O_RDWR | O_CREAT, 0777);
 	if (dsfile == -1)
 	{
 		MRELEASE(buffer);
@@ -1608,6 +1608,36 @@ static void	destroySdr(SdrState *sdr)
 	sm_SemGive(lock);
 }
 
+/*	Conservative default size for a DRAM-only heap's in-memory
+ *	reversibility log.  The log only ever holds a single open
+ *	transaction's logged volume, so it is bounded by a fraction of the
+ *	heap, clamped to a floor/ceiling and never exceeding the heap
+ *	itself.  Tune via an explicit logSize informed by 'sdr_stats'
+ *	maxLogLength.							*/
+static size_t	defaultMemoryLogSize(size_t heapWords)
+{
+	size_t	heapSize = heapWords * WORD_SIZE;
+	size_t	v = heapSize / ION_LOG_AUTO_DIVISOR;
+
+	if (v < ION_LOG_AUTO_FLOOR)	v = ION_LOG_AUTO_FLOOR;
+	if (v > ION_LOG_AUTO_CEIL)	v = ION_LOG_AUTO_CEIL;
+	if (v > heapSize)		v = heapSize;
+	return v;
+}
+
+/*	Must run before the stored-profile comparison and the memory-vs-file
+ *	branch, and only for reversible SDRs (the caller has already forced
+ *	logSize 0 for the non-reversible case).				*/
+static size_t	resolveAutoLogSize(int configFlags, size_t heapWords)
+{
+	if (configFlags & SDR_IN_FILE)
+	{
+		return 0;		/*	Durable heap -> file log.	*/
+	}
+
+	return defaultMemoryLogSize(heapWords);	/*	DRAM-only -> memory.	*/
+}
+
 int	sdr_load_profile(char *name, int configFlags, size_t heapWords,
 		int heapKey, size_t logSize, int logKey, char *pathName,
 		char *restartCmd)
@@ -1657,6 +1687,10 @@ SDR heap data, the heap MUST be resident in memory.", itoa(configFlags));
 	{
 		logSize = 0;
 		logKey = SM_NO_KEY;
+	}
+	else if (logSize == ION_LOGSIZE_AUTO)
+	{
+		logSize = resolveAutoLogSize(configFlags, heapWords);
 	}
 
 	for (elt = sm_list_first(sdrwm, sch->sdrs); elt;
@@ -1810,7 +1844,7 @@ in file and transaction reversibility", sdr->pathName);
 			isprintf(logfilename, sizeof logfilename,
 					"%s%c%s.sdrlog", sdr->pathName,
 					ION_PATH_DELIMITER, name);
-			logfile = iopen(logfilename,
+			logfile = open(logfilename,
 					O_RDWR | O_CREAT | O_APPEND, 0777);
 			if (logfile == -1)
 			{
@@ -1831,13 +1865,31 @@ in file and transaction reversibility", sdr->pathName);
 				return -1;
 			}
 		}
+
+		/*	Make the (now tier-coupled) log choice visible.	*/
+
+		if (sdr->logSize > 0)
+		{
+			isprintf(logfilename, sizeof logfilename, "[i] SDR \
+'%s' reversibility log: memory, %lu bytes. Override with 'logSize' in \
+.ionconfig; monitor headroom with 'sdrwatch -s'.", name,
+					(unsigned long) sdr->logSize);
+		}
+		else
+		{
+			isprintf(logfilename, sizeof logfilename, "[i] SDR \
+'%s' reversibility log: file (reboot-durable). Set 'logSize' > 0 in .ionconfig \
+for an in-memory log.", name);
+		}
+
+		writeMemo(logfilename);
 	}
 
 	if (sdr->configFlags & SDR_IN_FILE)
 	{
 		isprintf(dsfilename, sizeof dsfilename, "%s%c%s.sdr",
 				sdr->pathName, ION_PATH_DELIMITER, name);
-		dsfile = iopen(dsfilename, O_RDWR, 0777);
+		dsfile = open(dsfilename, O_RDWR, 0777);
 		if (dsfile == -1)	/*	No dataspace file.	*/
 		{
 			dsfile = createDsFile(sdr, dsfilename);
@@ -1949,6 +2001,10 @@ int	sdr_reload_profile(char *name, int configFlags, size_t heapWords,
 		logSize = 0;
 		logKey = SM_NO_KEY;
 	}
+	else if (logSize == ION_LOGSIZE_AUTO)
+	{
+		logSize = resolveAutoLogSize(configFlags, heapWords);
+	}
 
 	for (elt = sm_list_first(sdrwm, sch->sdrs); elt;
 			elt = sm_list_next(sdrwm, elt))
@@ -2055,7 +2111,7 @@ Sdr	Sdr_start_using(char *name)
 	{
 		isprintf(dsfilename, sizeof dsfilename, "%s%c%s.sdr",
 				sdr->pathName, ION_PATH_DELIMITER, name);
-		sdrv->dsfile = iopen(dsfilename, O_RDWR, 0777);
+		sdrv->dsfile = open(dsfilename, O_RDWR, 0777);
 		if (sdrv->dsfile == -1)
 		{
 			sm_SemGive(lock);
@@ -2088,7 +2144,7 @@ Sdr	Sdr_start_using(char *name)
 			isprintf(logfilename, sizeof logfilename,
 					"%s%c%s.sdrlog", sdr->pathName,
 					ION_PATH_DELIMITER, name);
-			sdrv->logfile = iopen(logfilename,
+			sdrv->logfile = open(logfilename,
 					O_RDWR | O_CREAT | O_APPEND, 0777);
 			if (sdrv->logfile == -1)
 			{
@@ -2370,6 +2426,20 @@ int	sdr_end_xn(Sdr sdrv)
 #ifdef SDR_PERF_INSTRUMENTATION
 			SDR_PERF_XN_END(&sdr->perfCounters, &sdrv->perfStats);
 #endif
+#ifdef SDR_FREELIST_SWEEP
+			/*	Writer hunt: the transaction lock is still
+			 *	held, so validate the whole large-pool free
+			 *	list now.  If this modifying transaction
+			 *	corrupted a link, sweepLargePoolFreeList (via
+			 *	reportFreeListCorruption) logs it, prints the
+			 *	stack naming the writer, and crashes the
+			 *	transaction -- so skip the commit here.		*/
+			if (sdr->modified && !sdr->xnCanceled
+			&& sweepLargePoolFreeList(sdrv) < 0)
+			{
+				return 0;
+			}
+#endif
 			terminateXn(sdrv);
 		}
 
@@ -2571,12 +2641,14 @@ static int	writeToLog(const char *file, int line, Sdr sdrv, char *from,
 	{
 		if (sdr->logLength + length > sdr->logSize)
 		{
-			char buf[256];
-			isprintf(buf, sizeof(buf), "Log max size exceeded. \
-SDR: %s  logSize: %lu logLength: %lu length: %lu depth: %d",
-					sdr->name, (unsigned long) sdr->logSize,
+			char buf[320];
+			isprintf(buf, sizeof(buf), "Log max size exceeded \
+(SDR '%s', logSize %lu, logLength %lu, needed %lu, depth %d). Increase \
+'logSize' in .ionconfig (observed max via 'sdrwatch -s'), or set 'logSize 0' \
+for an unbounded file log.", sdr->name, (unsigned long) sdr->logSize,
 					(unsigned long) sdr->logLength,
-					(unsigned long) length, sdr->xnDepth);
+					(unsigned long) (sdr->logLength + length),
+					sdr->xnDepth);
 			_putErrmsg(file, line, buf, NULL);
 			return -1;
 		}
@@ -2617,28 +2689,31 @@ void _sdrput(const char *file, int line, Sdr sdrv, SdrAddress into, char *from,
 	CHKVOID(from);
 	sdr = sdrv->sdr;
 
-	/*	Defensive check: verify current task still owns the
-	 *	transaction.  After transaction crash/cancellation,
-	 *	another task may have taken ownership while this
-	 *	task's call stack is still unwinding.  If we don't
-	 *	own the transaction, silently return to avoid
-	 *	corrupting the new owner's transaction.		*/
+	/*	Defensive check: verify this task AND thread still own
+	 *	the transaction.  After a transaction crash/cancellation,
+	 *	another task or thread may have taken ownership while
+	 *	this call stack is still unwinding.  sm_TaskIdSelf() is
+	 *	process-granular (getpid() on Linux), so a sibling thread
+	 *	that re-locked the SDR would share our task id; sdr_in_xn()
+	 *	also checks the owning thread, so use it to avoid
+	 *	corrupting another owner's transaction.			*/
 
-	if (sdr->sdrOwnerTask != sm_TaskIdSelf())
+	if (!sdr_in_xn(sdrv))
 	{
 #ifdef DEBUG_BUILD
 		char	buf[128];
 		isprintf(buf, sizeof(buf),
-			"[!] SDR write owner mismatch: sdrOwnerTask=%d, sm_TaskIdSelf()=%d",
-			sdr->sdrOwnerTask, sm_TaskIdSelf());
+			"[!] SDR write not xn owner: sdrOwnerTask=%d, self=%d \
+(task or thread mismatch)", sdr->sdrOwnerTask, sm_TaskIdSelf());
 		writeMemo(buf);
 		printStackTrace();
 #endif
-		return;		/*	No longer transaction owner.	*/
+		return;		/*	Not the transaction owner.	*/
 	}
 	if (length > sdr->dsSize || into > sdr->dsSize - length)
 	{
 		_putErrmsg(file, line, _violationMsg(), "write");
+		printStackTrace();	/*	Names the writer.	*/
 		crashXn(sdrv);
 		return;
 	}
@@ -2648,6 +2723,7 @@ void _sdrput(const char *file, int line, Sdr sdrv, SdrAddress into, char *from,
 		if (sdrBoundaryViolated(sdrv, into, length))
 		{
 			_putErrmsg(file, line, _violationMsg(), "write");
+			printStackTrace();	/*	Names the writer.	*/
 			crashXn(sdrv);
 			return;
 		}
@@ -2801,6 +2877,7 @@ void _sdrfetch(Sdr sdrv, char *into, SdrAddress from, size_t length)
 	{
 		memset(into, 0, length);	/*	Default value.	*/
 		putErrmsg(_violationMsg(), "read");
+		printStackTrace();	/*	Names the reader.	*/
 		crashXn(sdrv);			/*	Releases SDR.	*/
 		return;
 	}

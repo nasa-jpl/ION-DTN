@@ -541,7 +541,7 @@ int	cfdpInit(void)
 		cfdpdbBuf.transactionInactivityLimit = 86400;
 		cfdpdbBuf.checkTimerPeriod = 86400;	/*	1 day.	*/
 		cfdpdbBuf.checkTimeoutLimit = 7;
-		cfdpdbBuf.maxQueuedEvents = 20;
+		cfdpdbBuf.maxQueuedEvents = 100;
 		cfdpdbBuf.maxTransmitRate = 0;		/*	Unlimited.	*/
 
 		/*	Management information.				*/
@@ -1178,13 +1178,13 @@ int addFsResp(SdrObject list, CfdpAction action, int status,
 {
 	Sdr			sdr = getIonsdr();
 	CfdpDB			*cfdpConstants = _cfdpConstants();
-	FilestoreResponse	fsresp;
+	FilestoreResponse	fsresp = {0};
 	SdrObject		addr;
 
 	CHKERR(list);
 	CHKERR(firstFileName == NULL || strlen(firstFileName) < 256);
 	CHKERR(secondFileName == NULL || strlen(secondFileName) < 256);
-	CHKERR(message == NULL || strlen(secondFileName) < 256);
+	CHKERR(message == NULL || strlen(message) < 256);
 	CHKERR(sdr_list_list(sdr, sdr_list_user_data(sdr, list))
 			== cfdpConstants->fsreqLists);
 	CHKERR(sdr_begin_xn(sdr));
@@ -1488,8 +1488,12 @@ SdrObject findOutFdu(CfdpTransactionId *transactionId, OutFdu *fduBuf,
 	{
 		fduObj = sdr_list_data(sdr, elt);
 		sdr_read(sdr, (char *) fduBuf, fduObj, sizeof(OutFdu));
-		if (memcmp(fduBuf->transactionId.transactionNbr.buffer,
-				transactionId->transactionNbr.buffer, 8) == 0)
+		if (memcmp(fduBuf->transactionId.sourceEntityNbr.buffer,
+				    transactionId->sourceEntityNbr.buffer,
+				    8) == 0 &&
+				memcmp(fduBuf->transactionId.transactionNbr.buffer,
+						transactionId->transactionNbr.buffer,
+						8) == 0)
 		{
 			*fduElt = elt;
 			return fduObj;
@@ -1662,6 +1666,18 @@ int	cancelOutFdu(CfdpTransactionId *transactionId, CfdpCondition condition,
 
 	sdr_stage(sdr, NULL, fduObj, 0);
 	fduBuf.state = FduCanceled;
+	if (fduBuf.finishedEventPosted)
+	{
+		/*	A Transaction-Finished indication has already
+		 *	been delivered for this transaction (e.g., on
+		 *	receipt of a Finished PDU); posting another
+		 *	would confuse the user application.		*/
+
+		sdr_write(sdr, fduObj, (char *) &fduBuf, sizeof(OutFdu));
+		return reqNbr;
+	}
+
+	fduBuf.finishedEventPosted = 1;
 	sdr_write(sdr, fduObj, (char *) &fduBuf, sizeof(OutFdu));
 	memset((char *) &event, 0, sizeof(CfdpEvent));
 	event.type = CfdpTransactionFinishedInd;
@@ -1739,6 +1755,18 @@ void destroyOutFdu(OutFdu *fdu, SdrObject fduObj, SdrObject fduElt)
 	if (fdu->fileRef)
 	{
 		zco_destroy_file_ref(sdr, fdu->fileRef);
+	}
+	else if (fdu->sourceFileName[0] != '\0')
+	{
+		/*
+		 * No ZCO fileRef was created (e.g., 0-byte listing or FDU
+		 * canceled prior to data PDU issuance), so safe to unlink
+		 * sandbox artifact immediately.
+		 */
+		if (strstr(fdu->sourceFileName, "/.proxy_artifacts/") != NULL)
+		{
+			unlink(fdu->sourceFileName);
+		}
 	}
 
 	sdr_free(sdr, fduObj);
@@ -1918,9 +1946,14 @@ static int	abandonInFdu(CfdpTransactionId *transactionId,
 		return -1;
 	}
 
-	if (fduBuf.destFileName)
+	/*
+	 * Delete only the transaction's own working file, and only when it is
+	 * distinct from the destination.
+	 */
+	if (fduBuf.workingFileName &&
+			fduBuf.workingFileName != fduBuf.destFileName)
 	{
-		sdr_string_read(sdr, fileName, fduBuf.destFileName);
+		sdr_string_read(sdr, fileName, fduBuf.workingFileName);
 		unlink(fileName);
 	}
 
@@ -3056,7 +3089,15 @@ int	enqueueCfdpEvent(CfdpEvent *event)
 
 	while (sdr_list_length(sdr, cfdpdb.events) > cfdpdb.maxQueuedEvents)
 	{
+		CfdpEvent	discardedEvent;
+
 		elt = sdr_list_first(sdr, cfdpdb.events);
+		sdr_read(sdr, (char *) &discardedEvent, sdr_list_data(sdr,
+				elt), sizeof(CfdpEvent));
+		writeMemoNote("[?] CFDP event queue overflow; discarding \
+oldest unread event.  To avoid this, drain events faster or raise the limit \
+with cfdpadmin 'm maxevents'.  Discarded event type",
+				itoa(discardedEvent.type));
 		sdr_free(sdr, sdr_list_data(sdr, elt));
 		sdr_list_delete(sdr, elt, NULL, NULL);
 	}
@@ -3100,6 +3141,9 @@ int	handleFault(CfdpTransactionId *transactionId, CfdpCondition fault,
 	CHKERR(handler);
 	*handler = CfdpNoHandler;
 
+	memset((char *) &inFdu, 0, sizeof(InFdu));
+	memset((char *) &outFdu, 0, sizeof(OutFdu));
+
 	/* Load CFDP database */
 
 	sdr_read(sdr, (char *) &cfdpdb, getCfdpDbObject(), sizeof(CfdpDB));
@@ -3109,7 +3153,6 @@ int	handleFault(CfdpTransactionId *transactionId, CfdpCondition fault,
 	if (memcmp(transactionId->sourceEntityNbr.buffer,
 			cfdpdb.ownEntityNbr.buffer, 8) == 0)
 	{
-		memset((char *) &outFdu, 0, sizeof(OutFdu));
 		fduObj = findOutFdu(transactionId, &outFdu, &fduElt);
 		if (fduObj != 0)
 		{
@@ -3123,7 +3166,6 @@ int	handleFault(CfdpTransactionId *transactionId, CfdpCondition fault,
 	}
 	else
 	{
-		memset((char *) &inFdu, 0, sizeof(InFdu));
 		fduObj = findInFdu(transactionId, &inFdu, &fduElt, 0);
 		if (fduObj != 0)
 		{
@@ -3167,10 +3209,14 @@ int	handleFault(CfdpTransactionId *transactionId, CfdpCondition fault,
 		if (memcmp(transactionId->sourceEntityNbr.buffer,
 				cfdpdb.ownEntityNbr.buffer, 8) == 0)
 		{
+#if CFDPDEBUG
 			printf("canceling outFdu?\n");
+#endif
 			return cancelOutFdu(transactionId, fault, 0);
 		}
+#if CFDPDEBUG
 		printf("canceling inFdu!\n");
+#endif
 		return completeInFdu(&inFdu, fduObj, fduElt, fault, 0);
 
 	case CfdpSuspend:
@@ -3233,11 +3279,16 @@ int	handleFault(CfdpTransactionId *transactionId, CfdpCondition fault,
 
 /*	*	*	PDU issuance functions	*	*	*	*/
 
-static SdrObject selectOutFdu(CfdpDB *cfdpdb, OutFdu *buffer)
+static SdrObject selectOutFdu(CfdpDB *cfdpdb, OutFdu *buffer, CfdpFduRanker ranker)
 {
 	Sdr	sdr = getIonsdr();
 	SdrObject elt;
 	SdrObject obj;
+	SdrObject bestObj = 0;
+	int	  rank;
+	int	  bestRank = 0;
+
+	/*	Highest rank first; FIFO among FDUs of equal rank.	*/
 
 	for (elt = sdr_list_first(sdr, cfdpdb->outboundFdus); elt;
 			elt = sdr_list_next(sdr, elt))
@@ -3250,10 +3301,25 @@ static SdrObject selectOutFdu(CfdpDB *cfdpdb, OutFdu *buffer)
 			continue;
 		}
 
-		return obj;
+		if (ranker == NULL)
+		{
+			return obj;
+		}
+
+		rank = ranker(buffer->utParms, buffer->utParmsLength);
+		if (bestObj == 0 || rank > bestRank)
+		{
+			bestRank = rank;
+			bestObj = obj;
+		}
 	}
 
-	return 0;
+	if (bestObj)
+	{
+		sdr_read(sdr, (char *) buffer, bestObj, sizeof(OutFdu));
+	}
+
+	return bestObj;
 }
 
 static int selectFduPdu(OutFdu *fdu, SdrObject *pdu, int *pduIsFileData,
@@ -3300,8 +3366,22 @@ static int selectFduPdu(OutFdu *fdu, SdrObject *pdu, int *pduIsFileData,
 	{
 		if (fdu->fileRef == 0)
 		{
+			char	*cleanup = NULL;
+
+			/*
+			 * Pass "" cleanup for .proxy_artifacts so ZCO unlinks
+			 * the file only after all outbound bundle/LTP ZCO
+			 * extents release fileRef.
+			 */
+			if (strstr(fdu->sourceFileName,
+					"/.proxy_artifacts/") != NULL)
+			{
+				cleanup = "";
+			}
+
 			fdu->fileRef = zco_create_file_ref(sdr,
-					fdu->sourceFileName, NULL, ZcoOutbound);
+					fdu->sourceFileName, cleanup,
+					ZcoOutbound);
 			if (fdu->fileRef == 0)
 			{
 				putErrmsg("No space for file ZCO ref.", NULL);
@@ -3428,7 +3508,8 @@ static int selectFduPdu(OutFdu *fdu, SdrObject *pdu, int *pduIsFileData,
 
 static int selectOutPdu(CfdpDB *db, SdrObject *pdu, SdrObject *fdu,
 			OutFdu *fduBuffer, FinishPdu *fpdu, int *direction,
-			int *pduIsFileData, int *haveMetadata)
+			int *pduIsFileData, int *haveMetadata,
+			CfdpFduRanker ranker)
 {
 	Sdr	sdr = getIonsdr();
 	SdrObject elt;
@@ -3467,7 +3548,7 @@ static int selectOutPdu(CfdpDB *db, SdrObject *pdu, SdrObject *fdu,
 	/*	Look for a forward PDU.					*/
 
 	*direction = 0;			/*	Toward destination.	*/
-	*fdu = selectOutFdu(db, fduBuffer);
+	*fdu = selectOutFdu(db, fduBuffer, ranker);
 	if (*fdu)
 	{
 		sdr_stage(sdr, NULL, *fdu, 0);
@@ -3483,7 +3564,7 @@ static int selectOutPdu(CfdpDB *db, SdrObject *pdu, SdrObject *fdu,
 }
 
 int cfdpDequeueOutboundPdu(SdrObject *pdu, OutFdu *fduBuffer, FinishPdu *fpdu,
-		int *direction)
+		int *direction, CfdpFduRanker ranker)
 {
 	Sdr			sdr = getIonsdr();
 	CfdpVdb			*cfdpvdb = _cfdpvdb(NULL);
@@ -3557,7 +3638,7 @@ int cfdpDequeueOutboundPdu(SdrObject *pdu, OutFdu *fduBuffer, FinishPdu *fpdu,
 
 	CHKERR(sdr_begin_xn(sdr));
 	if (selectOutPdu(&cfdpdb, pdu, &fdu, fduBuffer, fpdu, direction,
-			&pduIsFileData, &haveMetadata) < 0)
+			&pduIsFileData, &haveMetadata, ranker) < 0)
 	{
 		putErrmsg("UTO can't get outbound PDU.", NULL);
 		sdr_cancel_xn(sdr);
@@ -3588,7 +3669,7 @@ int cfdpDequeueOutboundPdu(SdrObject *pdu, OutFdu *fduBuffer, FinishPdu *fpdu,
 
 		CHKERR(sdr_begin_xn(sdr));
 		if (selectOutPdu(&cfdpdb, pdu, &fdu, fduBuffer, fpdu, direction,
-				&pduIsFileData, &haveMetadata) < 0)
+				&pduIsFileData, &haveMetadata, ranker) < 0)
 		{
 			putErrmsg("UTO can't get outbound PDU.", NULL);
 			sdr_cancel_xn(sdr);
@@ -3979,6 +4060,18 @@ static int	handleFinishPdu(unsigned char *cursor, int bytesRemaining,
 	}
 
 	fdu->finishReceived = 1;
+	if (fdu->finishedEventPosted)
+	{
+		/*	A Transaction-Finished indication has already
+		 *	been delivered for this transaction (e.g., on
+		 *	cancellation); note receipt of the Finished PDU
+		 *	but don't post a duplicate indication.		*/
+
+		sdr_write(sdr, fduObj, (char *) fdu, sizeof(OutFdu));
+		return 0;
+	}
+
+	fdu->finishedEventPosted = 1;
 	memset((char *) &event, 0, sizeof(CfdpEvent));
 	memcpy((char *) &event.transactionId, (char *) &fdu->transactionId,
 			sizeof(CfdpTransactionId));
@@ -5406,7 +5499,6 @@ int	cfdpHandleInboundPdu(unsigned char *buf, int length)
 	unsigned short		deliveredCRC;
 	unsigned short		computedCRC;
 	CfdpTransactionId	transactionId;
-	CfdpHandler		handler;
 	SdrObject		fduObj;
 	InFdu			fduBuf;
 	OutFdu			outFduBuf;
@@ -5524,8 +5616,8 @@ printf("...PDU known not to be corrupt...\n");
 #if CFDPDEBUG
 printf("...wrong CFDP transmission mode...\n");
 #endif
-		return handleFault(&transactionId,
-				CfdpInvalidTransmissionMode, &handler);
+		writeMemo("[?] CFDP discarding PDU in unsupported (acknowledged) transmission mode.");
+		return 0;
 	}
 
 	if (cfdpvdb->watching & WATCH_q)

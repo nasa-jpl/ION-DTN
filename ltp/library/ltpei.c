@@ -15,9 +15,17 @@
  *  02-19-14    TC      - Modified signature of function
  *                        getIndexOfExtensionField and getExtensionField
  */
+
+#include "ltpei.h"
+
+#include <string.h>
+
 #include "ion.h"
 #include "ltpP.h"
-#include "ltpei.h"
+#include "platform.h"
+#include "sdrlist.h"
+#include "sdrmgt.h"
+
 #include "ltpextensions.c"
 
 /* The number of LTP extensions. */
@@ -174,6 +182,7 @@ int	ltpei_parse_extension(char **cursor, int *bytesRemaining, Lyst exts,
 	extractSmallSdnv(&valueLength, cursor, bytesRemaining);
 	if (valueLength == 0 || *bytesRemaining < 0 || (unsigned int)*bytesRemaining < valueLength)
 	{
+		MRELEASE(extField);
 		return 0;	/*	Corrupt.			*/
 	}
 
@@ -204,7 +213,11 @@ void	ltpei_discard_extensions(Lyst extsList)
 	LystElt			elt;
 	LtpExtensionInbound	*ext;
 
-	CHKVOID(extsList);
+	if (extsList == NULL)
+	{
+		return;
+	}
+
 	while ((elt = lyst_first(extsList)) != NULL)
 	{
 		ext = (LtpExtensionInbound *) lyst_data(elt);

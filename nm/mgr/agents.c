@@ -23,12 +23,17 @@
  **  10/06/18  E. Birrane      Initial Implementation (JHU/APL)
  *****************************************************************************/
 
-// Application headers.
 #include "agents.h"
-
-
-#include "../shared/utils/debug.h"
 #include "nm_mgr.h"
+#include "shared/primitives/report.h"
+#include "shared/primitives/table.h"
+#include "shared/utils/debug.h"
+#include "shared/utils/nm_types.h"
+#include "shared/utils/utils.h"
+#include "shared/utils/vector.h"
+
+#include <string.h>
+#include <sys/stat.h>
 
 agent_autologging_cfg_t agent_log_cfg = {
  // Defaults (nominal, disabled on startup)
@@ -133,7 +138,7 @@ void agent_rotate_log(agent_t *agent, int force)
 #if defined(VXWORKS)
 				mkdir(fn);
 #else
-				mkdir(fn,0777); // This will fail if directory already exists, which is acceptable
+				mkdir(fn, 0755); // This will fail if directory already exists, which is acceptable
 #endif
 			}
 		}
@@ -172,6 +177,12 @@ int agent_cb_comp(void *key, void *cur_val)
 	CHKUSR(rx, -1);
 	CHKUSR(a, -1);
 
+	/*
+	* Static analysis note (Clang scan-build):
+	* The analyzer cannot see that CHKUSR explicitly returns on NULL.
+	* Pointers 'rx' and 'a' are guaranteed non-NULL before reaching
+	* this strncmp operation.
+	*/
 	return strncmp(rx, a->eid.name, AMP_MAX_EID_LEN);
 }
 

@@ -19,6 +19,34 @@ typedef struct
 	BpSAP		rxSap;
 } RxThreadParms;
 
+/*
+ * Bundle priority, then ordinal within expedited priority.
+ * Missing UT parms or an invalid class rank as standard.
+ */
+static int rankFdu(const unsigned char *utParms, int utParmsLength)
+{
+	BpUtParms parms;
+
+	if (utParmsLength != sizeof(BpUtParms))
+	{
+		return BP_STD_PRIORITY << 8;
+	}
+
+	memcpy(&parms, utParms, sizeof(BpUtParms));
+	switch (parms.classOfService)
+	{
+	case BP_BULK_PRIORITY:
+		return BP_BULK_PRIORITY << 8;
+
+	case BP_EXPEDITED_PRIORITY:
+		return (BP_EXPEDITED_PRIORITY << 8) + parms.ancillaryData.ordinal;
+
+	case BP_STD_PRIORITY:
+	default:
+		return BP_STD_PRIORITY << 8;
+	}
+}
+
 /*	*	*	Receiver thread functions	*	*	*/
 
 static void	*receivePdus(void *parm)
@@ -29,6 +57,8 @@ static void	*receivePdus(void *parm)
 	Sdr		sdr;
 	BpDelivery	dlv;
 	int		contentLength;
+	vast		aduLength;
+	char		msgBuf[80];
 	ZcoReader	reader;
 	unsigned char	*buffer;
 
@@ -68,7 +98,23 @@ static void	*receivePdus(void *parm)
 			break;
 
 		case BpPayloadPresent:
-			contentLength = zco_source_data_length(sdr, dlv.adu);
+			aduLength = zco_source_data_length(sdr, dlv.adu);
+			if (aduLength > CFDP_MAX_PDU_SIZE)
+			{
+				/*	A CFDP PDU cannot exceed
+				 *	CFDP_MAX_PDU_SIZE, so an ADU larger
+				 *	than the receive buffer is malformed:
+				 *	discard it rather than overrun the
+				 *	buffer, and keep receiving.	*/
+
+				isprintf(msgBuf, sizeof msgBuf, "[?] bputa "
+					"discarding oversized CFDP ADU ("
+					VAST_FIELDSPEC " bytes).", aduLength);
+				writeMemo(msgBuf);
+				break;
+			}
+
+			contentLength = (int) aduLength;
 			CHKNULL(sdr_begin_xn(sdr));
 			zco_start_receiving(dlv.adu, &reader);
 			if (zco_receive_source(sdr, &reader, contentLength,
@@ -206,7 +252,7 @@ int	main(void)
 		/*	Get an outbound CFDP PDU for transmission.	*/
 
 		if (cfdpDequeueOutboundPdu(&pduZco, &fduBuffer, &fpdu,
-				&direction) < 0 || pduZco == 0)
+				&direction, rankFdu) < 0 || pduZco == 0)
 		{
 			writeMemo("[?] bputa can't dequeue outbound CFDP PDU; \
 terminating.");

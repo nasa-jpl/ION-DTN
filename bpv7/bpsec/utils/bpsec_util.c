@@ -73,6 +73,10 @@
  *                              FILE INCLUSIONS                              *
  *****************************************************************************/
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include "bpsec_util.h"
 #include "sc_value.h"
 #include "sci_valmap.h"
@@ -546,9 +550,11 @@ static int canonicalizePrimaryBlock(Bundle *bundle, SdrObject *zcoOut)
 	switch (zco)
 	{
 	case ((SdrObject) ERROR):
+		sdr_free(sdr, blkBytes);
 		return -1;
 
 	case 0:
+		sdr_free(sdr, blkBytes);
 		putErrmsg("ZCO failure in primary block canonicalization.",
 				NULL);
 		return 0;	/*	No canonicalization.		*/
@@ -582,8 +588,27 @@ static int canonicalizePayloadBlock(Bundle *bundle, SdrObject *zcoOut)
 	*zcoOut = 0;
 	payload.length = bundle->payload.length;
 	payload.crcType = bundle->payload.crcType;
-	payload.content = zco_clone(sdr, bundle->payload.content, 0,
-			payload.length);
+	if (payload.length == 0)
+	{
+		/*	A zero-length payload is legal in BPv7 (the
+		 *	payload block's data is the empty CBOR byte
+		 *	string h'').  zco_clone() rejects a zero-length
+		 *	clone with an assertion, so canonicalizing such
+		 *	a payload would abort the process; use an empty
+		 *	ZCO to represent the content instead of cloning.
+		 *	The account is taken from the payload so that
+		 *	the empty ZCO is charged the same way the clone
+		 *	would have been.				*/
+
+		payload.content = zco_create(sdr, ZcoSdrSource, 0, 0, 0,
+				zco_acct(sdr, bundle->payload.content));
+	}
+	else
+	{
+		payload.content = zco_clone(sdr, bundle->payload.content, 0,
+				payload.length);
+	}
+
 	switch (payload.content)
 	{
 	case ((SdrObject) ERROR):
@@ -674,12 +699,14 @@ static int canonicalizeExtensionBlock(Bundle *bundle, uint8_t blkNbr,
 	/*	Wrap canonicalized block data in a ZCO for processing.	*/
 
 	zco = zco_create(sdr, ZcoSdrSource, blk.bytes, 0, 0 - blk.length, ZcoOutbound);
-	switch (*zcoOut)
+	switch (zco)
 	{
 	case ((SdrObject) ERROR):
+		sdr_free(sdr, blk.bytes);
 		return -1;
 
 	case 0:
+		sdr_free(sdr, blk.bytes);
 		putErrmsg("ZCO failure in extension block canonicalization.",
 				NULL);
 		return 0;	/*	No canonicalization.		*/

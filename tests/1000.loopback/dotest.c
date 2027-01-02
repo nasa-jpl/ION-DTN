@@ -4,7 +4,15 @@
 
 									*/
 
-#include <bp.h>
+#include "bp.h"
+#include "ion.h"
+#include "platform.h"
+#include "sdrmgt.h"
+#include "sdrxn.h"
+#include "zco.h"
+
+#include <string.h>
+
 #include "check.h"
 #include "testutil.h"
 
@@ -83,5 +91,5 @@ int main(int argc, char **argv)
 	/* Stop ION */
 	ionstop();
 
-	CHECK_FINISH;
+	return check_summary(argv[0]);
 }

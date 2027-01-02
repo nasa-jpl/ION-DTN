@@ -50,6 +50,17 @@ void	parseProxyPutRequest(char *text, int bytesRemaining,
 		return;
 	}
 
+	/*	The destination entity ID is a CfdpNumber, whose value
+	 *	buffer is 8 bytes.  A declared length greater than that
+	 *	makes pad = 8 - length negative, which becomes a huge
+	 *	size_t in the memset and memcpy below -- an out-of-bounds
+	 *	write triggered by one received message.  Reject it.	*/
+
+	if ((size_t) length > sizeof opsData->proxyDestinationEntityNbr.buffer)
+	{
+		return;
+	}
+
 	pad = 8 - length;
 	opsData->proxyDestinationEntityNbr.length = length;
 	memset(opsData->proxyDestinationEntityNbr.buffer, 0, pad);
@@ -735,12 +746,18 @@ int	cfdp_rput(CfdpNumber *respondentEntityNbr, unsigned int utParmsLength,
 	length += beneficiaryEntityNbr->length;
 	textBuffer[length] = sourceFileNameLen;
 	length++;
-	memcpy(textBuffer + length, task->sourceFileName,
-			sourceFileNameLen);
+	if (sourceFileNameLen > 0)
+	{
+		memcpy(textBuffer + length, task->sourceFileName,
+				sourceFileNameLen);
+	}
 	length += sourceFileNameLen;
 	textBuffer[length] = destFileNameLen;
 	length++;
-	memcpy(textBuffer + length, task->destFileName, destFileNameLen);
+	if (destFileNameLen > 0)
+	{
+		memcpy(textBuffer + length, task->destFileName, destFileNameLen);
+	}
 	length += destFileNameLen;
 	if (length > 255)
 	{
@@ -1426,6 +1443,7 @@ int	handleDirectoryListingRequest(CfdpUserOpsData *opsData)
 {
 	DIR		*dir;
 	char		listingFileName[256];
+	char		sandboxPath[256];
 	int		listing;
 	struct dirent	*entry;
 	int		nameLen;
@@ -1449,9 +1467,32 @@ int	handleDirectoryListingRequest(CfdpUserOpsData *opsData)
 		return sendDirectoryListingResponse(opsData, -1, NULL, 0);
 	}
 
-	isprintf(listingFileName, sizeof listingFileName, "dirlist_%lu",
-			(unsigned long) time(NULL));
-	listing = ifopen(listingFileName, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+	/*
+	 * Route sandbox artifacts (ex: dirlist) to a deterministic location
+	 */
+	isprintf(sandboxPath, sizeof sandboxPath, "%s%c.proxy_artifacts",
+			getIonWorkingDirectory(), ION_PATH_DELIMITER);
+
+#if (defined(VXWORKS))
+	if (mkdir(sandboxPath) < 0)
+#else
+	if (mkdir(sandboxPath, 0700) < 0)
+#endif
+	{
+		if (errno != EEXIST)
+		{
+			putSysErrmsg("Can't create proxy artifacts sandbox",
+					sandboxPath);
+			closedir(dir);
+			return -1;
+		}
+	}
+
+	isprintf(listingFileName, sizeof listingFileName,
+		"%s%cdirlist_%lu_%u", sandboxPath, ION_PATH_DELIMITER,
+		(unsigned long) time(NULL), (unsigned int) getReqNbr());
+
+	listing = ifopen(listingFileName, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (listing < 0)
 	{
 		putSysErrmsg("Can't create directory listing file",

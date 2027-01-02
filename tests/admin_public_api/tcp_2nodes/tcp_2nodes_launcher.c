@@ -26,11 +26,13 @@
  * 5. Report results
  */
 
-#include "platform.h"
+#include "platform.h" // IWYU pragma: keep
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/param.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -242,8 +244,8 @@ int main(void)
 	char node2_abs_path[MAXPATHLEN];
 
 	/* Setup signal handlers */
-	signal(SIGINT, cleanup_handler);
-	signal(SIGTERM, cleanup_handler);
+	isignal(SIGINT, cleanup_handler);
+	isignal(SIGTERM, cleanup_handler);
 
 	printf(COLOR_BLUE "========================================\n");
 	printf("ION Two-Node TCP Test Launcher\n");

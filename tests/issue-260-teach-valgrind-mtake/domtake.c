@@ -7,9 +7,12 @@
 
 									*/
 
-#include <ion.h>
+#include "ion.h"
+#include "platform.h"
+
+#include <stddef.h>
+
 #include "check.h"
-#include "testutil.h"
 
 int main(int argc, char **argv)
 {
@@ -30,5 +33,5 @@ int main(int argc, char **argv)
 	istrcpy(stringToNotLeak, "This is a string we won't leak.", 129);
 	MRELEASE(stringToNotLeak);
 
-	CHECK_FINISH;
+	return check_summary(argv[0]);
 }

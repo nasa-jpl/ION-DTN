@@ -1717,7 +1717,7 @@ static int	loadMibFromRcSource(char *mibSource)
 		mibSource = "mib.amsrc"; //default to this if nothing specified
 	}
 
-	sourceFile = iopen(mibSource, O_RDONLY, 0777);
+	sourceFile = open(mibSource, O_RDONLY, 0777);
 	if (sourceFile < 0)
 	{
 		putSysErrmsg("Can't open MIB source file", mibSource);
@@ -1777,7 +1777,7 @@ static int	loadMibFromXmlSource(char *mibSource)
 		mibSource = "amsmib.xml"; //default to this if nothing specified
 	}
 
-	sourceFile = iopen(mibSource, O_RDONLY, 0777);
+	sourceFile = open(mibSource, O_RDONLY, 0777);
 	if (sourceFile < 0)
 	{
 		putSysErrmsg("Can't open MIB source file", mibSource);

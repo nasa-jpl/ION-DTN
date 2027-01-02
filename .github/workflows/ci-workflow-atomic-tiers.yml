@@ -92,6 +92,7 @@ jobs:
   # --------------------------------------------------------------------------
   setup:
     runs-on: arc-runner-set-u22
+    timeout-minutes: 20
     outputs:
       testmatrix: ${{ steps.dataStep.outputs.testoutput }}
       x86_tiers: ${{ steps.tiers.outputs.x86_tiers }}
@@ -133,10 +134,10 @@ jobs:
           # via git_matrix.py --tests; otherwise generate the full matrix.
           if [ -n "${{ env.TESTS_TO_RUN }}" ]; then
             echo "Restricting test matrix to: ${{ env.TESTS_TO_RUN }}"
-            TESTSET=$(./tests/git_matrix.py -r ${{ env.RUNNERS }} \
+            TESTSET=$(.github/scripts/git_matrix.py -r ${{ env.RUNNERS }} \
                       -t ${{ env.TESTS_TO_RUN }})
           else
-            TESTSET=$(./tests/git_matrix.py -r ${{ env.RUNNERS }})
+            TESTSET=$(.github/scripts/git_matrix.py -r ${{ env.RUNNERS }})
           fi
           # Transform the array into objects with a 1-based batch index
           TESTSET_WITH_BATCH=$(echo "$TESTSET" | jq -c '[to_entries | .[] | {batch: (.key + 1), tests: .value}]')
@@ -156,6 +157,7 @@ jobs:
         runner: [arc-runner-set-rhel9, arc-runner-set-ol9, arc-runner-set-u22]
         tier: ${{ fromJSON(needs.setup.outputs.x86_tiers) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '240') }}
 
     steps:
       - name: Checkout ION source under test
@@ -178,11 +180,10 @@ jobs:
             !.github/
             !compile-and-buildcheck.log
             !**/*.md
-          key: ion-build-tiers-${{ matrix.runner }}-${{ matrix.tier }}-${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am', 'build-bsl-for-ion.sh') }}
+          key: ion-build-tiers-${{ matrix.runner }}-${{ matrix.tier }}-${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am') }}
 
       - name: Build ION and Run Buildcheck
         if: steps.cache-build.outputs.cache-hit != 'true'
-        timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '240') }}
         run: |
           {
             export USER=$(whoami)
@@ -233,6 +234,7 @@ jobs:
         tier: ${{ fromJSON(needs.setup.outputs.x86_tiers) }}
         testchunk: ${{ fromJSON(needs.setup.outputs.testmatrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '240') }}
 
     steps:
       - name: Checkout ION source under test
@@ -261,11 +263,10 @@ jobs:
             !.github/
             !compile-and-buildcheck.log
             !**/*.md
-          key: ion-build-tiers-${{ matrix.runner }}-${{ matrix.tier }}-${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am', 'build-bsl-for-ion.sh') }}
+          key: ion-build-tiers-${{ matrix.runner }}-${{ matrix.tier }}-${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am') }}
 
       - name: Install ION and run tests
         if: ${{ steps.cache-restore.outputs.cache-hit == 'true' }}
-        timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '240') }}
         run: |
           {
             echo "Starting test run at $(date)"
@@ -396,7 +397,6 @@ jobs:
       SMOKE_SUBSET: >-
         ../demos/bench-dgr
         ../demos/bench-tcp
-        ../demos/bench-bssp
         1000.loopback
         1002.loopback-valgrind
         bping
@@ -461,7 +461,7 @@ jobs:
             echo "=== Tier $TIER ==="
             echo "=============================================================="
             # Each fallback tier needs BOTH levers set (see
-            # gh-pages/docs/ION-Coding-Guide.md "Testing the
+            # site-docs/docs/atomic-operations.md "Testing the
             # Fallback Tiers"): ac_cv_c11=no short-circuits
             # configure.ac's C18 probe and -std=c99 in CFLAGS
             # overrides AM_CFLAGS, together placing the compiler
@@ -546,7 +546,8 @@ jobs:
 
                 progress "Building ION (make -j$(nproc) all buildcheck)"
                 export ION_RUN_EXPERT=yes
-                make -j"$(nproc)" all buildcheck > /dev/null
+                CORES=${ARC_CPU_LIMIT:-$(nproc)}
+                make -j"$CORES" all buildcheck > /dev/null
 
                 progress "Installing ION"
                 make install > /dev/null
@@ -659,6 +660,7 @@ jobs:
     needs: [setup, install-and-test-linux-x86_64, arm64-linux-tiers]
     runs-on: arc-runner-set-ol9
     if: ${{ always() }}
+    timeout-minutes: 20
     steps:
       - name: Generate timestamp
         id: timestamp
@@ -708,7 +710,7 @@ jobs:
 
       - name: Clean up intermediate artifacts
         if: success()
-        uses: geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118
+        uses: geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118 # v6.0.0
         with:
           name: |
             status-x86-*

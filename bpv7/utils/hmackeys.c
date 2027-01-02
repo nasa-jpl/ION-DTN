@@ -87,7 +87,7 @@ static int processLine(char *line, int lineLength, int keyLen)
 
 	isprintf(fileName, sizeof fileName, "./%.80s.hmk", line);
 	/* 0600 so only the current user can read the secret key     */
-	fd = iopen(fileName, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	fd = open(fileName, O_WRONLY | O_CREAT | O_TRUNC, 0600);
 	if (fd < 0)
 	{
 		fprintf(stderr, "Can't create file '%s': %s\n", fileName,
@@ -174,7 +174,7 @@ int main(int argc, char **argv)
 	}
 	else                    /* Scripted.   */
 	{
-		cmdFile = iopen(cmdFileName, O_RDONLY, 0777);
+		cmdFile = open(cmdFileName, O_RDONLY, 0777);
 		if (cmdFile < 0)
 		{
 			PERROR("Can't open keynames file");

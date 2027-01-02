@@ -64,6 +64,10 @@
 #define REPORTACK_BURST		1
 #endif
 
+#if (!(defined(LTP_BLOCK_FILE_TRIES)) || LTP_BLOCK_FILE_TRIES < 1)
+#define LTP_BLOCK_FILE_TRIES 100
+#endif
+
 #if (!(defined(CANCELACK_BURST)) || CANCELACK_BURST < 1)
 #define CANCELACK_BURST		1
 #endif
@@ -576,6 +580,40 @@ static void	resetSpan(LtpVspan *vspan)
 #endif
 }
 
+unsigned int	resolveMaxRepairRounds(LtpDB *ltpdb, LtpSpan *span)
+{
+	unsigned int	rounds;
+
+	/*	Both guards below are load-bearing.
+	 *
+	 *	GET_OBJ_POINTER yields NULL when the SDR is not
+	 *	DRAM-resident, so a file-only configuration hands back
+	 *	a NULL database pointer here.
+	 *
+	 *	A zero round limit would authorise no repair at all,
+	 *	so a database predating this field -- binaries
+	 *	upgraded without rebuilding the database -- must not
+	 *	be allowed to reach the algorithm.			*/
+
+	if (ltpdb == NULL || span == NULL)
+	{
+		return LTP_DEFAULT_REPAIR_ROUNDS;
+	}
+
+	rounds = span->maxRepairRounds;
+	if (rounds == 0)
+	{
+		rounds = ltpdb->defaultMaxRepairRounds;
+	}
+
+	if (rounds == 0 || rounds > LTP_MAX_REPAIR_ROUNDS)
+	{
+		rounds = LTP_DEFAULT_REPAIR_ROUNDS;
+	}
+
+	return rounds;
+}
+
 void	computeRetransmissionLimits(LtpVspan *vspan)
 {
 	OBJ_POINTER(LtpDB, ltpdb);
@@ -672,6 +710,145 @@ rate %f, recv segment loss rate %f, max timeouts %d.", nbrBuf, maxBER,
 			vspan->xmitSegLossRate, vspan->recvSegLossRate,
 			vspan->maxTimeouts);
 	writeMemo(buf);
+}
+
+int	setDefaultMaxRepairRounds(unsigned int rounds)
+{
+	Sdr	sdr = getIonsdr();
+	SdrObject	ltpdbObj = getLtpDbObject();
+	LtpDB	ltpdb;
+
+	if (rounds == 0 || rounds > LTP_MAX_REPAIR_ROUNDS)
+	{
+		writeMemoNote("[?] Repair round limit out of range",
+				utoa(rounds));
+		return 0;
+	}
+
+	CHKERR(sdr_begin_xn(sdr));
+	sdr_stage(sdr, (char *) &ltpdb, ltpdbObj, sizeof(LtpDB));
+	ltpdb.defaultMaxRepairRounds = rounds;
+	sdr_write(sdr, ltpdbObj, (char *) &ltpdb, sizeof(LtpDB));
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't set default repair round limit.", NULL);
+		return -1;
+	}
+
+	return 1;
+}
+
+int	setSpanMaxRepairRounds(uvast engineId, unsigned int rounds)
+{
+	Sdr		sdr = getIonsdr();
+	LtpVspan	*vspan;
+	PsmAddress	vspanElt;
+	SdrObject		spanObj;
+	LtpSpan		span;
+
+	if (rounds == 0 || rounds > LTP_MAX_REPAIR_ROUNDS)
+	{
+		writeMemoNote("[?] Repair round limit out of range",
+				utoa(rounds));
+		return 0;
+	}
+
+	CHKERR(sdr_begin_xn(sdr));
+	findSpan(engineId, &vspan, &vspanElt);
+	if (vspanElt == 0)
+	{
+		sdr_exit_xn(sdr);
+		writeMemoNote("[?] Unknown span", utoa(engineId));
+		return 0;
+	}
+
+	spanObj = (SdrObject) sdr_list_data(sdr, vspan->spanElt);
+	sdr_stage(sdr, (char *) &span, spanObj, sizeof(LtpSpan));
+	span.maxRepairRounds = rounds;
+	sdr_write(sdr, spanObj, (char *) &span, sizeof(LtpSpan));
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't set span repair round limit.",
+				utoa(engineId));
+		return -1;
+	}
+
+	return 1;
+}
+
+int	clearSpanOverride(uvast engineId)
+{
+	Sdr		sdr = getIonsdr();
+	LtpVspan	*vspan;
+	PsmAddress	vspanElt;
+	SdrObject	spanObj;
+	LtpSpan		span;
+	char		nbrBuf[FQN_MAX_LENGTH];
+	char		msgBuf[256];
+	OBJ_POINTER(LtpDB, ltpdb);
+
+	CHKERR(sdr_begin_xn(sdr));
+	findSpan(engineId, &vspan, &vspanElt);
+	if (vspanElt == 0)
+	{
+		sdr_exit_xn(sdr);
+		writeMemoNote("[?] Unknown span", utoa(engineId));
+		return 0;
+	}
+
+	/*	Discard the values of record, so that the span does
+	 *	not reacquire its overrides at the next restart.	*/
+
+	spanObj = (SdrObject) sdr_list_data(sdr, vspan->spanElt);
+	sdr_stage(sdr, (char *) &span, spanObj, sizeof(LtpSpan));
+	span.hasSpanOverride = 0;
+	span.useSplitMode = 0;
+	span.maxRetries = 0;
+	span.maxSegmentLossRate = 0.0;
+	span.maxRetriesXmit = 0;
+	span.maxRetriesRecv = 0;
+	span.maxSegLossRateXmit = 0.0;
+	span.maxSegLossRateRecv = 0.0;
+	span.sessionInactivityLimit = 0;
+	span.inactivityLimitSet = 0;
+	span.maxRepairRounds = 0;
+	sdr_write(sdr, spanObj, (char *) &span, sizeof(LtpSpan));
+
+	/*	Then rebuild the working configuration from the global
+	 *	defaults, as raiseSpan does for a span that has no
+	 *	overrides recorded.					*/
+
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, getLtpDbObject());
+	vspan->hasSpanOverride = 0;
+	vspan->useExplicitConfig = 1;
+	vspan->useSplitMode = ltpdb->useGlobalSplitMode;
+	if (ltpdb->useGlobalSplitMode)
+	{
+		vspan->maxRetriesXmit = ltpdb->defaultMaxRetriesXmit;
+		vspan->maxRetriesRecv = ltpdb->defaultMaxRetriesRecv;
+		vspan->maxSegLossRateXmit = ltpdb->defaultMaxSegLossRateXmit;
+		vspan->maxSegLossRateRecv = ltpdb->defaultMaxSegLossRateRecv;
+	}
+	else
+	{
+		vspan->maxRetries = ltpdb->defaultMaxRetries;
+		vspan->maxSegmentLossRate = ltpdb->defaultMaxSegLossRate;
+	}
+
+	vspan->sessionInactivityLimit = 0;
+	computeRetransmissionLimits(vspan);
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't clear span override.", utoa(engineId));
+		return -1;
+	}
+
+	putFqn(nbrBuf, engineId);
+	isprintf(msgBuf, sizeof msgBuf,
+		"[i] Span %s overrides cleared; span now uses global defaults.",
+		nbrBuf);
+	writeMemo(msgBuf);
+	return 1;
 }
 
 static int raiseSpan(SdrObject spanElt, LtpVdb *ltpvdb)
@@ -775,6 +952,67 @@ mode defaults: maxRetries=%u, maxSegmentLossRate=%.4f",
 				nbrBuf, vspan->maxRetries,
 				vspan->maxSegmentLossRate);
 			writeMemo(msgBuf);
+		}
+
+		/*	Now overlay any per-span overrides recorded in
+		 *	the LtpSpan, which take precedence over the
+		 *	global defaults applied above.  Only the values
+		 *	actually overridden are non-zero, so the rest of
+		 *	the span's configuration continues to track the
+		 *	global defaults across restarts.		*/
+
+		if (span.hasSpanOverride)
+		{
+			vspan->hasSpanOverride = 1;
+			vspan->useSplitMode = span.useSplitMode;
+			if (span.maxRetries)
+			{
+				vspan->maxRetries = span.maxRetries;
+			}
+
+			if (span.maxSegmentLossRate != 0.0)
+			{
+				vspan->maxSegmentLossRate =
+						span.maxSegmentLossRate;
+			}
+
+			if (span.maxRetriesXmit)
+			{
+				vspan->maxRetriesXmit = span.maxRetriesXmit;
+			}
+
+			if (span.maxRetriesRecv)
+			{
+				vspan->maxRetriesRecv = span.maxRetriesRecv;
+			}
+
+			if (span.maxSegLossRateXmit != 0.0)
+			{
+				vspan->maxSegLossRateXmit =
+						span.maxSegLossRateXmit;
+			}
+
+			if (span.maxSegLossRateRecv != 0.0)
+			{
+				vspan->maxSegLossRateRecv =
+						span.maxSegLossRateRecv;
+			}
+
+			isprintf(msgBuf, sizeof msgBuf,
+				"[i] Span %s has per-span configuration \
+overrides; global defaults do not apply to the overridden parameters.",
+				nbrBuf);
+			writeMemo(msgBuf);
+		}
+
+		/*	The inactivity limit is independent of the
+		 *	override flag, and zero is a valid setting for
+		 *	it, so it carries its own "is set" flag.	*/
+
+		if (span.inactivityLimitSet)
+		{
+			vspan->sessionInactivityLimit =
+					span.sessionInactivityLimit;
 		}
 	}
 
@@ -1563,6 +1801,8 @@ int	ltpInit(int estMaxExportSessions)
 		ltpdbBuf.defaultMaxRetriesRecv = 5;
 		ltpdbBuf.defaultMaxSegLossRateXmit = 0.01;
 		ltpdbBuf.defaultMaxSegLossRateRecv = 0.01;
+		ltpdbBuf.defaultMaxRepairRounds =
+				LTP_DEFAULT_REPAIR_ROUNDS;
 
 		for (i = 0; i < LTP_MAX_NBR_OF_CLIENTS; i++)
 		{
@@ -1944,9 +2184,11 @@ void	findSeat(char *lsiCmd, LtpVseat **vseat, PsmAddress *vseatElt)
 	PsmPartition	ltpwm = getIonwm();
 	PsmAddress	elt;
 
-	CHKVOID(ionLocked());
 	CHKVOID(vseat);
 	CHKVOID(vseatElt);
+	*vseat = NULL;
+	*vseatElt = 0;
+	CHKVOID(ionLocked());
 	CHKVOID(lsiCmd);
 	for (elt = sm_list_first(ltpwm, (_ltpvdb(NULL))->seats); elt;
 			elt = sm_list_next(ltpwm, elt))
@@ -1956,6 +2198,11 @@ void	findSeat(char *lsiCmd, LtpVseat **vseat, PsmAddress *vseatElt)
 		{
 			break;
 		}
+	}
+
+	if (elt == 0)
+	{
+		*vseat = NULL;
 	}
 
 	*vseatElt = elt;	/*	(Zero if vseat was not found.)	*/
@@ -2025,8 +2272,8 @@ int	addSeat(char *lsiCmd)
 int	removeSeat(char *lsiCmd)
 {
 	Sdr		sdr = getIonsdr();
-	LtpVseat	*vseat;
-	PsmAddress	vseatElt;
+	LtpVseat	*vseat = NULL;
+	PsmAddress	vseatElt = 0;
 	SdrObject	seatElt;
 	SdrObject	seatObj;
 	OBJ_POINTER(LtpSeat, seat);
@@ -2083,6 +2330,9 @@ void	findSpan(uvast engineId, LtpVspan **vspan, PsmAddress *vspanElt)
 	CHKVOID(ionLocked());
 	CHKVOID(vspan);
 	CHKVOID(vspanElt);
+	*vspan = NULL;
+	*vspanElt = 0;
+
 	for (elt = sm_list_first(ltpwm, (_ltpvdb(NULL))->spans); elt;
 			elt = sm_list_next(ltpwm, elt))
 	{
@@ -3091,6 +3341,13 @@ int	enqueueNotice(LtpVclient *client, uvast sourceEngineId,
 		return -1;
 	}
 
+	/*	Clear the whole notice, not just its fields: the struct
+	 *	has alignment padding that no assignment below covers,
+	 *	and the sdr_write stores sizeof(LtpNotice) bytes, so
+	 *	that padding would carry uninitialised stack into the
+	 *	heap.							*/
+
+	memset((char *) &notice, 0, sizeof notice);
 	notice.sessionId.sourceEngineId = sourceEngineId;
 	notice.sessionId.sessionNbr = sessionNbr;
 	notice.dataOffset = dataOffset;
@@ -3114,6 +3371,7 @@ static void getExportSession(unsigned int sessionNbr, SdrObject *sessionObj)
 	Sdr	sdr = getIonsdr();
 	SdrObject elt;
 
+	*sessionObj = 0;
 	CHKVOID(ionLocked());
 	if (sdr_hash_retrieve(sdr, (_ltpConstants())->exportSessionsHash,
 			    (char *) &sessionNbr, (SdrAddress *) &elt, NULL) == 1)
@@ -3124,7 +3382,6 @@ static void getExportSession(unsigned int sessionNbr, SdrObject *sessionObj)
 
 	/*	Unknown session.					*/
 
-	*sessionObj = 0;
 }
 
 static void getCanceledExport(unsigned int sessionNbr, SdrObject *sessionObj,
@@ -3135,6 +3392,8 @@ static void getCanceledExport(unsigned int sessionNbr, SdrObject *sessionObj,
 	SdrObject elt;
 	SdrObject obj;
 
+	*sessionObj = 0;
+	*sessionElt = 0;
 	CHKVOID(ionLocked());
 	for (elt = sdr_list_first(sdr, (_ltpConstants())->deadExports); elt;
 			elt = sdr_list_next(sdr, elt))
@@ -3151,8 +3410,6 @@ static void getCanceledExport(unsigned int sessionNbr, SdrObject *sessionObj,
 
 	/*	Not a known canceled export session.			*/
 
-	*sessionObj = 0;
-	*sessionElt = 0;
 }
 
 static void destroyDataXmitSeg(SdrObject dsElt, SdrObject dsObj, LtpXmitSeg *ds)
@@ -3267,8 +3524,8 @@ static void closeExportSession(SdrObject sessionObj)
 	SdrObject	dbobj = getLtpDbObject();
 	OBJ_POINTER(LtpExportSession, session);
 	OBJ_POINTER(LtpSpan, span);
-	LtpVspan	*vspan;
-	PsmAddress	vspanElt;
+	LtpVspan	*vspan = NULL;
+	PsmAddress	vspanElt = 0;
 	LtpDB		db;
 	SdrObject	elt;
 	SdrObject	sdu; /* A ZcoRef object. */
@@ -3498,7 +3755,7 @@ void getImportSession(LtpVspan *vspan, unsigned int sessionNbr,
 				sm_rbt_data(ltpwm, rbtNode));
 		*sessionObj = sdr_list_data(sdr, vsession->sessionElt);
 	}
-	else	/*	Must resurrect VImportSession.			*/
+	else	/*	No volatile session; may need to resurrect it.	*/
 	{
 		GET_OBJ_POINTER(sdr, LtpSpan, span, sdr_list_data(sdr,
 				vspan->spanElt));
@@ -3510,9 +3767,33 @@ void getImportSession(LtpVspan *vspan, unsigned int sessionNbr,
 		}
 
 		*sessionObj = sdr_list_data(sdr, elt);
+		sdr_read(sdr, (char *) &session, *sessionObj,
+				sizeof(LtpImportSession));
 
-		/*	Need to add this VImportSession and load it
-		 *	with all previously acquired red segments.	*/
+		/*	Only rebuild volatile state while red-part
+		 *	reception is still under way.  clearImportSession
+		 *	zeroes redSegments as soon as the session is
+		 *	canceled or its block is delivered; past that point
+		 *	no further red segment can be inserted, so
+		 *	resurrecting the session would allocate a
+		 *	redSegmentsIdx reassembly tree -- and the ICI lock
+		 *	semaphore it owns -- only to discard it.  Leave the
+		 *	volatile session absent instead: the caller then
+		 *	drops the late segment exactly as it already does
+		 *	for a delivered or canceled session, and the
+		 *	volatile session table stays bounded by live
+		 *	reception concurrency rather than by cancel churn.
+		 *	*sessionObj is left set so the caller discards the
+		 *	segment against the existing session rather than
+		 *	starting a duplicate one.			*/
+
+		if (session.redSegments == 0)
+		{
+			return;		/*	Terminal; do not resurrect.	*/
+		}
+
+		/*	Add this VImportSession and load it with all
+		 *	previously acquired red segments.		*/
 
 		addVImportSession(vspan, sessionNbr, elt, &vsession);
 		if (vsession == NULL)
@@ -3520,40 +3801,32 @@ void getImportSession(LtpVspan *vspan, unsigned int sessionNbr,
 			return;
 		}
 
-		sdr_read(sdr, (char *) &session, *sessionObj,
-				sizeof(LtpImportSession));
-		if (session.redSegments)
+		for (elt2 = sdr_list_first(sdr, session.redSegments);
+				elt2; elt2 = sdr_list_next(sdr, elt2))
 		{
-			for (elt2 = sdr_list_first(sdr, session.redSegments);
-					elt2; elt2 = sdr_list_next(sdr, elt2))
+			segObj = sdr_list_data(sdr, elt2);
+			GET_OBJ_POINTER(sdr, LtpRecvSeg, segment, segObj);
+			refbuf.offset = segment->pdu.offset;
+			refbuf.length = segment->pdu.length;
+			refbuf.sessionListElt = segment->sessionListElt;
+			addr = psm_zalloc(ltpwm, sizeof(LtpSegmentRef));
+			if (addr == 0)
 			{
-				segObj = sdr_list_data(sdr, elt2);
-				GET_OBJ_POINTER(sdr, LtpRecvSeg, segment,
-						segObj);
-				refbuf.offset = segment->pdu.offset;
-				refbuf.length = segment->pdu.length;
-				refbuf.sessionListElt = segment->sessionListElt;
-				addr = psm_zalloc(ltpwm, sizeof(LtpSegmentRef));
-				if (addr == 0)
-				{
-					putErrmsg("Failed resurrecting \
+				putErrmsg("Failed resurrecting \
 LtpVImportSession.", NULL);
-					*sessionObj = 0;
-					return;
-				}
+				*sessionObj = 0;
+				return;
+			}
 
-				memcpy((char *) psp(ltpwm, addr), (char *)
-						&refbuf, sizeof(LtpSegmentRef));
-				if (sm_rbt_insert(ltpwm,
-						vsession->redSegmentsIdx,
-						addr, orderRedSegments, &refbuf)
-						== 0)
-				{
-					putErrmsg("Failed resurrecting \
+			memcpy((char *) psp(ltpwm, addr), (char *)
+					&refbuf, sizeof(LtpSegmentRef));
+			if (sm_rbt_insert(ltpwm, vsession->redSegmentsIdx,
+					addr, orderRedSegments, &refbuf) == 0)
+			{
+				putErrmsg("Failed resurrecting \
 LtpVImportSession.", NULL);
-					*sessionObj = 0;
-					return;
-				}
+				*sessionObj = 0;
+				return;
 			}
 		}
 	}
@@ -3610,6 +3883,8 @@ static void getCanceledImport(LtpVspan *vspan, unsigned int sessionNbr,
 	SdrObject elt;
 	SdrObject obj;
 
+	*sessionObj = 0;
+	*sessionElt = 0;
 	CHKVOID(ionLocked());
 	GET_OBJ_POINTER(sdr, LtpSpan, span, sdr_list_data(sdr,
 			vspan->spanElt));
@@ -3628,8 +3903,6 @@ static void getCanceledImport(LtpVspan *vspan, unsigned int sessionNbr,
 
 	/*	Not a known canceled import session.			*/
 
-	*sessionObj = 0;
-	*sessionElt = 0;
 }
 
 static void destroyRsXmitSeg(SdrObject rsElt, SdrObject rsObj, LtpXmitSeg *rs)
@@ -3680,13 +3953,19 @@ static void destroyRsXmitSeg(SdrObject rsElt, SdrObject rsObj, LtpXmitSeg *rs)
 	sdr_list_delete(sdr, rsElt, NULL, NULL);
 }
 
+/*	Recycles the volatile state of an import session, returning its
+ *	redSegmentsIdx reassembly RBT (and the lock semaphore that RBT
+ *	owns) to the span.  Idempotent: if the volatile session is already
+ *	gone the sm_rbt_delete simply finds nothing and does nothing, so
+ *	it is safe to call on a session that was already stopped.	*/
+
 static void	stopVImportSession(LtpImportSession *session)
 {
 	Sdr			sdr = getIonsdr();
 	PsmPartition		ltpwm = getIonwm();
 	LtpSpan			span;
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 	LtpVImportSession	arg;
 
 	sdr_read(sdr, (char *) &span, session->span, sizeof(LtpSpan));
@@ -3721,8 +4000,9 @@ static int	recycleImportBuffer(Sdr sdr, LtpSpan *span,
 
 void	clearImportSession(LtpImportSession *session)
 {
-	/*	Note: this function is invoked only when an import
-	 *	sesssion is canceled, by either sender or receiver.	*/
+	/*	Terminates red-part reception for an import session:
+	 *	invoked when the block has been delivered and when the
+	 *	session is canceled by either sender or receiver.	*/
 
 	Sdr	sdr = getIonsdr();
 	SdrObject elt;
@@ -3759,6 +4039,17 @@ void	clearImportSession(LtpImportSession *session)
 		sdr_list_destroy(sdr, session->redSegments, NULL, NULL);
 		session->redSegments = 0;
 	}
+
+	/*	Red-part reception is over, so no further red segment can
+	 *	be inserted into the volatile reassembly tree.  Drop the
+	 *	volatile session now so its redSegmentsIdx tree -- and the
+	 *	ICI lock semaphore that tree owns -- returns to the span's
+	 *	reuse pool at delivery, rather than lingering on the session
+	 *	record until the closing report-ack handshake completes.
+	 *	Idempotent: a session already stopped by another path has
+	 *	no volatile session left to drop.			*/
+
+	stopVImportSession(session);
 
 	sdr_read(sdr, (char *) &span, session->span, sizeof(LtpSpan));
 	oK(recycleImportBuffer(sdr, &span, session));
@@ -3816,6 +4107,16 @@ void removeImportSession(SdrObject sessionObj)
 	CHKVOID(ionLocked());
 	GET_OBJ_POINTER(sdr, LtpImportSession, session, sessionObj);
 	GET_OBJ_POINTER(sdr, LtpSpan, span, session->span);
+
+	/*	A late segment can resurrect a stopped import session
+	 *	(getImportSession rebuilds its volatile state, and with it
+	 *	a redSegmentsIdx RBT holding a lock semaphore) at any point
+	 *	while the session remains reachable in importSessionsHash.
+	 *	This hash removal is the sole exit from that table and thus
+	 *	the last point at which such a resurrected volatile session
+	 *	can still be found, so recycle it here.			*/
+
+	stopVImportSession(session);
 	if (sdr_hash_remove(sdr, span->importSessionsHash,
 			    (char *) &(session->sessionNbr),
 			    (SdrAddress *) &elt) > 0)
@@ -3832,8 +4133,8 @@ static void	noteClosedImport(Sdr sdr, LtpSpan *span,
 	SdrObject	elt2;
 	LtpEvent	event;
 	time_t		currentTime;
-	LtpVspan	*vspan;
-	PsmAddress	vspanElt;
+	LtpVspan	*vspan = NULL;
+	PsmAddress	vspanElt = 0;
 
 	/*	The closed-sessions list is in ascending session
 	 *	number order, so we insert at the end of the list.	*/
@@ -4461,7 +4762,7 @@ int	ltpDequeueOutboundSegment(LtpVspan *vspan, char **buf)
 	char				memo[64];
 	SdrObject			segRefAddr;
 	LtpXmitSegRef			segRef;
-	SdrObject			sessionObj;
+	SdrObject			sessionObj = 0;
 	LtpXmitSeg			segment;
 	int				segmentLength;
 	SdrObject			sessionElt;
@@ -4869,32 +5170,29 @@ int	ltpDequeueOutboundSegment(LtpVspan *vspan, char **buf)
 
 		if (segment.pdu.segTypeCode == LtpDsGreenEOB)
 		{
-			/*	We have already already retrieved the
-			 *	sessionObj, from the closed-session
-			 *	check performed above for all data
-			 *	segment references.			*/
-
-			sdr_stage(sdr, (char *) &xsessionBuf,
-					sessionObj, sizeof(LtpExportSession));
-			if (xsessionBuf.totalLength != 0)
+			/*	We have already retrieved the sessionObj, from the closed-session
+			*	check performed above for all data segment references.
+			*	Validate it is not 0 before staging to prevent undefined behavior. */
+			if (sessionObj != 0)
 			{
-				/*	Found the session.	*/
-
-				if (xsessionBuf.redPartLength == 0
-				|| xsessionBuf.stateFlags
-						& LTP_FINAL_ACK)
+				sdr_stage(sdr, (char *) &xsessionBuf,
+						sessionObj, sizeof(LtpExportSession));
+				if (xsessionBuf.totalLength != 0)
 				{
-					closeExportSession(sessionObj);
-					ltpSpanTally(vspan,
-						EXPORT_COMPLETE, 0);
-				}
-				else
-				{
-					xsessionBuf.stateFlags |=
-						LTP_EOB_SENT;
-					sdr_write(sdr, sessionObj,
-						(char *) &xsessionBuf,
-						sizeof(LtpExportSession));
+					/*	Found the session.	*/
+					if (xsessionBuf.redPartLength == 0
+					|| xsessionBuf.stateFlags & LTP_FINAL_ACK)
+					{
+						closeExportSession(sessionObj);
+						ltpSpanTally(vspan, EXPORT_COMPLETE, 0);
+					}
+					else
+					{
+						xsessionBuf.stateFlags |= LTP_EOB_SENT;
+						sdr_write(sdr, sessionObj,
+							(char *) &xsessionBuf,
+							sizeof(LtpExportSession));
+					}
 				}
 			}
 		}
@@ -4976,8 +5274,8 @@ int	ltpDequeueOutboundSegment(LtpVspan *vspan, char **buf)
 
 static void	signalLso(uvast engineId)
 {
-	LtpVspan	*vspan;
-	PsmAddress	vspanElt;
+	LtpVspan	*vspan = NULL;
+	PsmAddress	vspanElt = 0;
 
 	findSpan(engineId, &vspan, &vspanElt);
 	if (vspanElt != 0 && vspan->localXmitRate > 0)
@@ -5084,8 +5382,8 @@ static int	cancelSessionBySender(LtpExportSession *session,
 	LtpDB		db;
 	SdrObject	spanObj = session->span;
 	LtpSpan		span;
-	LtpVspan	*vspan;
-	PsmAddress	vspanElt;
+	LtpVspan	*vspan = NULL;
+	PsmAddress	vspanElt = 0;
 	SdrObject	elt;
 	SdrObject	sdu;			/* A ZcoRef object. */
 
@@ -5283,6 +5581,11 @@ static SdrObject enqueueAckSegment(SdrObject spanObj, SdrObject segmentObj)
 	OBJ_POINTER(LtpXmitSeg, segment);
 
 	CHKZERO(ionLocked());
+
+	/*	As in enqueueNotice, clear the padding as well as the
+	 *	fields: the sdr_write below stores the whole struct.	*/
+
+	memset((char *) &newSegRef, 0, sizeof newSegRef);
 	newSegRef.segAddr = segmentObj;
 	newSegRef.sessionNbr = 0;	/*	Indicates not data.	*/
 	newSegRefObj = sdr_malloc(sdr, sizeof(LtpXmitSegRef));
@@ -5615,7 +5918,7 @@ static int sendReport(LtpImportSession *session, SdrObject sessionObj,
 	if (session->nextRptSerialNbr == 0)	/*	Rollover.	*/
 	{
 		return cancelSessionByReceiver(session, sessionObj,
-				LtpRetransmitLimitExceeded);
+				LtpCancelByEngine);
 	}
 
 	if (session->redPartLength > 0
@@ -5740,7 +6043,7 @@ putErrmsg("Too many reports, canceling session.", itoa(session->sessionNbr));
 		if (session->nextRptSerialNbr == 0)
 		{
 			return cancelSessionByReceiver(session,
-					sessionObj, LtpRetransmitLimitExceeded);
+					sessionObj, LtpCancelByEngine);
 		}
 
 		if (initializeRs(&rsBuf, session->nextRptSerialNbr,
@@ -6055,11 +6358,13 @@ putErrmsg("Opened import session.", utoa(sessionNbr));
 static int createBlockFile(LtpSpan *span, SdrObject sessionObj,
 		LtpImportSession *session)
 {
-	Sdr	sdr = getIonsdr();
-	char	cwd[200];
-	char	nbrBuf[FQN_MAX_LENGTH];
-	char	name[256];
-	int	fd;
+	Sdr    sdr = getIonsdr();
+	char   cwd[200];
+	char   nbrBuf[FQN_MAX_LENGTH];
+	char   name[256];
+	size_t baseLength;
+	int    tries;
+	int    fd;
 
 	if (igetcwd(cwd, sizeof cwd) == NULL)
 	{
@@ -6070,7 +6375,20 @@ static int createBlockFile(LtpSpan *span, SdrObject sessionObj,
 	putFqn(nbrBuf, span->engineId);
 	isprintf(name, sizeof name, "%s%cltpblock.%s.%u", cwd,
 			ION_PATH_DELIMITER, nbrBuf, session->sessionNbr);
-	fd = iopen(name, O_WRONLY | O_CREAT, 0666);
+	baseLength = strlen(name);
+
+	/*	Always create a new file, never open an existing one.
+	 *	While the name is taken, append "-1", "-2", and so on.	*/
+
+	fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0666);
+	for (tries = 1; fd < 0 && errno == EEXIST && tries < LTP_BLOCK_FILE_TRIES;
+			tries++)
+	{
+		isprintf(name + baseLength, sizeof name - baseLength, "-%d",
+				tries);
+		fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0666);
+	}
+
 	if (fd < 0)
 	{
 		putSysErrmsg("Can't create block file", name);
@@ -6078,10 +6396,16 @@ static int createBlockFile(LtpSpan *span, SdrObject sessionObj,
 	}
 
 	close(fd);
+	if (tries > 1)
+	{
+		writeMemoNote("[?] LTP block file name in use; created", name);
+	}
+
 	session->blockFileRef = zco_create_file_ref(sdr, name, "",
 			ZcoInbound);
 	if (session->blockFileRef == 0)
 	{
+		oK(unlink(name));
 		putErrmsg("Can't create block file reference.", NULL);
 		return -1;
 	}
@@ -6111,6 +6435,7 @@ static int	insertDataSegment(LtpImportSession *session,
 	(void)pdu;
 
 	CHKERR(ionLocked());
+
 	segUpperBound = segment->pdu.offset + segment->pdu.length;
 	if (session->redPartLength > 0)	/*	EORP received.		*/
 	{
@@ -6226,23 +6551,31 @@ putErrmsg("discarded segment", itoa(segment->pdu.offset));
 	return segUpperBound;
 }
 
-int	getMaxReports(int redPartLength, LtpVspan *vspan, int asReceiver)
+int	getMaxReports(int redPartLength, LtpVspan *vspan, int asReceiver,
+		unsigned int maxRounds)
 {
 	/*	The limit on reports is never less than 2: at least
 	 *	one negative report, plus the final positive report.
-	 *	Additional reports may be authorized depending on the
-	 *	size of the transmitted block and the rate of segment
-	 *	loss.							*/
+	 *	Beyond that the session is authorised the reports it
+	 *	would take to enumerate the gaps left by each of the
+	 *	repair rounds it is allowed to consume.
+	 *
+	 *	How many rounds that is comes from configuration.  How
+	 *	many reports each round needs is computed here, and is
+	 *	arithmetic about gap enumeration rather than a model of
+	 *	link reliability: a large block simply has more gaps to
+	 *	describe.						*/
 
 	int		dataGapsPerReport = MAX_CLAIMS_PER_RS - 1;
 	float		segmentLossRate;
 	unsigned int	maxSegmentSize;
 	int		maxReportSegments;
-	int		xmitBytes;
-	int		xmitSegments;
-	float		lostSegments;
 	int		dataGaps;
 	int		reportsIssued;
+#ifndef LTP_LEGACY_BUDGET
+	float		residual;
+	unsigned int	round;
+#endif
 
 	if (asReceiver)
 	{
@@ -6256,15 +6589,54 @@ int	getMaxReports(int redPartLength, LtpVspan *vspan, int asReceiver)
 	}
 
 	maxReportSegments = 2;		/*	Minimum value.		*/
-	xmitBytes = redPartLength;	/*	Initial transmission.	*/
-	while (1)
+
+#ifdef LTP_LEGACY_BUDGET
+	/*	Restores the budget as it was computed before the
+	 *	repair round limit was introduced, when the number of
+	 *	rounds was derived from the block size and the loss
+	 *	rate rather than configured.  Reproduces the earlier
+	 *	behaviour exactly, including the truncation of the
+	 *	residual to a whole number of segments once per round,
+	 *	so that an A/B comparison can be run from a single
+	 *	build tree.  Deprecated on introduction.		*/
+
 	{
-		xmitSegments = xmitBytes / maxSegmentSize;
-		lostSegments = xmitSegments * segmentLossRate;
-		if (lostSegments < 1.0)
+		int	xmitBytes = redPartLength;
+		int	xmitSegments;
+		float	lostSegments;
+
+		(void) maxRounds;
+		while (1)
 		{
-			break;		/*	No more loss expected.	*/
+			xmitSegments = xmitBytes / maxSegmentSize;
+			lostSegments = xmitSegments * segmentLossRate;
+			if (lostSegments < 1.0)
+			{
+				break;
+			}
+
+			dataGaps = (int) lostSegments;
+			reportsIssued = dataGaps / dataGapsPerReport;
+			if (dataGaps % dataGapsPerReport > 0)
+			{
+				reportsIssued += 1;
+			}
+
+			maxReportSegments += reportsIssued;
+			xmitBytes = (int) (lostSegments * maxSegmentSize);
 		}
+
+		return maxReportSegments;
+	}
+#else
+	/*	residual is the expected number of segments of the
+	 *	block still undelivered after the rounds accounted for
+	 *	so far.						*/
+
+	residual = (float) (redPartLength / maxSegmentSize);
+	for (round = 0; round < maxRounds; round++)
+	{
+		residual *= segmentLossRate;
 
 		/*	Assume segment losses are uncorrelated, so
 		 *	each lost segment results in a gap in the
@@ -6273,7 +6645,17 @@ int	getMaxReports(int redPartLength, LtpVspan *vspan, int asReceiver)
 		 *	a single report is therefore 1 less than the
 		 *	maximum number of claims per report segment.	*/
 
-		dataGaps = (int) lostSegments;
+		dataGaps = (int) residual;
+
+		/*	A sub-unit expectation is still a possible
+		 *	round, and the round has been authorised, so
+		 *	it gets the one report that lets it be used.	*/
+
+		if (dataGaps < 1)
+		{
+			dataGaps = 1;
+		}
+
 		reportsIssued = dataGaps / dataGapsPerReport;
 		if (dataGaps % dataGapsPerReport > 0)
 		{
@@ -6281,17 +6663,14 @@ int	getMaxReports(int redPartLength, LtpVspan *vspan, int asReceiver)
 		}
 
 		maxReportSegments += reportsIssued;
-
-		/*	Compute next xmit: retransmission data volume.	*/
-
-		xmitBytes = (int) (lostSegments * maxSegmentSize);
 	}
+#endif
 
 #if LTPDEBUG
 char	buf[256];
-isprintf(buf, sizeof buf, "[i] Max report segments = %d for red part length %d, max segment \
-size %d, segment loss rate %f.", maxReportSegments, redPartLength,
-maxSegmentSize, segmentLossRate);
+isprintf(buf, sizeof buf, "[i] Max report segments = %d for red part length %d, \
+max segment size %d, segment loss rate %f, repair rounds %u.",
+maxReportSegments, redPartLength, maxSegmentSize, segmentLossRate, maxRounds);
 writeMemo(buf);
 #endif
 	return maxReportSegments;
@@ -6308,6 +6687,17 @@ static int handleGreenDataSegment(LtpPdu *pdu, char *cursor,
 	SdrObject		pduObj;
 
 	ltpSpanTally(vspan, IN_SEG_RECV_GREEN, pdu->length);
+
+	/*	A zero-length green segment carries no client service
+	 *	data; passing length 0 to sdr_insert below would fail the
+	 *	SDR allocator's zero-size assertion and abort the LTP
+	 *	input task.  Discard it.				*/
+
+	if (pdu->length == 0)
+	{
+		*clientSvcData = 0;
+		return 0;
+	}
 
 	/*	Check for out-of-order segments.			*/
 
@@ -6445,11 +6835,9 @@ static int acceptRedContent(LtpDB *ltpdb, SdrObject *sessionObj,
 		 *	file deleted.  Late/retransmitted segments
 		 *	arriving after delivery are redundant and must
 		 *	not attempt to access the (possibly deleted)
-		 *	file.  Similarly, if the blockFileRef has been
-		 *	destroyed (set to 0 by clearImportSession), the
-		 *	file is gone and no further writes are possible.	*/
+		 *	file.						*/
 
-		if (sessionBuf->delivered || sessionBuf->blockFileRef == 0)
+		if (sessionBuf->delivered)
 		{
 #if LTPDEBUG
 putErrmsg("Discarded late segment: block already delivered.", itoa(sessionNbr));
@@ -6579,7 +6967,7 @@ putErrmsg("Discarded data segment: can't start new session.", itoa(sessionNbr));
 
 		/*	Now write to the reception buffer file.		*/
 
-		fd = iopen(sessionBuf->fileBufferPath, O_WRONLY, 0666);
+		fd = open(sessionBuf->fileBufferPath, O_WRONLY, 0666);
 		if (fd < 0)
 		{
 			putSysErrmsg("Can't open block file",
@@ -6646,12 +7034,12 @@ static int	queueForDelivery(unsigned int clientSvcId, uvast sourceEngineId,
 	return 0;
 }
 
-static int	handleDataSegment(uvast sourceEngineId, LtpDB *ltpdb,
-			unsigned int sessionNbr, LtpRecvSeg *segment,
-			char **cursor, int *bytesRemaining,
-			Lyst headerExtensions, Lyst trailerExtensions)
+static int handleDataSegment(uvast sourceEngineId, unsigned int sessionNbr,
+		LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
+		Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb			*ltpvdb = _ltpvdb(NULL);
 	LtpPdu			*pdu = &(segment->pdu);
 	char			*endOfHeader;
@@ -6689,6 +7077,7 @@ static int	handleDataSegment(uvast sourceEngineId, LtpDB *ltpdb,
 	 *	is usable.						*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)
 	{
@@ -6722,6 +7111,20 @@ putErrmsg("Discarded malformed data segment.", itoa(sessionNbr));
 		/*	Malformed segment: data length is overstated.
 		 *	Segment must be discarded.			*/
 
+		ltpSpanTally(vspan, IN_SEG_MALFORMED, pdu->length);
+		return sdr_end_xn(sdr);
+	}
+
+	/*
+	 * TODO: an unfortunate check that's required because
+	 * Ltp(Import|Export)Session.redPartLength and friends are signed which
+	 * has ramifications throughout the LTP code. Once the code is updated
+	 * to match with LtpPdu (unsigned), drop this.
+	 */
+	if ((pdu->segTypeCode & LTP_EXC_FLAG) == 0 &&
+			(pdu->length > INT_MAX ||
+					pdu->offset > INT_MAX - pdu->length))
+	{
 		ltpSpanTally(vspan, IN_SEG_MALFORMED, pdu->length);
 		return sdr_end_xn(sdr);
 	}
@@ -6998,8 +7401,17 @@ putErrmsg("Discarded data segment.", itoa(sessionNbr));
 			 *	number of report segments we can send back
 			 *	for this session.				*/
 
+			/*	The receiver allows itself extra rounds
+			 *	beyond what its own configuration calls
+			 *	for, so that in normal operation the
+			 *	sending engine's limit is the one that
+			 *	governs and each engine need only be
+			 *	configured for the traffic it sends.	*/
+
 			sessionBuf.maxReports = getMaxReports(sessionBuf.redPartLength,
-					vspan, 1);
+					vspan, 1,
+					resolveMaxRepairRounds(ltpdb, span)
+					+ LTP_RECV_BUDGET_HEADROOM);
 		}
 
 		if ((pdu->segTypeCode & LTP_FLAG_1)
@@ -7613,11 +8025,12 @@ putErrmsg(xmitbuf, NULL);
 	return 0;
 }
 
-static int	handleRS(LtpDB *ltpdb, unsigned int sessionNbr,
-			LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
-			Lyst headerExtensions, Lyst trailerExtensions)
+static int handleRS(unsigned int sessionNbr, LtpRecvSeg *segment, char **cursor,
+		int *bytesRemaining, Lyst headerExtensions,
+		Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb			*ltpvdb = _ltpvdb(NULL);
 	LtpPdu			*pdu = &(segment->pdu);
 	int			ltpMemIdx = getIonMemoryMgr();
@@ -7706,6 +8119,7 @@ putErrmsg("Discarding report.", NULL);
 	/*	Now determine whether or not the RS is usable.		*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	getSessionContext(ltpdb, sessionNbr, &sessionObj,
 			&sessionBuf, &spanObj, &spanBuf, &vspan, &vspanElt);
 	if (spanObj == 0)	/*	Invalid provenance.		*/
@@ -8090,11 +8504,46 @@ putErrmsg("Discarding report.", NULL);
 		&& sdr_list_length(sdr, sessionBuf.checkpoints)
 			>= (size_t)sessionBuf.maxCheckpoints))
 	{
-		/*	Limit reached, can't retransmit any more.
-		 *	Just destroy the claims list and cancel. 	*/
+		/*	Limit reached: no further checkpoint can be
+		 *	issued for this session, so the gaps this
+		 *	report describes cannot be repaired in
+		 *	response to it.
+		 *
+		 *	Don't cancel the session here.  Reception
+		 *	claims accumulate across reports, so this
+		 *	report may already have been superseded by one
+		 *	that is queued behind it and that completes the
+		 *	red part.  Cancelling on this one discards a
+		 *	transfer that in fact succeeded: the receiver
+		 *	has the whole block and has delivered it, and
+		 *	the cancellation makes BP re-forward it, so the
+		 *	receiver is handed every bundle in the block a
+		 *	second time.
+		 *
+		 *	The checkpoint is deliberately left active (as
+		 *	noted above), so its timer is still running and
+		 *	remains the authority on when to give up; on its
+		 *	final expiration it cancels the session for this
+		 *	same reason.  Deferring to it costs a later
+		 *	cancellation for a session that really has
+		 *	failed, and saves retransmitting an entire block
+		 *	that has not.
+		 *
+		 *	Retain the consolidated claims: the claims they
+		 *	were merged from have already been deleted from
+		 *	the database, so discarding them here would lose
+		 *	all record of what the receiver has.		*/
 
 		while (1)
 		{
+			if (insertClaim(&sessionBuf, claim) < 0)
+			{
+				putErrmsg("Can't retain reception claim.",
+						NULL);
+				sdr_cancel_xn(sdr);
+				return -1;
+			}
+
 			MRELEASE(claim);
 			elt2 = lyst_next(elt2);
 			if (elt2 == NULL)
@@ -8106,17 +8555,6 @@ putErrmsg("Discarding report.", NULL);
 		}
 
 		lyst_destroy(claims);
-#if LTPDEBUG
-putErrmsg("Cancel by sender.", itoa(sessionNbr));
-#endif
-		if (cancelSessionBySender(&sessionBuf, sessionObj,
-				LtpRetransmitLimitExceeded))
-		{
-			putErrmsg("Can't cancel export session.", NULL);
-			sdr_cancel_xn(sdr);
-			return -1;
-		}
-
 		if (sdr_end_xn(sdr) < 0)
 		{
 			putErrmsg("Can't handle report segment.", NULL);
@@ -8250,17 +8688,17 @@ putErrmsg(claimbuf, itoa(sessionBuf.sessionNbr));
 	return 1;	/*	Report handled successfully.		*/
 }
 
-static int	handleRA(uvast sourceEngineId, LtpDB *ltpdb,
-			unsigned int sessionNbr, LtpRecvSeg *segment,
-			char **cursor, int *bytesRemaining,
-			Lyst headerExtensions, Lyst trailerExtensions)
+static int handleRA(uvast sourceEngineId, unsigned int sessionNbr,
+		LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
+		Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpPdu			*pdu = &(segment->pdu);
 	char			*endOfHeader;
 	unsigned int		rptSerialNbr;
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 	SdrObject		sessionObj;
 	LtpImportSession	session;
 	SdrObject		elt;
@@ -8278,6 +8716,7 @@ putErrmsg("Handling report ack.", utoa(sessionNbr));
 	/*	Report is being acknowledged.				*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)	/*	Random segment.			*/
 	{
@@ -8401,17 +8840,17 @@ putErrmsg(buf, itoa(sessionNbr));
 	return sdr_end_xn(sdr);
 }
 
-static int	handleCS(uvast sourceEngineId, LtpDB *ltpdb,
-			unsigned int sessionNbr, LtpRecvSeg *segment,
-			char **cursor, int *bytesRemaining,
-			Lyst headerExtensions, Lyst trailerExtensions)
+static int handleCS(uvast sourceEngineId, unsigned int sessionNbr,
+		LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
+		Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr		sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb		*ltpvdb = _ltpvdb(NULL);
 	LtpPdu		*pdu = &(segment->pdu);
 	char		*endOfHeader;
-	LtpVspan	*vspan;
-	PsmAddress	vspanElt;
+	LtpVspan	*vspan = NULL;
+	PsmAddress	vspanElt = 0;
 	SdrObject	spanObj;
 	OBJ_POINTER(LtpSpan, span);
 	SdrObject	sessionObj;
@@ -8426,6 +8865,7 @@ putErrmsg("Handling cancel by sender.", utoa(sessionNbr));
 	/*	Source of block is requesting cancellation of session.	*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)
 	{
@@ -8528,19 +8968,20 @@ putErrmsg("Discarding stray segment.", itoa(sessionNbr));
 	return 1;
 }
 
-static int	handleCAS(LtpDB *ltpdb, unsigned int sessionNbr,
-			LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
-			Lyst headerExtensions, Lyst trailerExtensions)
+static int handleCAS(unsigned int sessionNbr, LtpRecvSeg *segment,
+		char **cursor, int *bytesRemaining, Lyst headerExtensions,
+		Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpPdu			*pdu = &(segment->pdu);
 	char			*endOfHeader;
 	SdrObject		sessionObj;
 	SdrObject		sessionElt;
 	LtpExportSession	sessionBuf;
 	LtpSpan			spanBuf;
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 
 	endOfHeader = *cursor;
 #if LTPDEBUG
@@ -8551,6 +8992,7 @@ putErrmsg("Handling ack of cancel by sender.", utoa(sessionNbr));
 	 *	cancellation of session.				*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	getCanceledExport(sessionNbr, &sessionObj, &sessionElt);
 	if (sessionObj == 0)	/*	Nothing to apply ack to.	*/
 	{
@@ -8631,11 +9073,93 @@ putErrmsg("Discarding stray segment.", itoa(sessionNbr));
 	return 1;
 }
 
-static int	handleCR(uvast sourceEngineId, LtpDB *ltpdb, unsigned int sessionNbr,
-			LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
-			Lyst headerExtensions, Lyst trailerExtensions)
+/*	Peer-asymmetry diagnostic: a rate-limited log notice, emitted
+ *	when a sending session is cancelled because the receiver's
+ *	repair budget was exhausted first; see maxrepairrounds in
+ *	ltprc(5).  The limiter state is a file static, not an LtpVspan
+ *	member, to leave that ABI-sensitive structure unchanged.	*/
+
+#ifndef LTP_PEER_MEMO_INTERVAL
+#define LTP_PEER_MEMO_INTERVAL	60	/*	Seconds.		*/
+#endif
+
+#ifndef LTP_PEER_MEMO_SPANS
+#define LTP_PEER_MEMO_SPANS	16
+#endif
+
+static int	peerMemoIsDue(uvast engineId)
+{
+	static uvast	trackedEngines[LTP_PEER_MEMO_SPANS];
+	static time_t	lastMemoTimes[LTP_PEER_MEMO_SPANS];
+	static int	tracked = 0;
+	time_t		currentTime = getCtime();
+	int		i;
+	int		oldest = 0;
+
+	for (i = 0; i < tracked; i++)
+	{
+		if (trackedEngines[i] != engineId)
+		{
+			if (lastMemoTimes[i] < lastMemoTimes[oldest])
+			{
+				oldest = i;
+			}
+
+			continue;
+		}
+
+		if (currentTime - lastMemoTimes[i] < LTP_PEER_MEMO_INTERVAL)
+		{
+			return 0;
+		}
+
+		lastMemoTimes[i] = currentTime;
+		return 1;
+	}
+
+	/*	Not tracked yet.  Take a free slot if there is one,
+	 *	otherwise displace the span whose notice is stalest;
+	 *	a node with more spans than slots simply gets a
+	 *	slightly looser limit.				*/
+
+	if (tracked < LTP_PEER_MEMO_SPANS)
+	{
+		oldest = tracked;
+		tracked++;
+	}
+
+	trackedEngines[oldest] = engineId;
+	lastMemoTimes[oldest] = currentTime;
+	return 1;
+}
+
+static void	noteReceiverBudgetExhausted(LtpVspan *vspan,
+			unsigned int sessionNbr)
+{
+	char	nbrBuf[FQN_MAX_LENGTH];
+	char	memoBuf[512];
+
+	if (!peerMemoIsDue(vspan->engineId))
+	{
+		return;
+	}
+
+	putFqn(nbrBuf, vspan->engineId);
+	isprintf(memoBuf, sizeof memoBuf, "[?] Export session %u to engine %s \
+cancelled by the receiver, retransmit limit exceeded: its reception-report \
+budget was exhausted before this engine's checkpoint budget (check \
+repair-round/loss-rate config).  Further notices for this span are \
+suppressed for %d seconds.", sessionNbr,
+			nbrBuf, LTP_PEER_MEMO_INTERVAL);
+	writeMemo(memoBuf);
+}
+
+static int handleCR(uvast sourceEngineId, unsigned int sessionNbr,
+		LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
+		Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr			sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpVdb			*ltpvdb = _ltpvdb(NULL);
 	SdrObject		dbobj = getLtpDbObject();
 	LtpPdu			*pdu = &(segment->pdu);
@@ -8645,8 +9169,8 @@ static int	handleCR(uvast sourceEngineId, LtpDB *ltpdb, unsigned int sessionNbr,
 	LtpExportSession	sessionBuf;
 	SdrObject		spanObj;
 	LtpSpan			spanBuf;
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 	SdrObject		elt;
 	SdrObject		sdu;	/*	A ZcoRef object.	*/
 
@@ -8660,6 +9184,7 @@ putErrmsg("Handling cancel by receiver.", utoa(sessionNbr));
 	 *	session.						*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)
 	{
@@ -8746,6 +9271,11 @@ putErrmsg("Discarding stray segment.", itoa(sessionNbr));
 	if (sessionObj)	/*	Can cancel session as requested.	*/
 	{
 		sessionBuf.reasonCode = **cursor;
+		if (sessionBuf.reasonCode == LtpRetransmitLimitExceeded)
+		{
+			noteReceiverBudgetExhausted(vspan, sessionNbr);
+		}
+
 		if (ltpvdb->watching & WATCH_handleCR)
 		{
 			iwatch(']');
@@ -8797,16 +9327,16 @@ notice.", NULL);
 	return 1;
 }
 
-static int	handleCAR(uvast sourceEngineId, LtpDB *ltpdb,
-			unsigned int sessionNbr, LtpRecvSeg *segment,
-			char **cursor, int *bytesRemaining,
-			Lyst headerExtensions, Lyst trailerExtensions)
+static int handleCAR(uvast sourceEngineId, unsigned int sessionNbr,
+		LtpRecvSeg *segment, char **cursor, int *bytesRemaining,
+		Lyst headerExtensions, Lyst trailerExtensions)
 {
 	Sdr		sdr = getIonsdr();
+	OBJ_POINTER(LtpDB, ltpdb);
 	LtpPdu		*pdu = &(segment->pdu);
 	char		*endOfHeader;
-	LtpVspan	*vspan;
-	PsmAddress	vspanElt;
+	LtpVspan	*vspan = NULL;
+	PsmAddress	vspanElt = 0;
 	SdrObject	sessionObj;
 	SdrObject	sessionElt;
 
@@ -8820,6 +9350,7 @@ putErrmsg("Handling ack of cancel by receiver.", utoa(sessionNbr));
 	 *	cancellation of session.				*/
 
 	CHKERR(sdr_begin_xn(sdr));
+	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
 	findSpan(sourceEngineId, &vspan, &vspanElt);
 	if (vspanElt == 0)	/*	Stray segment.			*/
 	{
@@ -8898,7 +9429,6 @@ putErrmsg("Discarding stray segment.", itoa(sessionNbr));
 
 int	ltpHandleInboundSegment(char *buf, int length)
 {
-	Sdr		sdr;
 	LtpRecvSeg	segment;
 	char		versionNbr;
 	LtpPdu		*pdu = &segment.pdu;
@@ -8907,11 +9437,10 @@ int	ltpHandleInboundSegment(char *buf, int length)
 	uvast		sourceEngineId;
 	unsigned int	sessionNbr;
 	unsigned int	extensionCounts;
-	Lyst		headerExtensions;
-	Lyst		trailerExtensions;
+	Lyst		headerExtensions = NULL;
+	Lyst		trailerExtensions = NULL;
 	unsigned int	extensionOffset;
 	int		i;
-	OBJ_POINTER(LtpDB, ltpdb);
 	int		result = 0;
 
 	CHKERR(buf);
@@ -8941,37 +9470,53 @@ int	ltpHandleInboundSegment(char *buf, int length)
 
 	/*	Get counts of header and trailer extensions.		*/
 
+	/*	The SDNV accessors above stop at the end of the segment,
+	 *	so bytesRemaining may now be zero; reading the extension
+	 *	counts byte without checking would read past the segment
+	 *	and drive bytesRemaining negative.			*/
+
+	if (bytesRemaining < 1)
+	{
+		return 0;		/*	Ignore the segment.	*/
+	}
+
 	extensionCounts = *cursor;
 	pdu->headerExtensionsCount = (extensionCounts >> 4) & 0x0f;
 	pdu->trailerExtensionsCount = extensionCounts & 0x0f;
 	cursor++;
 	bytesRemaining--;
-	if ((headerExtensions = lyst_create_using(getIonMemoryMgr())) == NULL)
+	if (pdu->headerExtensionsCount > 0)
 	{
-		return -1;
-	}
-
-	if ((trailerExtensions = lyst_create_using(getIonMemoryMgr())) == NULL)
-	{
-		lyst_destroy(headerExtensions);
-		return -1;
-	}
-
-	extensionOffset = cursor - buf;
-	for (i = 0; i < pdu->headerExtensionsCount; i++)
-	{
-		switch (ltpei_parse_extension(&cursor, &bytesRemaining,
-				headerExtensions, &extensionOffset))
+		headerExtensions = lyst_create_using(getIonMemoryMgr());
+		if (headerExtensions == NULL)
 		{
-		case -1:
-			ltpei_discard_extensions(headerExtensions);
-			ltpei_discard_extensions(trailerExtensions);
-			return -1;	/*	System failure.		*/
+			return -1;
+		}
 
-		case 0:
+		extensionOffset = cursor - buf;
+		for (i = 0; i < pdu->headerExtensionsCount; i++)
+		{
+			switch (ltpei_parse_extension(&cursor, &bytesRemaining,
+					headerExtensions, &extensionOffset))
+			{
+			case -1:
+				ltpei_discard_extensions(headerExtensions);
+				return -1; /* System failure. */
+
+			case 0:
+				ltpei_discard_extensions(headerExtensions);
+				return 0; /* Ignore segment. */
+			}
+		}
+	}
+
+	if (pdu->trailerExtensionsCount > 0)
+	{
+		trailerExtensions = lyst_create_using(getIonMemoryMgr());
+		if (trailerExtensions == NULL)
+		{
 			ltpei_discard_extensions(headerExtensions);
-			ltpei_discard_extensions(trailerExtensions);
-			return 0;	/*	Ignore segment.		*/
+			return -1;
 		}
 	}
 
@@ -8979,9 +9524,6 @@ int	ltpHandleInboundSegment(char *buf, int length)
 
 	/*	Handle segment according to its segment type code.	*/
 
-	CHKERR(sdr_begin_xn((sdr = getIonsdr())));
-	GET_OBJ_POINTER(sdr, LtpDB, ltpdb, _ltpdbObject(NULL));
-	sdr_exit_xn(sdr);
 	if ((pdu->segTypeCode & LTP_CTRL_FLAG) == 0)	/*	Data.	*/
 	{
 		if ((_ltpvdb(NULL))->watching & WATCH_s)
@@ -8995,9 +9537,9 @@ int	ltpHandleInboundSegment(char *buf, int length)
 				iwatch('s');
 #endif
 		}
-		result = handleDataSegment(sourceEngineId, ltpdb, sessionNbr,
-				&segment, &cursor, &bytesRemaining,
-				headerExtensions, trailerExtensions);
+		result = handleDataSegment(sourceEngineId, sessionNbr, &segment,
+				&cursor, &bytesRemaining, headerExtensions,
+				trailerExtensions);
 	}
 	else
 	{
@@ -9017,9 +9559,9 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleRS(ltpdb, sessionNbr,
-					&segment, &cursor, &bytesRemaining,
-					headerExtensions, trailerExtensions);
+			result = handleRS(sessionNbr, &segment, &cursor,
+					&bytesRemaining, headerExtensions,
+					trailerExtensions);
 			break;
 
 		case LtpRAS:
@@ -9034,8 +9576,8 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleRA(sourceEngineId, ltpdb, sessionNbr,
-					&segment, &cursor, &bytesRemaining,
+			result = handleRA(sourceEngineId, sessionNbr, &segment,
+					&cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
 
@@ -9051,8 +9593,8 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCS(sourceEngineId, ltpdb, sessionNbr,
-					&segment, &cursor, &bytesRemaining,
+			result = handleCS(sourceEngineId, sessionNbr, &segment,
+					&cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
 
@@ -9068,9 +9610,9 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCAS(ltpdb, sessionNbr,
-					&segment, &cursor, &bytesRemaining,
-					headerExtensions, trailerExtensions);
+			result = handleCAS(sessionNbr, &segment, &cursor,
+					&bytesRemaining, headerExtensions,
+					trailerExtensions);
 			break;
 
 		case LtpCR:
@@ -9085,8 +9627,8 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCR(sourceEngineId, ltpdb, sessionNbr,
-					&segment, &cursor, &bytesRemaining,
+			result = handleCR(sourceEngineId, sessionNbr, &segment,
+					&cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
 
@@ -9102,8 +9644,8 @@ int	ltpHandleInboundSegment(char *buf, int length)
 					iwatch('s');
 #endif
 			}
-			result = handleCAR(sourceEngineId, ltpdb, sessionNbr,
-					&segment, &cursor, &bytesRemaining,
+			result = handleCAR(sourceEngineId, sessionNbr, &segment,
+					&cursor, &bytesRemaining,
 					headerExtensions, trailerExtensions);
 			break;
 
@@ -9112,8 +9654,16 @@ int	ltpHandleInboundSegment(char *buf, int length)
 		}
 	}
 
-	ltpei_discard_extensions(headerExtensions);
-	ltpei_discard_extensions(trailerExtensions);
+	if (headerExtensions != NULL)
+	{
+		ltpei_discard_extensions(headerExtensions);
+	}
+
+	if (trailerExtensions != NULL)
+	{
+		ltpei_discard_extensions(trailerExtensions);
+	}
+
 	return result;		/*	Ignore the segment.		*/
 }
 
@@ -9604,8 +10154,8 @@ int	ltpResendCheckpoint(unsigned int sessionNbr, unsigned int ckptSerialNbr)
 	LtpXmitSegRef		segRef;
 	SdrObject		segRefObj;
 	OBJ_POINTER(LtpSpan, span);
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 
 #if LTPDEBUG
 putErrmsg("Resending checkpoint.", itoa(sessionNbr));
@@ -9733,8 +10283,8 @@ int	ltpResendXmitCancel(unsigned int sessionNbr)
 	SdrObject		sessionElt;
 	LtpExportSession	sessionBuf;
 	OBJ_POINTER(LtpSpan, span);
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 
 #if LTPDEBUG
 putErrmsg("Resending cancel by sender.", itoa(sessionNbr));
@@ -9798,8 +10348,8 @@ int	ltpResendReport(uvast engineId, unsigned int sessionNbr,
 		unsigned int rptSerialNbr)
 {
 	Sdr			sdr = getIonsdr();
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 	SdrObject		sessionObj;
 	LtpImportSession	sessionBuf;
 	SdrObject		elt;
@@ -9910,8 +10460,8 @@ putErrmsg("Resending report that is still in queue!", itoa(sessionNbr));
 int	ltpResendRecvCancel(uvast engineId, unsigned int sessionNbr)
 {
 	Sdr			sdr = getIonsdr();
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 	SdrObject		sessionObj;
 	SdrObject		sessionElt;
 	LtpImportSession	sessionBuf;
@@ -9974,8 +10524,8 @@ putErrmsg("Retransmission limit exceeded.", itoa(sessionNbr));
 int	ltpHandleStaleImportSession(uvast engineId, unsigned int sessionNbr)
 {
 	Sdr			sdr = getIonsdr();
-	LtpVspan		*vspan;
-	PsmAddress		vspanElt;
+	LtpVspan		*vspan = NULL;
+	PsmAddress		vspanElt = 0;
 	SdrObject		sessionObj;
 	LtpImportSession	sessionBuf;
 #if LTPDEBUG

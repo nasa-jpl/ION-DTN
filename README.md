@@ -13,7 +13,7 @@ ION DTN is suitable for both planetary and interplanetary environments succeptib
 
 ## Supported Platform
 
-ION Open Source supports Linux and Solaris. Please consult the [Quick Start](./gh-pages/docs/ION-Quick-Start-Guide.md) for detailed instruction.
+ION Open Source supports Linux and Solaris. Please consult the [Quick Start](./site-docs/docs/quick-start-guide.md) for detailed instruction.
 
 Support for `FreeBSD`, `macOS`, `Raspberry Pi OS` are provided on a best-effort, test and report (BETR) level. We will try, with reasonable effort, to test, document and fix issues related to these platforms but they are not officially supported.
 
@@ -53,11 +53,15 @@ Both Web-based and Command Line Interfaces for automated generation of ION confi
 
 ION uses a versioning scheme of the form `X.Y.Z[-suffix].N`, where:
 
-- `X` is the major version number, incremented for significant changes that may include backward-incompatible changes.
-- `Y` is the minor version number, incremented for backward-compatible feature additions and improvements.
-- `Z` is the patch version number, incremented for backward-compatible bug fixes.
+- `X` is the major version number, incremented for very major shifts.
+- `Y` is the minor version number, incremented for substantial shifts.
+- `Z` is the patch version number, incremented when milestones are reached.
 - `[-suffix]` is an optional suffix that may include additional information such as pre-release identifiers ('a' for alpha, 'b' for beta) or build metadata.
 - `N` is the build number, incremented for each build of a given `X.Y.Z[-suffix]` version.
+
+> [!NOTE]
+> ION does not follow semantic versioning.
+> Breaking changes can occur with any update.
 
 - Each stable release is tagged in the Git repository with a tag of the form `ion-open-source-X.Y.Z`.
 - Each alpha and beta release is tagged in the Git repository with a tag of the form `ion-open-source-X.Y.Z-suffix.1`. A release package is created for the first build of each alpha and beta release (i.e., build number `1`).
@@ -70,7 +74,7 @@ Beginning with version 4.1.3, ION documentation is hosted here [online](https://
 
 Under the `doc` subfolder, there are older versions of ION documents kept for user's reference if needed, but they will not be updated going forward and may be removed without prior notice. Users are encouraged to use the online documentation in order to receive the most up-to-date information on ION features and issues.
 
-A template [`AGENT.md`](gh-pages/docs/AGENTS.md) file is provided with the documention.
+A template [`AGENT.md`](site-docs/docs/AGENTS.md) file is provided with the documention.
 
 The `release-notes.txt` file will continue to be updated for each stable release.
 

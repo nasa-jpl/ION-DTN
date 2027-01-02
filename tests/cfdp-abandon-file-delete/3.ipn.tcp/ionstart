@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+ionadmin ipn.ionrc
+sleep 1
+ionadmin ../global.ionrc
+sleep 1
+bpadmin ipn.bprc
+sleep 2
+cfdpadmin node.cfdprc

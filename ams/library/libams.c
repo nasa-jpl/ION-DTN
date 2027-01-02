@@ -230,16 +230,25 @@ static int	enqueueAmsCrash(AmsSAP *sap, char *text)
 		textLength = strlen(text);
 	}
 
-	evt = (AmsEvt *) MTAKE(1 + textLength + 1);
+	/* Prevent integer overflow during allocation sizing */
+	if (textLength > (INT_MAX - (int)sizeof(AmsEvt) - 1))
+	{
+		putErrmsg("Crash text too long to allocate.", NULL);
+		return ERROR;
+	}
+
+	evt = (AmsEvt *) MTAKE(sizeof(AmsEvt) + textLength + 1);
 	CHKERR(evt);
+
 	evt->type = CRASH_EVT;
 	memcpy(evt->value, text, textLength);
 	evt->value[textLength] = '\0';
+
 	if (enqueueAmsEvent(sap, evt, NULL, 0, 0, AmsMsgNone) < 0)
 	{
 		putErrmsg("Can't enqueue AMS crash event.", NULL);
 		MRELEASE(evt);
-		return -1;
+		return ERROR;
 	}
 
 	return 0;
@@ -742,7 +751,7 @@ static int	handleMibUpdate(int contentLength, char *content)
 	int	result = 0;
 
 	isprintf(fileName, MAXPATHLEN, "amsmib.%d", sm_GetUniqueKey());
-	fd = iopen(fileName, O_WRONLY | O_CREAT, 0777);
+	fd = open(fileName, O_WRONLY | O_CREAT, 0777);
 	if (fd < 0)
 	{
 		putSysErrmsg("AMS can't open temporary MIB update file",
@@ -890,6 +899,15 @@ received by non-RAMS-gateway module.");
 
 	if (msg.continuumNbr == (_mib(NULL))->localContinuumNbr)
 	{
+		if (sender == NULL)
+		{
+			writeMemo("[?] AMS msg rejected: claims local "
+					"continuum origin, but sender is NULL "
+					"(possible spoof or corruption).");
+			unlockMib();
+			return -1;
+		}
+
 		if (subject->authorizedSenders != NULL)
 		{
 			/* Must check sender's bonafides.      */
@@ -2783,6 +2801,13 @@ printf("Parsing new subscription with %d bytes remaining.\n", bytesRemaining);
 		return;
 
 	case cell_status:
+		/* Prevent NULL dereference on zero-length supplement */
+		if (msg->supplementLength < 1)
+		{
+			putErrmsg("cell_status lacks supplement data.", NULL);
+			return;
+		}
+
 		unitNbr = (((unsigned int) msg->memo) >> 8) & 0x0000ffff;
 		if (unitNbr > MAX_UNIT_NBR)
 		{
@@ -2795,6 +2820,15 @@ printf("Parsing new subscription with %d bytes remaining.\n", bytesRemaining);
 		/*	First, flag for implied unregistrations.	*/
 
 		moduleCount = (unsigned char) (msg->supplement[0]);
+
+		/* Prevent heap out-of-bounds read */
+		if (moduleCount > (msg->supplementLength - 1))
+		{
+			putErrmsg("cell_status module count exceeds "
+			          "available supplement buffer.", NULL);
+			return;
+		}
+
 		for (i = 1; i <= moduleCount; i++)
 		{
 			moduleNbr = (unsigned char) (msg->supplement[i]);

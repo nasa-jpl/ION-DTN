@@ -1,0 +1,13 @@
+# bprc for node 3, which dials itself: both ends of each session are its own,
+# and both run its idle timer (-t 1).  PORT3 is substituted by dotest.
+1
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:3.1 q
+a endpoint ipn:3.2 q
+a protocol tcpclv4
+a induct  tcpclv4 127.0.0.1:PORT3 'tcpclv4 -T none -t 1'
+a outduct tcpclv4 127.0.0.1:PORT3 ''
+# Node 3 sends to itself over the session it dials.
+a plan ipn:3.0
+a planduct ipn:3.0 tcpclv4 127.0.0.1:PORT3
+s

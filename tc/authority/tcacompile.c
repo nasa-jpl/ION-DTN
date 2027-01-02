@@ -103,7 +103,7 @@ static int	publishBulletin(Sdr sdr, TcaDB *db, BpSAP sap)
 
 	isprintf(fileName, 32, "tca_proposed." UVAST_FIELDSPEC,
 			(uvast) db->currentCompilationTime);
-	fd = iopen(fileName, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+	fd = open(fileName, O_WRONLY | O_CREAT | O_TRUNC, 0777);
 	if (fd < 0)
 	{
 		putSysErrmsg("Can't create bulletin file", fileName);

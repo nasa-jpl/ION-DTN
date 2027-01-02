@@ -1,0 +1,154 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) Convergence-Layer Segmentation Test
+#
+# Runs both nodes' tcpclv4 with a tiny Segment MRU (-S 2000) so that a single
+# ~200KB bundle -- one BP bundle, no BP fragmentation, and under tcpclv4's 256KB
+# Transfer MRU ceiling -- must cross the wire as ~100 XFER_SEGMENTs with
+# interleaved cumulative XFER_ACKs (RFC 9174 5.2.2 / 5.2.3).  Verifies the
+# multi-segment transfer and reassembly path end to end, which the default 64KB
+# Segment MRU never exercises this hard.
+#
+#   Node 2 (ipn:2)  --tcpclv4, 2000-byte segments-->  Node 3 (ipn:3)
+
+segment_mru=2000
+file_kb=200
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: a ${file_kb}KB bundle over a ${segment_mru}-byte Segment MRU"
+echo "    must arrive intact after crossing as many XFER_SEGMENTs."
+echo
+echo "########################################"
+
+fail=0
+
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+bundle_count()
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+echo "Starting node 3 (receiver)..."
+cd 3.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 3 not started: aborting"; exit 1; }
+
+echo "Starting node 2 (sender)..."
+cd ../2.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 2 not started: aborting"; exit 1; }
+
+cd ../2.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+cd ../3.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+sleep 1
+
+echo "Waiting for tcpclv4 on both nodes..."
+if waitForLog "tcpclv4 is running" ../3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" ../2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on both nodes."
+else
+    echo "ERROR: tcpclv4 did not start on both nodes."
+    tail -20 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    tail -20 ../3.ipn.tcpclv4/ion.log 2>/dev/null
+    exit 1
+fi
+sleep 1
+
+echo
+echo "=== ${file_kb}KB bundle over ${segment_mru}-byte segments ==="
+cd ../2.ipn.tcpclv4 || exit 1
+dd if=/dev/urandom of=testfile_seg bs=1024 count=${file_kb} 2>/dev/null
+sent_size=$(wc -c < testfile_seg)
+sent_md5=$(md5sum testfile_seg | awk '{print $1}')
+echo "Test file: ${sent_size} bytes (~$((sent_size / segment_mru)) segments)," \
+    "MD5=${sent_md5}"
+
+cd ../3.ipn.tcpclv4 || exit 1
+rm -f testfile[0-9]*
+bprecvfile ipn:3.1 1 &
+bprecvfile_pid=$!
+sleep 2
+
+cd ../2.ipn.tcpclv4 || exit 1
+echo "Sending from node 2 to ipn:3.1..."
+bpsendfile ipn:2.1 ipn:3.1 testfile_seg
+
+cd ../3.ipn.tcpclv4 || exit 1
+recv_ok=0
+for _ in $(seq 1 60)
+do
+    if [ -f testfile1 ] \
+    && [ "$(wc -c < testfile1 2>/dev/null)" -eq "$sent_size" ]
+    then
+        recv_ok=1
+        break
+    fi
+    sleep 1
+done
+
+if [ "$recv_ok" -eq 1 ]
+then
+    recv_md5=$(md5sum testfile1 | awk '{print $1}')
+    if [ "$recv_md5" = "$sent_md5" ]
+    then
+        echo "SUCCESS: segmented bundle reassembled intact (MD5 match)."
+    else
+        echo "ERROR: checksum mismatch after reassembly."
+        echo "  sent ${sent_md5}, received ${recv_md5}"
+        fail=1
+    fi
+else
+    echo "ERROR: segmented bundle not received."
+    ls -l testfile* 2>/dev/null
+    echo "--- node 3 ion.log ---"; tail -30 ion.log 2>/dev/null
+    echo "--- node 2 ion.log ---"; tail -30 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    fail=1
+fi
+
+kill $bprecvfile_pid 2>/dev/null
+wait $bprecvfile_pid 2>/dev/null
+
+if [ $fail -eq 0 ]
+then
+    cd ../2.ipn.tcpclv4 || exit 1
+    sleep 2
+    count=$(bundle_count)
+    if [ "$count" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: source SDR clear (every segment acknowledged)."
+    else
+        echo "ERROR: source SDR still holds ${count} bundle(s)."
+        bplist count
+        fail=1
+    fi
+fi
+
+echo
+echo "tcpclv4 CL-segmentation test completed (FAIL=$fail)."
+exit $fail

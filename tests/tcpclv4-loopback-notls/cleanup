@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026 Sebastian Jennen
+pkill -9 -x tcpclv4 2>/dev/null
+ionstop >/dev/null 2>&1
+killm f >/dev/null 2>&1
+rm -f ion.log testfile1 sendfile counter.out
+rm -f config/loopback_runtime.bprc
+exit 0

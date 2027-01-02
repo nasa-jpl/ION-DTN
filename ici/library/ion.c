@@ -203,22 +203,27 @@ void	*allocFromIonMemory(const char *fileName, int lineNbr, size_t length)
 	PsmAddress	address;
 	void		*block;
 
-//fprintf(stderr,"allocFromIonMemory(%s, lineNbr:%d, length:%zu) called\n", fileName, lineNbr, length);
-
 	address = Psm_zalloc(fileName, lineNbr, ionwm, length);
 	if (address == 0)
 	{
-fprintf(stderr,"FAILED*** allocFromIonMemory(%s, lineNbr:%d, length:%zu) called\n", fileName, lineNbr, length);
-
 		putErrmsg("Can't allocate ION working memory.", itoa(length));
 		return NULL;
 	}
 
 	block = psp(ionwm, address);
-	memset(block, 0, length);
+
+	/*	Tell Valgrind the block is live before zeroing it.  PSM
+	 *	hands out addresses that it has recycled from earlier
+	 *	frees, which Valgrind still holds as freed until this
+	 *	annotation runs; zeroing first therefore reports the
+	 *	allocator's own memset as a write to freed memory.  Pass
+	 *	is_zeroed as 0 because the block is zeroed below, after
+	 *	this call, rather than by the allocation itself.	*/
+
 #ifdef HAVE_VALGRIND_VALGRIND_H
-	VALGRIND_MALLOCLIKE_BLOCK(block, length, 0, 1);
+	VALGRIND_MALLOCLIKE_BLOCK(block, length, 0, 0);
 #endif
+	memset(block, 0, length);
 	return block;
 }
 
@@ -355,7 +360,9 @@ void writeMemoToIonLog(char *text)
 	static pthread_once_t logOnceControl = PTHREAD_ONCE_INIT;
 	static char ionLogFileName[264] = ""; /* Empty string == {0} */
 	static int  ionLogFile = -1;	      /* -1 => not open. */
-	static char msgbuf[256] = { 0 };      /* For the final output line. */
+	static char msgbuf[4096] = { 0 };     /* Final output line; holds a full
+					       * ERRMSGS_BUFSIZE message (long
+					       * diagnostics overran the old 256). */
 
 	if (text == NULL)		      /* No message to log. */
 	{
@@ -388,7 +395,7 @@ void writeMemoToIonLog(char *text)
 	/*---------------------------------------------------------
 	 * 3) Open the log file if it's not open yet.
 	 *    - Build ionLogFileName if it's still empty.
-	 *    - Then do iopen(...).
+	 *    - Then do open(...).
 	 *---------------------------------------------------------*/
 	if (ionLogFile == -1)
 	{
@@ -409,7 +416,7 @@ void writeMemoToIonLog(char *text)
 		}
 
 		/* Attempt to open or create the file in append mode. */
-		ionLogFile = iopen(ionLogFileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
+		ionLogFile = open(ionLogFileName, O_WRONLY | O_APPEND | O_CREAT, 0666);
 		if (ionLogFile == -1)
 		{
 			perror("Can't redirect ION error msgs to log");
@@ -671,11 +678,11 @@ static int	checkNodeListParms(IonParms *parms, char *wdName, uvast fqnn)
 			nodeListDir, ION_PATH_DELIMITER);
 	if (fqnn == 0)	/*	Just attaching.			*/
 	{
-		nodeListFile = iopen(nodeListFileName, O_RDONLY, 0);
+		nodeListFile = open(nodeListFileName, O_RDONLY, 0);
 	}
 	else			/*	Initializing the node.		*/
 	{
-		nodeListFile = iopen(nodeListFileName, O_RDWR | O_CREAT, 0666);
+		nodeListFile = open(nodeListFileName, O_RDWR | O_CREAT, 0666);
 	}
 
 	if (nodeListFile < 0)
@@ -1415,8 +1422,9 @@ void	putFqn(char *toBuffer, uvast fqn)
 	allocatorNbr = (fqn >> 32) & 0xffffffff;
 	if (allocatorNbr > 0)	/*	Must delimit allocator number.	*/
 	{
-		isprintf(toBuffer, FQN_MAX_LENGTH, "%lu.%lu", allocatorNbr,
-				fqn & 0xffffffff);
+		isprintf(toBuffer, FQN_MAX_LENGTH, "%lu.%lu",
+			(unsigned long)allocatorNbr,
+			(unsigned long)(fqn & 0xffffffff));
 	}
 	else
 	{
@@ -1909,7 +1917,8 @@ int	readIonParms(char *configFileName, IonParms *parms)
 	parms->configFlags = SDR_IN_DRAM | SDR_REVERSIBLE | SDR_BOUNDED;
 	parms->heapWords = 250000;
 	parms->heapKey = SM_NO_KEY;
-	parms->logSize = 0;		/*	Log is in file.		*/
+	parms->logSize = ION_LOGSIZE_AUTO;	/*	Tier-coupled; resolved
+						 *	in sdr_load_profile().	*/
 	parms->logKey = SM_NO_KEY;
 	istrcpy(parms->pathName, "/tmp", sizeof parms->pathName);
 
@@ -1947,7 +1956,7 @@ int	readIonParms(char *configFileName, IonParms *parms)
 
 	/*	Get overrides from config file.				*/
 
-	configFile = iopen(configFileName, O_RDONLY, 0777);
+	configFile = open(configFileName, O_RDONLY, 0777);
 	if (configFile < 0)
 	{
 		isprintf(buffer, sizeof buffer, "[?] admin pgm can't open SDR \
@@ -2161,7 +2170,7 @@ void	printIonParms(IonParms *parms)
 	isprintf(buffer, sizeof buffer, "wmKey:           %d",
 			parms->wmKey);
 	writeMemo(buffer);
-	isprintf(buffer, sizeof buffer, "wmSize:          %ld",
+	isprintf(buffer, sizeof buffer, "wmSize:          %zu",
 			parms->wmSize);
 	writeMemo(buffer);
 	isprintf(buffer, sizeof buffer, "wmAddress:       %#lx",
@@ -2170,7 +2179,7 @@ void	printIonParms(IonParms *parms)
 	isprintf(buffer, sizeof buffer, "sdrName:        '%s'",
 			parms->sdrName);
 	writeMemo(buffer);
-	isprintf(buffer, sizeof buffer, "sdrWmSize:       %ld",
+	isprintf(buffer, sizeof buffer, "sdrWmSize:       %zu",
 			parms->sdrWmSize);
 	writeMemo(buffer);
 	isprintf(buffer, sizeof buffer, "sdrWmKey:        %d",
@@ -2179,14 +2188,23 @@ void	printIonParms(IonParms *parms)
 	isprintf(buffer, sizeof buffer, "configFlags:     %d",
 			parms->configFlags);
 	writeMemo(buffer);
-	isprintf(buffer, sizeof buffer, "heapWords:       %ld",
+	isprintf(buffer, sizeof buffer, "heapWords:       %zu",
 			parms->heapWords);
 	writeMemo(buffer);
 	isprintf(buffer, sizeof buffer, "heapKey:         %d",
 			parms->heapKey);
 	writeMemo(buffer);
-	isprintf(buffer, sizeof buffer, "logSize:         " UVAST_FIELDSPEC,
-			(uvast) parms->logSize);
+	if (parms->logSize == ION_LOGSIZE_AUTO)
+	{
+		isprintf(buffer, sizeof buffer, "logSize:         %s",
+				"auto (tier-coupled)");
+	}
+	else
+	{
+		isprintf(buffer, sizeof buffer, "logSize:         " UVAST_FIELDSPEC,
+				(uvast) parms->logSize);
+	}
+
 	writeMemo(buffer);
 	isprintf(buffer, sizeof buffer, "logKey:          %d",
 			parms->logKey);
@@ -2194,7 +2212,7 @@ void	printIonParms(IonParms *parms)
 	isprintf(buffer, sizeof buffer, "pathName:       '%.256s'",
 			parms->pathName);
 	writeMemo(buffer);
-	isprintf(buffer, sizeof buffer, "traceShmSize:    %ld",
+	isprintf(buffer, sizeof buffer, "traceShmSize:    %zu",
 			parms->traceShmSize);
 	writeMemo(buffer);
 }

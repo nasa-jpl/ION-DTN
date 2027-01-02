@@ -143,8 +143,7 @@ The function returns 0 on success, -1 on any error.
 =item void dtpc_interrupt(DtpcSAP sap)
 
 Interrupts a dtpc_receive() invocation that is currently blocked.  This
-function is designed to be called from a signal handler; for this purpose,
-I<sap> may need to be obtained from a static variable.
+function is not async-signal-safe and is unsafe to call from a signal handler.
 
 =item void dtpc_release_delivery(DtpcDelivery *dlvBuffer)
 

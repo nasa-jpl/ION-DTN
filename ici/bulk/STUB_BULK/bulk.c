@@ -27,7 +27,7 @@ int	bulk_create(unsigned long item)
 	int	fd;
 
 	getFileName(item, fileName);
-	fd = iopen(fileName, O_RDWR | O_CREAT, 0666);
+	fd = open(fileName, O_RDWR | O_CREAT, 0666);
 	if (fd < 0)
 	{
 		putSysErrmsg("bulk_create failed on open.",  fileName);
@@ -45,7 +45,7 @@ int	bulk_write(unsigned long item, vast offset, char *buffer, vast length)
 	int	result;
 
 	getFileName(item, fileName);
-	fd = iopen(fileName, O_WRONLY, 0);
+	fd = open(fileName, O_WRONLY, 0);
 	if (fd < 0)
 	{
 		putSysErrmsg("bulk_write failed on open.",  fileName);
@@ -80,7 +80,7 @@ int	bulk_read(unsigned long item, char *buffer, vast offset, vast length)
 	int	result;
 
 	getFileName(item, fileName);
-	fd = iopen(fileName, O_RDONLY, 0);
+	fd = open(fileName, O_RDONLY, 0);
 	if (fd < 0)
 	{
 		putSysErrmsg("bulk_read failed on open.",  fileName);

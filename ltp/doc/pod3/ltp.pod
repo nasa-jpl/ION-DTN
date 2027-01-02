@@ -132,9 +132,8 @@ Returns zero on success, -1 on any error.
 
 =item void ltp_interrupt(unsigned int clientId)
 
-Interrupts an ltp_get_notice() invocation.  This function is designed to be
-called from a signal handler; for this purpose, I<clientId> may need to be
-obtained from a static variable.
+Interrupts an ltp_get_notice() invocation.  This function is not
+async-signal-safe and is unsafe to call from a signal handler.
 
 =item void ltp_release_data(SdrObject data)
 

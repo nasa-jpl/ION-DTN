@@ -1,12 +1,20 @@
+#include "ion.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
 // Framework
 #include "unity.h"
+#include "unity_internals.h"
 #include "testutil.h"
 
 // module being tested
 #include "utils/db.h"
+#include "utils/debug.h"
 #include "utils/rhht.h"
 #include "utils/utils.h"
 #include "primitives/ari.h"
+#include "primitives/blob.h"
 
 // Macros to appese the compiler
 #define INT2VOIDP(i) (void*)(uintptr_t)(i)
@@ -71,7 +79,7 @@ void test_simple_cnt_cb(void *value, void *tag)
 ari_t* test_ari_deserialize_raw(char* input)
 {
 	int	success = AMP_FAIL;
-	blob_t *buf, *buf2;
+	blob_t *buf;
 
 	// Construct input Data Blob
 	buf = utils_string_to_hex(input);
@@ -123,7 +131,7 @@ void test_rhht_ari(void)
 
 void test_simple_int(void)
 {
-	int	 rtv, i, x;
+	int	 rtv, i;
 	rhht_t	 ht;
 	rhht_t	*htp = &ht;
 	rh_idx_t idx;

@@ -18,19 +18,15 @@
 #ifndef BPP_H
 #define BPP_H
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include "bp.h"
 #include "bp_admin.h"
 #include "rfx.h"
 #include "cbor.h"
 #include "crc.h"
-
-#ifndef USING_BSL
-#define USING_BSL	0
-#endif
-
-#if USING_BSL
-#include "bsl.h"
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -105,6 +101,12 @@ extern "C" {
 
 #ifndef MAX_XMIT_COPIES
 #define	MAX_XMIT_COPIES			(20)
+#endif
+
+/* Seconds to wait before re-forwarding a multicast bundle whose
+ * convergence-layer transmission failed. */
+#ifndef IMC_REFORWARD_DELAY
+#define IMC_REFORWARD_DELAY		(1)
 #endif
 
 #ifndef MIN_CONFIDENCE_IMPROVEMENT
@@ -193,6 +195,8 @@ typedef struct
 /*	Administrative record types	*/
 #define	BP_STATUS_REPORT	(1)
 #define	BP_MULTICAST_BRIEFING	(5)
+#define	BP_BIBE_PDU		(7)
+#define	BP_BIBE_SIGNAL		(8)	/*	Aggregate custody signal.	*/
 
 typedef enum
 {
@@ -329,6 +333,8 @@ typedef struct
 	char		insecure;	/*	Boolean.		*/
 	char		altered;	/*	Boolean.		*/
 	char		anonymous;	/*	Boolean.		*/
+	char		primaryIntegrityVerified;	/*	BIB over primary.	*/
+	char		payloadAuthVerified;	/*	BIB or BCB over payload.*/
 	char		fragmented;	/*	Boolean.		*/
 	char		hopLimitExceeded;	/*	Boolean.	*/
 	int		dbOverhead;	/*	SDR bytes occupied.	*/
@@ -354,6 +360,8 @@ typedef struct
 	/*	Database navigation stuff (back-references).		*/
 
 	SdrObject	hashEntry;	/*	Entry in bundles hash.	*/
+	SdrObject stewardZco; /* ZCO handed to the CLA if listed in
+			       * the BundleSet's stewards, else 0. */
 
 	SdrObject	timelineElt;	/*	TTL expire list ref.	*/
 	SdrObject	overdueElt;	/*	Xmit overdue ref.	*/
@@ -656,6 +664,30 @@ typedef enum
 	BP_SR_MODE_NONE        = 3	/*	Generation disabled (default)	*/
 } BpStatusReportMode;
 
+/*	Administrative-record source authentication.
+ *
+ *	A received administrative record (compressed custody signal,
+ *	compressed reporting signal, contact-discovery/saga message, ...)
+ *	can drive local state changes -- releasing custody of a bundle,
+ *	rewriting the contact plan.  The bundle protocol agent cannot
+ *	cryptographically prove the record's origin unless BPSec protects
+ *	the bundle, so a phased policy applies:
+ *
+ *	  - default: the allowlist holds only the sentinel "any", so every
+ *	    admin record is accepted (no behavioural change out of the box).
+ *	  - specific allowlist (no "any"): accept a record only when its
+ *	    source is the peer the node expects it from (node state -- for a
+ *	    custody signal the exact next custodian, for saga a contact-plan
+ *	    neighbor) or is an allowlist entry; otherwise ignore it.
+ *	  - adminAuthRequireBib on (tight, opt-in): accept a record only when
+ *	    both its primary block (BIB) and its payload block (BIB or BCB)
+ *	    are cryptographically verified; otherwise ignore it.
+ *
+ *	See bpVerifyAdminPeer() / bpVerifyAdminSource().  "any" is not a
+ *	valid endpoint ID, so it never collides with a real source EID.	*/
+
+#define	BP_ADMIN_AUTH_ANY	"any"
+
 typedef enum
 {
 	BP_CUSTODY_NONE      = 0,	/*	No custody transfer		*/
@@ -675,6 +707,8 @@ typedef struct
 	SdrObject	bundleObj;	/*	0 if count > 1.		*/
 	unsigned int	count;
 	SdrObject	stewardObj;	/*	Steward copy if count > 1.	*/
+	SdrObject stewards; /* SDR list of copies dequeued with
+			     * stewardship while count > 1, or 0. */
 } BundleSet;
 
 typedef struct
@@ -736,6 +770,17 @@ typedef struct
 
 	BpStatusReportMode	statusRptMode;	/*	For local bundles.	*/
 	BpCustodyMode		custodyMode;	/*	CT mechanism to use.	*/
+	int			adminAuthRequireBib;	/*	Boolean; tight opt-in.	*/
+	SdrObject		adminAuthList;	/*	SDR list of sdrstrings:
+						 *	authorized admin-record
+						 *	source EIDs, or just the
+						 *	sentinel "any" (= accept
+						 *	all; the default).	*/
+
+	/*	Fragmentation control					*/
+
+	int		disableFragmentation;	/*	Boolean.	*/
+	int		markSourceNoFragment;	/*	Boolean.	*/
 } BpDB;
 
 #define BP_STATUS_RECEIVE	0
@@ -831,6 +876,8 @@ typedef struct
 	int		transitPid;	/*	For stopping bptransit.	*/
 	sm_SemId	transitSemaphore;
 	int		watching;	/*	Activity watch switch.	*/
+	int		disableFragmentation;	/*	Boolean.	*/
+	int		markSourceNoFragment;	/*	Boolean.	*/
 
 	/*	For finding structures in database.			*/
 
@@ -982,6 +1029,22 @@ extern int bpFragment(Bundle *bundle, SdrObject bundleObj, SdrObject *queueElt,
 			 *	destroys the original bundle.  Returns
 			 *	0 on success, -1 on any failure.	*/
 
+extern int bpFragmentationDisabled(void);
+			/*	Returns 1 if this node is configured (via
+			 *	bprc "m disable-fragmentation 1") to suppress
+			 *	all BP fragmentation, 0 otherwise.  When set,
+			 *	the forwarder and CLO treat every bundle as
+			 *	non-fragmentable regardless of its DoNotFragment
+			 *	flag.  Does not affect BIBE segmentation.	*/
+
+extern int bpSourceNoFragment(void);
+			/*	Returns 1 if this node is configured (via
+			 *	bprc "m source-nofragment 1") to mark every
+			 *	locally sourced bundle "must not be fragmented",
+			 *	0 otherwise.  This carries the do-not-fragment
+			 *	policy end to end, so downstream nodes also
+			 *	refrain from fragmenting the bundle.		*/
+
 extern int bpEnqueue(VPlan *vplan, Bundle *bundle, SdrObject bundleObj);
 			/*	This function is invoked by a forwarder
 			 *	to enqueue a bundle for transmission
@@ -1055,26 +1118,36 @@ extern int		bpDequeue(	VOutduct *vduct,
 			 *
 			 *	The stewardship argument controls
 			 *	the disposition of the bundle
-			 *	following transmission.  Any value
-			 *	other than zero indicates that the
-			 *	outduct daemon is one that performs
-			 *	"stewardship" procedures.  An outduct
-			 *	daemon that performs stewardship
-			 *	procedures will disposition the bundle
-			 *	as soon as the results of transmission
-			 *	at the convergence layer are known,
-			 *	by calling one of two functions:
-			 *	either bpHandleXmitSuccess or else
-			 *	bpHandleXmitFailure.  A value of
-			 *	zero indicates that the outduct
-			 *	daemon does not perform stewardship
-			 *	procedures and will not disposition
-			 *	the bundle following transmission;
-			 *	instead, the bpDequeue function itself
-			 *	will assume that transmission at the
-			 *	convergence layer will be successful
-			 *	and will disposition the bundle on
-			 *	that basis.
+			 *	following transmission.  A negative
+			 *	value indicates that the outduct
+			 *	daemon is one that performs
+			 *	"stewardship" procedures, i.e. that
+			 *	the convergence-layer protocol is
+			 *	reliable.  Such a daemon dispositions
+			 *	the bundle as soon as the results of
+			 *	transmission at the convergence layer
+			 *	are known: bpHandleXmitFailure
+			 *	re-forwards the bundle, and
+			 *	bpHandleXmitSuccess releases it.  A
+			 *	value of zero indicates that the
+			 *	outduct daemon does not perform
+			 *	stewardship procedures; instead, the
+			 *	bpDequeue function itself assumes that
+			 *	transmission at the convergence layer
+			 *	will be successful and dispositions
+			 *	the bundle on that basis before
+			 *	returning.
+			 *
+			 *	Either way the outduct daemon must
+			 *	still call bpHandleXmitSuccess or
+			 *	bpHandleXmitFailure when transmission
+			 *	concludes, because that is what
+			 *	releases the outbound ZCO.  Where
+			 *	stewardship was not accepted the
+			 *	bundle has already been dispositioned,
+			 *	so the call finds no bundle, destroys
+			 *	the ZCO and does nothing else -- in
+			 *	particular it does not re-forward.
 			 *
 			 *	Returns 0 on success, -1 on failure.	*/
 
@@ -1318,6 +1391,39 @@ extern void		computePriorClaims(BpPlan *plan, Bundle *bundle,
 extern int		parseEidString(char *eidString, MetaEid *metaEid,
 				VScheme **scheme, PsmAddress *schemeElt);
 extern void		clearMetaEid(MetaEid *metaEid);
+
+/*	Administrative-record source authentication.
+ *	bp_getAdminAuthRequireBib returns the node's require-BIB flag (0 on
+ *	any error).  bp_setAdminAuthRequireBib persists it (cached by running
+ *	daemons; a node restart applies a change).
+ *
+ *	bpVerifyAdminPeer returns 1 when an admin record claiming to
+ *	originate at claimedSourceEid may drive local state, else 0 (ignore).
+ *	expectedPeerEid, when non-NULL, is the single peer this record must
+ *	come from (a custody signal's exact next custodian) -- the source is
+ *	accepted on an exact match; when NULL, generic node state (egress
+ *	plan or contact-plan neighbor) is consulted instead.  The allowlist
+ *	and the require-BIB tier are applied around that.  recordType names
+ *	the record class for the log message on rejection.  bpVerifyAdminSource
+ *	is the expectedPeerEid == NULL convenience form.			*/
+
+extern int		bp_getAdminAuthRequireBib(Sdr sdr);
+extern int		bp_setAdminAuthRequireBib(Sdr sdr, int requireBib);
+extern int		bpVerifyAdminPeer(const char *claimedSourceEid,
+				const char *expectedPeerEid,
+				const char *recordType);
+extern int		bpVerifyAdminSource(const char *claimedSourceEid,
+				const char *recordType);
+
+/*	Manage the admin-record source allowlist.  bp_addAdminAuthEid
+ *	authorizes a source EID (idempotent); adding any EID other than the
+ *	sentinel "any" also drops "any" (switching the node from accept-all
+ *	to node-state+allowlist).  bp_removeAdminAuthEid withdraws an EID.
+ *	Allowlist edits take effect at once (read live at check time).	*/
+
+extern int		bp_addAdminAuthEid(Sdr sdr, char *eid);
+extern int		bp_removeAdminAuthEid(Sdr sdr, char *eid);
+
 extern int		recordEid(EndpointId *eid, MetaEid *meid, EidMode mode);
 
 #define writeEid(eid, meid)	recordEid(eid, meid, EidNV)

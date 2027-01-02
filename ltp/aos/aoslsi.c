@@ -50,7 +50,7 @@ static void	*handleDatagrams(void *parm)
 	while (ion_atomic_get(&rtp->running))
 	{
 		fromSize = sizeof fromAddr;
-		segmentLength = irecvfrom(rtp->linkSocket, buffer, AOSLSA_BUFSZ,
+		segmentLength = recvfrom(rtp->linkSocket, buffer, AOSLSA_BUFSZ,
 				0, (struct sockaddr *) &fromAddr, &fromSize);
 		switch (segmentLength)
 		{
@@ -177,7 +177,7 @@ int	main(int argc, char *argv[])
 	|| bind(rtp.linkSocket, &socketName, nameLength) < 0
 	|| getsockname(rtp.linkSocket, &socketName, &nameLength) < 0)
 	{
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putSysErrmsg("Can't initialize socket", NULL);
 		return 1;
 	}
@@ -193,7 +193,7 @@ int	main(int argc, char *argv[])
 	if (pthread_begin(&receiverThread, NULL, handleDatagrams,
 		&rtp, "aoslsi_receiver"))
 	{
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putSysErrmsg("aoslsi can't create receiver thread", NULL);
 		return 1;
 	}
@@ -222,12 +222,12 @@ int	main(int argc, char *argv[])
 	fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (fd >= 0)
 	{
-		isendto(fd, &quit, 1, 0, &socketName, sizeof(struct sockaddr));
-		closesocket(fd);
+		sendto(fd, &quit, 1, 0, &socketName, sizeof(struct sockaddr));
+		close(fd);
 	}
 
 	pthread_join(receiverThread, NULL);
-	closesocket(rtp.linkSocket);
+	close(rtp.linkSocket);
 	ion_atomic_mutex_destroy(&rtp.running);
 	writeErrmsgMemos();
 	writeMemo("[i] aoslsi duct has ended.");

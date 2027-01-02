@@ -11,7 +11,6 @@
 #include "ion.h"
 
 static BpSAP        sap;
-static BpVdb        *vdb;
 static Sdr          sdr;
 char *defaultDestEid = NULL;
 char *ownEid = NULL;
@@ -274,9 +273,6 @@ int main(int argc, char **argv)
 		exit(1);
 	}
 
-	/* Hook up to ION's private side to get the stats. */
-	vdb = getBpVdb();
-
 	if(bp_open(ownEid, &sap) < 0)
 	{
 		putErrmsg("Can't open own endpoint.", ownEid);
@@ -291,8 +287,8 @@ int main(int argc, char **argv)
 	}
 
 	oK(_attendant(&attendant));
-	signal(SIGINT, handleQuit);
-	signal(SIGUSR1, sendDefault);
+	isignal(SIGINT, handleQuit);
+	isignal(SIGUSR1, sendDefault);
 
 	while(needShutdown == 0)
 	{

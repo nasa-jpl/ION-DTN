@@ -34,7 +34,7 @@ int	sendSegmentByAOS(int linkSocket, char *from, int length)
 
 	while (1)	/*	Continue until not interrupted.		*/
 	{
-		bytesWritten = isend(linkSocket, from, length, 0);
+		bytesWritten = send(linkSocket, from, length, 0);
 		if (bytesWritten < 0)
 		{
 			if (errno == EINTR)	/*	Interrupted.	*/
@@ -83,8 +83,8 @@ int	main(int argc, char *argv[])
 
 	if (remoteEngineId == 0 || endpointSpec == NULL)
 	{
-		PUTS("Usage: aoslso {<remote engine's host name> | @}[:\
-		<its port number>] <txbps (0=unlimited)> <remote engine ID>");
+		PUTS("Usage: aoslso {<remote engine's host name> | @}[:"
+		"<its port number>] <txbps (0=unlimited)> <remote engine ID>");
 		return 0;
 	}
 
@@ -147,7 +147,7 @@ int	main(int argc, char *argv[])
 
 	if (connect(linkSocket, &socketName, sizeof(struct sockaddr_in)) < 0)
 	{
-		closesocket( linkSocket );
+		close( linkSocket );
 		putSysErrmsg("LSO can't connect AOS socket", NULL);
 		return 1;
 	}
@@ -155,7 +155,7 @@ int	main(int argc, char *argv[])
 	/*	Set up signal handling.  SIGTERM is shutdown signal.	*/
 
 	oK(aoslsoSemaphore(&(vspan->segSemaphore)));
-	signal(SIGTERM, shutDownLso);
+	isignal(SIGTERM, shutDownLso);
 
 	/*	Can now begin transmitting to remote engine.		*/
 	{
@@ -222,7 +222,7 @@ int	main(int argc, char *argv[])
 		sm_TaskYield();
 	}
 
-	closesocket(linkSocket);
+	close(linkSocket);
 	writeErrmsgMemos();
 	writeMemo("[i] aoslso duct has ended.");
 	return 0;

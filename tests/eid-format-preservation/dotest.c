@@ -21,9 +21,12 @@
 
 									*/
 
-#include <bp.h>
-#include <bpP.h>
+#include "bp.h"
+#include "bpP.h"
+#include "platform.h"
+
 #include <string.h>
+
 #include "check.h"
 #include "testutil.h"
 
@@ -95,5 +98,5 @@ int	main(int argc, char **argv)
 
 	ionstop();
 
-	CHECK_FINISH;
+	return check_summary(argv[0]);
 }

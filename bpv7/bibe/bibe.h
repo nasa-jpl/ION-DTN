@@ -15,9 +15,10 @@
 
 #include "bpP.h"
 
-/*	Administrative record types	*/
-#define BP_BIBE_PDU	(7)
-#define BP_BIBE_SIGNAL	(8)	     /*      Aggregate.			*/
+/*	The BP_BIBE_PDU and BP_BIBE_SIGNAL administrative-record types are
+ *	defined in bpP.h, alongside the other BP admin-record types, so that
+ *	the core BP library can recognize these records without depending on
+ *	this header.						*/
 
 #ifdef __cplusplus
 extern "C" {

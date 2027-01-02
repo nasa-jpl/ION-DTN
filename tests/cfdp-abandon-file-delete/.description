@@ -1,0 +1,1 @@
+Abandoning an inbound CFDP transaction must not remove a destination file that existed before the transaction started.

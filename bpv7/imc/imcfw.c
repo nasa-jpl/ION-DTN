@@ -740,7 +740,8 @@ printf("Loading: Bundle has %d destinations.\n", destinationsCount);
 	return forwardImcBundle(bundle, bundleAddr);
 }
 
-static int	loadRegionMembers(Bundle *bundle, uint32_t regionNbr, IonDB *db)
+static int	loadRegionMembers(Bundle *bundle, uint32_t regionNbr, IonDB *db,
+			uvast excludedFqnn)
 {
 	Sdr		sdr = getIonsdr();
 	SdrObject	elt;
@@ -753,6 +754,11 @@ static int	loadRegionMembers(Bundle *bundle, uint32_t regionNbr, IonDB *db)
 		memberAddr = sdr_list_data(sdr, elt);
 		sdr_read(sdr, (char *) &member, memberAddr,
 				sizeof(RegionMember));
+		if (member.fqnn == excludedFqnn)
+		{
+			continue;
+		}
+
 		if (member.homeRegionNbr == regionNbr
 		|| member.outerRegionNbr == regionNbr)
 		{
@@ -780,6 +786,7 @@ static int originateImcBundle(Bundle *bundle, SdrObject bundleAddr)
 	ImcGroup	group;
 	SdrObject	elt;
 	uvast		fqnn;
+	uvast		excludedFqnn = 0;
 
 	fqgn = bundle->destination.ssp.imc.fqgn;
 
@@ -795,15 +802,28 @@ puts("Bundle is a dispatch to region members");
 		regionNbr = bundle->ancillaryData.imcRegionNbr;
 		iondbObj = getIonDbObject();
 		sdr_read(sdr, (char *) &iondb, iondbObj, sizeof(IonDB));
+
+		/*
+		 * A node that is not a passageway applies its own petitions
+		 * directly, so it doesn't send them to itself.
+		 */
+		if (bundle->destination.ssp.imc.serviceNbr == 0
+		&& iondb.regions[1].regionNbr == 0)
+		{
+			excludedFqnn = getOwnFqnn();
+		}
+
 		if (regionNbr == 0)	/*	Fwd in both regions.	*/
 		{
 			/*	Send to all members of both home
 			 *	region and (if any) outer region.	*/
 
 			if (loadRegionMembers(bundle,
-					iondb.regions[0].regionNbr, &iondb) < 0
+					iondb.regions[0].regionNbr, &iondb,
+					excludedFqnn) < 0
 			|| loadRegionMembers(bundle,
-					iondb.regions[1].regionNbr, &iondb) < 0)
+					iondb.regions[1].regionNbr, &iondb,
+					excludedFqnn) < 0)
 			{
 				putErrmsg("Can't add IMC region member.", NULL);
 				return -1;
@@ -822,7 +842,8 @@ puts("Bundle is a dispatch to region members");
 			}
 
 			if (loadRegionMembers(bundle,
-				iondb.regions[regionIdx].regionNbr, &iondb) < 0)
+				iondb.regions[regionIdx].regionNbr, &iondb,
+				excludedFqnn) < 0)
 			{
 				putErrmsg("Can't add IMC region member.", NULL);
 				return -1;
@@ -884,6 +905,7 @@ int	main(void)
 	SdrObject	imcblkElt;
 	SdrObject	imcblkAddr;
 	ExtensionBlock	imcblock;
+	int		reforwarded;
 
 	if (bpAttach() < 0)
 	{
@@ -960,12 +982,13 @@ int	main(void)
 		sdr_list_delete(sdr, elt, NULL, NULL);
 		bundle.fwdQueueElt = 0;
 
-		/*	Clear the bundle's imc destinations list.	*/
-
-		while ((elt = sdr_list_first(sdr, bundle.destinations)))
-		{
-			sdr_list_delete(sdr, elt, NULL, NULL);
-		}
+		/*
+		 * Only a copy being re-forwarded, such as after a failed
+		 * transmission, still lists the destinations it was sent
+		 * to; every other bundle's list is built below.
+		 */
+		reforwarded = (bundle.destinations
+				&& sdr_list_length(sdr, bundle.destinations) > 0);
 
 		/*	Must rewrite bundle to note removal of
 		 *	fwdQueueElt, in case the bundle is abandoned
@@ -990,7 +1013,20 @@ puts("IMC extension block missing");
 		imcblkAddr = sdr_list_data(sdr, imcblkElt);
 		sdr_stage(sdr, (char *) &imcblock, imcblkAddr,
 				sizeof(ExtensionBlock));
-		if (imcblock.object == 0)
+		if (reforwarded)
+		{
+#if IMCDEBUG
+puts("IMC bundle re-forwarded.");
+#endif
+			if (forwardImcBundle(&bundle, bundleAddr) < 0)
+			{
+				putErrmsg("Can't re-forward IMC bundle.", NULL);
+				sdr_cancel_xn(sdr);
+				running = 0;
+				continue;
+			}
+		}
+		else if (imcblock.object == 0)
 		{
 #if IMCDEBUG
 puts("IMC bundle originated.");

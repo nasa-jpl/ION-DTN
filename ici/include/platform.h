@@ -308,13 +308,19 @@ extern int			rtems_shell_main_cp(int argc, char *argv[]);
 #ifndef SOCK_CLOEXEC
 #define SOCK_CLOEXEC		0
 #endif
+
+#ifdef ION_USE_LEGACY_ALIASES
+/* The following function-like macros are deprecated. */
 #define closesocket(x)		close(x)
 #define iopen(a,b,c)		open(a,b,c)
 #define isend(a,b,c,d)		send(a,b,c,d)
 #define irecv(a,b,c,d)		recv(a,b,c,d)
 #define isendto(a,b,c,d,e,f)	sendto(a,b,c,d,e,f)
 #define irecvfrom(a,b,c,d,e,f)	recvfrom(a,b,c,d,e,f)
+
+/* SD_BOTH is deprecated, use SHUT_RDWR. */
 #define	SD_BOTH			SHUT_RDWR
+#endif
 
 /*
 ** End of Standard Headers
@@ -532,7 +538,8 @@ typedef void (*FUNCPTR)(saddr, saddr, saddr, saddr, saddr, saddr, saddr, saddr,
 #undef	UNIX_TASKS
 #define POSIX_TASKS
 
-typedef void	(*FUNCPTR)(int, int, int, int, int, int, int, int, int, int);
+typedef void	(*FUNCPTR)(saddr, saddr, saddr, saddr, saddr, saddr, saddr,
+			saddr, saddr, saddr);
 #endif				/*	End of #ifdef AESCFS	     ****/
 
 #ifdef __SVR4			/****	All Sys 5 Rev 4 UNIX systems ****/
@@ -571,7 +578,6 @@ extern int getpriority(int, id_t);
 #endif				/****	End of #ifdef (sparc)        ****/
 
 #ifdef solaris			/****	Solaris (SunOS 5+)	     ****/
-#include <ucontext.h>		/****	For printstack() on Solaris  ****/
 
 /* semaphore options */
 /* POSIX_NAMED_SEMAPHORES are the default on Solaris */
@@ -765,6 +771,16 @@ int pthread_setname_np(const char *name);
 #if defined (SVR4_SEMAPHORES)	/****	SVR4_SEMAPHORES		     ****/
 
 #include <sys/ipc.h>
+/*	semtimedop() is a GNU extension that <sys/sem.h> declares only
+ *	when __USE_GNU is set (normally via _GNU_SOURCE).  ION builds to a
+ *	strict language standard that does not enable it, and features.h
+ *	has already been processed by this point, so force __USE_GNU on
+ *	for this include to obtain the declaration.  Harmless where it is
+ *	already defined or where the platform declares semtimedop
+ *	unconditionally.						*/
+#ifndef __USE_GNU
+#define __USE_GNU 1
+#endif
 #include <sys/sem.h>
 
 /*	Override these macros with -D option on gcc command line
@@ -952,7 +968,10 @@ extern void			printStackTrace(void);
 #endif
 extern void			debugPrint(const char *format, ...) ION_FORMAT_PRINTF(1, 2);
 
-/*	The following macro deals with irrelevant return codes.		*/
+/*
+ * oK is deprecated. Explicitly cast to (void) instead.
+ * The following macro deals with irrelevant return codes.
+ */
 #define oK(x)			(void)(x)
 
 /*	Standard SDNV operations.					*/
@@ -1014,8 +1033,8 @@ extern void			printDottedString(unsigned int hostNbr,
 
 extern int			itcp_connect(char *socketSpec,
 					unsigned short defaultPort, int *sock);
-extern int			itcp_send(int *sock, char *from, int length);
-extern int			itcp_recv(int *sock, char *into, int length);
+extern int			itcp_send(int *sock, const void *from, int length);
+extern int			itcp_recv(int *sock, void *into, int length);
 extern void			itcp_handleConnectionLoss(int signum);
 
 extern int			fullyQualified(char *fileName);

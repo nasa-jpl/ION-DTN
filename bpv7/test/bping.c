@@ -104,7 +104,6 @@ static void handleQuit(int signum)
 	/* Tell the compiler that we are not using 'signum' */
 	(void)signum;
 
-	signal(SIGINT, handleQuit);
 	triggerShutdown(); /* Call the common shutdown logic */
 }
 
@@ -514,7 +513,7 @@ int main(int argc, char **argv)
 	int ch;
 	struct timeval tvStart, tvStop, tvDiff;
 
-	signal(SIGINT, handleQuit);
+	isignal(SIGINT, handleQuit);
 
 	if(gettimeofday(&tvStart, NULL) < 0) {
 		putErrmsg("Couldn't get start time.", NULL);

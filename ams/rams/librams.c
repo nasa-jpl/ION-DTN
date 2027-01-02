@@ -291,7 +291,7 @@ static int	_petitionLog(char *logLine, int ventureNbr)
 
 			isprintf(logName, sizeof logName, "%d.petition.log",
 					ventureNbr);
-			petitionLog = iopen(logName,
+			petitionLog = open(logName,
 					O_RDWR | O_CREAT | O_APPEND, 0777);
 			if (petitionLog < 0)
 			{
@@ -1041,7 +1041,7 @@ int	rams_run(char *mibSource, char *tsorder, char *applicationName,
 		|| getsockname(gWay->ownUdpFd, &socketName, &nameLength) < 0)
 		{
 			putSysErrmsg("Can't open own UDP endpoint", NULL);
-			closesocket(gWay->ownUdpFd);
+			close(gWay->ownUdpFd);
 			TerminateGateway(gWay);
 			oK(_gWay(gWay));
 			return -1;
@@ -1321,7 +1321,7 @@ ownPseudoSubject, node->continuumNbr);
 		break;
 
 	case RamsUdp:
-		closesocket(gWay->ownUdpFd);
+		close(gWay->ownUdpFd);
 		break;
 
 	default:

@@ -9,6 +9,7 @@
  *	Author: Scott Burleigh, JPL
  */
 
+#include "bp.h"
 #include "bpP.h"
 #include "bei.h"
 #include "bpq.h"
@@ -98,6 +99,12 @@ int	qos_parse(AcqExtBlock *blk, AcqWorkArea *wk)
 	{
 		writeMemo("[?] Can't decode QOS class of service.");
 		return 0;
+	}
+
+	if (uvtemp > BP_EXPEDITED_PRIORITY)
+	{
+		writeMemo("[?] QOS class of service is out of range.");
+		return 0; /* Malformed. */
 	}
 
 	bundle->classOfService = uvtemp;

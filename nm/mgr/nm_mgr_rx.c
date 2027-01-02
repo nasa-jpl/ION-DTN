@@ -29,26 +29,35 @@
  **  10/07/18  E. Birrane      Update to AMP v0.5 (JHU/APL)
  *****************************************************************************/
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include "nm_mgr.h"
+
 #include "platform.h"
-#include "agents.h"
+#include "ion_atomic.h"
 
 #include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 
-#include "../shared/msg/ion_if.h"
-#include "../shared/utils/nm_types.h"
-#include "../shared/utils/utils.h"
-#include "../shared/utils/debug.h"
-
-#include "../shared/msg/msg.h"
-#include "ion_atomic.h"
+#include "agents.h"
+#include "nm_mgr_print.h" // For direct report file logging
+#include "nm_mgr_ui.h"
+#include "shared/msg/ion_if.h"
+#include "shared/msg/msg.h"
+#include "shared/primitives/blob.h"
+#include "shared/primitives/report.h"
+#include "shared/primitives/table.h"
+#include "shared/utils/debug.h"
+#include "shared/utils/utils.h"
+#include "shared/utils/vector.h"
 
 #ifdef HAVE_MYSQL
 #include "nm_mgr_sql.h"
 #endif
-
-#include "nm_mgr_print.h" // For direct report file logging
-
 
 /******************************************************************************
  *
@@ -90,7 +99,7 @@ void rx_data_rpt(msg_metadata_t *meta, msg_rpt_t *msg)
 		AMP_DEBUG_WARN("msg_rx_data_rpt",
 				"Received group is from an unknown sender (%s); ignoring it.",
 				meta->senderEid.name);
-		agent = (agent_t*) vec_at(&gMgrDB.agents, 0);
+		return;
 	}
 	else
 	{
@@ -179,6 +188,7 @@ void rx_data_tbl(msg_metadata_t *meta, msg_tbl_t *msg)
 		AMP_DEBUG_WARN("msg_rx_data_tbl",
 				"Received group is from an unknown sender (%s); ignoring it.",
 				meta->senderEid.name);
+		return;
 	}
 	else
 	{
@@ -305,7 +315,12 @@ void *mgr_rx_thread(void *arg)
 
 			// Convert to HEX for logging (DB & Shell)
 			char *tmp = utils_hex_to_string(buf->value, buf->length);
-			printf("RX from %s: msgs:%s\n", meta.senderEid.name, tmp);
+			// Keep raw dumps off an interactive terminal.
+			if (!isatty(STDOUT_FILENO))
+			{
+				printf("RX from %s: msgs:%s\n",
+						meta.senderEid.name, tmp);
+			}
 
 			grp = msg_grp_deserialize(buf, &success);
 			blob_release(buf, 1);

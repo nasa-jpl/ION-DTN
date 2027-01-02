@@ -1,7 +1,17 @@
-// Framework
-#include "unity.h"
+#include "ion.h"
+#include "platform.h"
+#include "psm.h"
+#include "radix.h"
+#include "radixP.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "radix_gen.h"
 #include "testutil.h"
-#include "radix_ut.h"
+#include "unity.h"
+#include "unity_internals.h"
 
 RadixTestStats gStats;
 RadixTestConfig gConfig;
@@ -150,7 +160,7 @@ void shallow(void)
 	PsmAddress radixAddr;
 	PsmPartition wm = getIonwm();
 	char key[20];
-	int i,j;
+	int i;
 
 	radixpt_gen_initconfig();
 	memset(&gStats, 0, sizeof(RadixTestStats));

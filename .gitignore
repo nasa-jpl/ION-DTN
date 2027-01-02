@@ -29,7 +29,6 @@ settings.local-backup.json
 
 # Keep empty m4/ macro dir but ignore temp files inside it
 m4/*
-!m4/dccp_macro.m4
 !m4/.gitkeep
 
 # Temp mod directory (Podman)
@@ -39,9 +38,6 @@ mod/
 */doc/podman.mk
 
 # Generated at configure time for ps and test rules
-/tests/testrules.mk
-/pstrules.mk
-/man-lists.mk
 /ici/doc/podman.mk
 /ltp/doc/podman.mk
 /dgr/doc/podman.mk
@@ -51,7 +47,6 @@ mod/
 /ams/doc/podman.mk
 /cfdp/doc/podman.mk
 /bss/doc/podman.mk
-/bssp/doc/podman.mk
 /dtpc/doc/podman.mk
 /bpv6/doc/podman.mk
 
@@ -101,6 +96,8 @@ brsccla
 brsscla
 cfdpadmin
 cfdpclock
+cfdpctl
+!cfdpctl/
 cfdptest
 dgr2file
 dgrcla
@@ -170,26 +167,19 @@ bpnmtest
 bpsecadmin
 bptransit
 bpversion
-bsspclock
 bssrecv
 bssStreamingApp
 bsscounter
 bssdriver
-bsspadmin
-bsspcli
-bsspclo
 cgrfetch
 compile
 cgrfetch
 compile
 cpsd
-dccpcli
-dccpclo
-dccplsi
-dccplso
 dgrcli
 dgrclo
 dtka
+!dtka/
 dtkaadmin
 dtpcadmin
 dtpcclock
@@ -219,16 +209,12 @@ tcapublish
 tcarecv
 tcc
 tccadmin
-tcpbsi
-tcpbso
 tcputa
-udpbsi
-udpbso
 sppclo
 sppcli
 
 
-# Compiled manpages (not the pod sources)
+# Compiled man pages (not the pod sources)
 *.1
 *.3
 *.5
@@ -275,17 +261,21 @@ progress
 # External dependencies directory
 external/
 
-# Platform-specific build directories
-**/i86_64-fedora/
-**/tcp4/
-
 # Test convergence layer binaries (root level)
-tcp4_loopback
-tcp4cli
-tcp4clo
+tcpclv4
+!tcpclv4/
 
 # Test artifacts and directories
 tests/issue-325-329-fragmentation/**/testfile*
+tests/tcpclv4-*/**/agent.log
+tests/tcpclv4-*/**/ion.log
+tests/tcpclv4-*/**/testfile*
+tests/tcpclv4-*/**/*.out
+tests/tcpclv4-*/ion_nodes
+tests/tcpclv4-*/**/pki/
+tests/tcpclv4-unit-msg/dotest
+tests/tcpclv4-unit-nodeid/dotest
+tests/tcpclv4-unit-x509/dotest
 
 # Produced test support
 tests/retest
@@ -294,7 +284,9 @@ tests/progress\.*
 tests/results\.*
 
 # Compiled test binaries (or libtool wrappers)
+tests/crc-hwaccel/dotest
 tests/1000.loopback/dotest
+tests/ltp-budget-unit/dotest
 tests/1300.loopback-tcp/dotest
 tests/1400.loopback-stcp/dotest
 tests/1500.loopback-brs/dotest
@@ -317,12 +309,12 @@ build*/*
 # Contrib Folder
 contrib/Makefile
 
-# Ignore mkdocs build
-gh-pages/site/*
-gh-pages/docs/man/*
+# Ignore site-docs build
+site-docs/site/*
+site-docs/docs/man/*
 
-# python version file
-.python-version
+# Do Not want .python-version file in root
+/.python-version
 
 build/*
 ams/doc/html/man1/amsbenchr.html
@@ -367,8 +359,6 @@ bpv7/doc/html/man1/bptransit.html
 bpv7/doc/html/man1/brsccla.html
 bpv7/doc/html/man1/brsscla.html
 bpv7/doc/html/man1/cgrfetch.html
-bpv7/doc/html/man1/dccpcli.html
-bpv7/doc/html/man1/dccpclo.html
 bpv7/doc/html/man1/dgrcli.html
 bpv7/doc/html/man1/dgrclo.html
 bpv7/doc/html/man1/dtn2admin.html
@@ -406,17 +396,6 @@ bss/doc/html/man1/bssrecv.html
 bss/doc/html/man1/bssStreamingApp.html
 bss/doc/html/man3/bss.html
 bss/i86_64-fedora/lib/libbss.so
-bssp/doc/html/man1/bsspadmin.html
-bssp/doc/html/man1/bsspclock.html
-bssp/doc/html/man1/tcpbsi.html
-bssp/doc/html/man1/tcpbso.html
-bssp/doc/html/man1/udpbsi.html
-bssp/doc/html/man1/udpbso.html
-bssp/doc/html/man3/bssp.html
-bssp/doc/html/man5/bssprc.html
-bssp/i86_64-fedora/lib/libbssp.so
-bssp/i86_64-fedora/lib/libbsspP.so
-bssp/i86_64-fedora/lib/libtcpbsa.so
 cfdp/doc/html/man1/bpcp.html
 cfdp/doc/html/man1/bpcpd.html
 cfdp/doc/html/man1/bputa.html
@@ -479,8 +458,6 @@ ici/i86_64-fedora/lib/libici.so
 ici/i86_64-fedora/lib/libicinm.so
 ici/libbloom-master/build/libbloom.so
 ici/libbloom-master/build/test-libbloom
-ltp/doc/html/man1/dccplsi.html
-ltp/doc/html/man1/dccplso.html
 ltp/doc/html/man1/ltpadmin.html
 ltp/doc/html/man1/ltpclock.html
 ltp/doc/html/man1/ltpcounter.html
@@ -509,7 +486,6 @@ bpdriverAduFile
 tests/linking/ion*links.dot
 tests/issue-330-cfdpclock-FDU-removal/1.cfdp.ipn.bp.ltp.udp/testfile
 tests/issue-352-bpcp-ltp/*.ipn.cfdp.bp.ltp/test*
-tests/loopback-*-dccp/dccptest.txt
 
 # ams test configuration file
 demos/bench-ams/node*/9.petition.log
@@ -563,7 +539,6 @@ tests/tcpcl-dos/2.ipn.tcp/ion.log
 bptracker
 tests/issue-260-teach-valgrind-mtake/valgrind-output
 demos/bench-ltp/global.ionrc
-tests/nm-unit-ipn2/dotest
 ion.pc
 tests/admin_public_api/dotest
 tests/admin_public_api/ltp_loopback/dotest
@@ -583,6 +558,8 @@ tests/cgr-test/cgr_to_mro.json
 tests/cgr-test/cgr_to_tgo.json
 tests/cgr-test/route.gv
 tests/cgr-test/route.svg.base64
+tests/ltp-superseded-report/mitm-data.jsonl
+tests/ltp-superseded-report/mitm-report.jsonl
 demos/bss-multicast/1.ipn.bss/node1.stdout
 demos/bss-multicast/2.ipn.bss/node2.stdout
 demos/bss-multicast/3.ipn.bss/bssDB.dat
@@ -604,10 +581,10 @@ bpinspect
 bpcrash_hard
 cbor_oob_test
 reversibility_correctness_test
+sdr_logmode_test
 robust_lock_recovery_test
 psm_robust_recovery_test
 ipc_lock_recovery_test
-sdrcancel
 tests/admin_public_api/bp_plan_crash_recovery/dotest
 tests/admin_public_api/ltp_span_crash_recovery/dotest
 tests/testlist.txt
@@ -641,6 +618,10 @@ tests/cbr-ct-orange-book/*/*.node/initial_stats.txt
 tests/cbr-ct-orange-book/*/*.node/final_stats.txt
 tests/cbr-ct-orange-book/*/*.node/crs_stats.txt
 tests/cbr-ct-orange-book/*/*.node/ccs_test_output.txt
+tests/ltp-repair-rounds/loopback.ionconfig
+tests/ltp-span-override-persistence/loopback.ionconfig
+tests/bp_sap_thread_ownership/dotest
+tests/bpsec/bsl-reattach.bsl/dotest
 
 # CBR custody test binary
 cbrcustodytest
@@ -649,7 +630,6 @@ cbrcustodytest
 ams/x86_64-linux/check
 bpv7/x86_64-linux/check
 bss/x86_64-linux/check
-bssp/x86_64-linux/check
 cfdp/x86_64-linux/check
 dgr/x86_64-linux/check
 dtpc/x86_64-linux/check
@@ -672,9 +652,13 @@ secrets.local.yaml
 Chart.lock
 charts/arc/charts/*
 charts/arc/values.yaml
+charts/kind-config.yaml
+charts/storage-static.yaml
 kics-results.*
 
 # AGENTS & CLAUDE
 AGENTS.md
 CLAUDE.md
-!gh-pages/docs/AGENTS.md
+!site-docs/docs/AGENTS.md
+
+.worktrees/

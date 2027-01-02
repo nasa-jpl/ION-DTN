@@ -320,7 +320,7 @@ static int  receiveFile(Sdr sdr, BpDelivery *dlv, int overwriteFlag, char *keyIn
 	/*ION ----------------------------------- */
 	contentLength = zco_source_data_length(sdr, dlv->adu);
 
-	fileHandle = iopen(tmpFile, O_WRONLY | O_CREAT, 0666);
+	fileHandle = open(tmpFile, O_WRONLY | O_CREAT, 0666);
 	if (fileHandle < 0)
 	{
 		putErrmsg("[!] recvfile error: can't create temp file", tmpFile);

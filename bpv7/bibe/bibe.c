@@ -263,7 +263,7 @@ static int stripBpduHeader(SdrObject bpduZco, unsigned int *xmitId,
 	vast		bpduLength;
 	ZcoReader	reader;
 	unsigned char	headerBuf[36];
-	unsigned int	bytesToParse;
+	vast		bytesToParse;
 	unsigned char	*cursor;
 	unsigned int	unparsedBytes;
 	uvast		uvtemp;
@@ -640,8 +640,8 @@ int	bibeHandleSignal(BpDelivery *dlv, unsigned char *cursor,
 			unsigned int unparsedBytes)
 {
 	Sdr		sdr = getIonsdr();
-	SdrObject	bclaObj;
-	SdrObject	bclaElt;
+	SdrObject	bclaObj = 0;
+	SdrObject	bclaElt = 0;
 	Bcla		bcla;
 	uvast		uvtemp;
 	int		reasonCode;

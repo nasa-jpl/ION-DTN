@@ -10,36 +10,18 @@
 
 	Author: Scott Burleigh
 									*/
-#ifndef _BSL_H_
-#define _BSL_H_
+#ifndef BSL_H
+#define BSL_H
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/*	Temporarily undefine ION's check macros (from platform.h) to
- *	allow BSL headers to define their own versions without error.	*/
-#ifdef CHKVOID
-#undef CHKVOID
-#endif
-#ifdef CHKNULL
-#undef CHKNULL
-#endif
+#include "platform.h" // IWYU pragma: keep
 
-#include <BPSecLib_Private.h>
-#include <BPSecLib_Public.h>
+#include <pthread.h>
 
-/*	Immediately undefine BSL's deprecated versions.		*/
-#undef CHKVOID
-#undef CHKNULL
-
-/*	Redefine using ION's versions (copied from platform.h).	*/
-#define CHKVOID(e)    if (!(e) && (iEnd(#e)||1)) return
-#define CHKNULL(e)    if (!(e) && (iEnd(#e)||1)) return NULL
-#include <CryptoInterface.h>
-#include <policy_provider/SamplePolicyProvider.h>
-#include <policy_provider/SamplePolicyConfigParser.h>
-#include <security_context/rfc9173.h>
+#include <bsl/BPSecLib_Public.h>
 
 /*	This structure holds the state of one of the four stages of
  *	security processing performed at this BP node - that is, the
@@ -48,9 +30,9 @@ extern "C" {
 
 typedef struct BslContext_s
 {
-	BSLP_PolicyProvider_t	*policy;
-	BSL_LibCtx_t		*bsl;
-	pthread_mutex_t		mutex;
+	struct BSLP_PolicyProvider_s *policy;
+	BSL_LibCtx_t		     *bsl;
+	pthread_mutex_t		      mutex;
 } BslContext;
 
 /*	This structure holds the state of the BSL agent configured
@@ -73,6 +55,9 @@ typedef struct BslAgent_s
 	BslContext	forward;	/*	Bundle sent to CLA.	*/
 	BslContext	receive;	/*	Bundle rec'd from CLA.	*/
 	BslContext	deliver;	/*	Bundle sent to app.	*/
+
+	int		initialized;	/*	Boolean.		*/
+	int		keystoreReady;	/*	Boolean.		*/
 } BslAgent;
 
 /*		bsl functions accessible from the host process		*/
@@ -86,4 +71,4 @@ void	bslCleanup(BslAgent *agent);
 }
 #endif
 
-#endif  /* _BSL_H_ */
+#endif /* BSL_H */

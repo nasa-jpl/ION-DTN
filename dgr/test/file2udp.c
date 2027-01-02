@@ -227,8 +227,6 @@ static void	to_alarm(int signum)
 	/* Tell the compiler that we are not using 'signum' */
 	(void)signum;
 
-printf("!");
-fflush(stdout);
 	tout_flag = 1;		/* set flag for function above */
 }
 
@@ -270,7 +268,7 @@ static int dgsendrecv(int fd,	/* datagram socket */
 			return -1;
 		}
 
-		signal(SIGALRM, to_alarm);
+		isignal(SIGALRM, to_alarm);
 		tout_flag = 0;			/* for signal handler */
 		interval = rtt_start(&rttinfo);	/* calc timeout value */
 printf("%d ", interval);

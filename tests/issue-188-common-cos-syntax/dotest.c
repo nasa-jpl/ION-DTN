@@ -4,9 +4,9 @@
 
 									*/
 
-#include <bp.h>
+#include "bp.h"
+
 #include "check.h"
-#include "testutil.h"
 
 unsigned int BPV_SPECIFIC_FLAGS = 0;
 
@@ -172,5 +172,5 @@ int main(int argc, char **argv)
 	run_cos_case("1.0.0.1.0.65535", desiredAncillaryData, SourceCustodyRequired, 0);
 	run_cos_case("1.1.0.1.0.65535", desiredAncillaryData, SourceCustodyRequired, 1);
 
-	CHECK_FINISH;
+	return check_summary(argv[0]);
 }
