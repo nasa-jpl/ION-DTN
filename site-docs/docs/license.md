@@ -1,3 +1,8 @@
+# ION license and notices
+
+ION is distributed under the [BSD 3-Clause License](https://github.com/nasa-jpl/ION-DTN/blob/integration/license.txt).
+See also the [third-party license inventory](https://github.com/nasa-jpl/ION-DTN/blob/integration/third-party-licenses.txt).
+
 *********************************************************************
 NO WARRANTY:
 
