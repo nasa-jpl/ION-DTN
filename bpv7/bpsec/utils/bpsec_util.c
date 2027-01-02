@@ -367,6 +367,7 @@ Can't create acq file %s.", fileName);
 					"x bpsec_util_zcoFileSourceTransferTo: \
 Can't create ZCO file reference.");
 			sdr_cancel_xn(sdr);
+			close(fd);
 			return -1;
 		}
 
@@ -375,6 +376,7 @@ Can't create ZCO file reference.");
 			BPSEC_DEBUG_ERR("%s",
 					"x bpsec_util_zcoFileSourceTransferTo: \
 Failed creating ZCO file reference.");
+			close(fd);
 			return -1;
 		}
 	}
