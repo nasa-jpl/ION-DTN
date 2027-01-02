@@ -1669,7 +1669,7 @@ int	setDeltaFromUTC(int newDelta)
 	return setDeltaFromUTCMs(newDelta, 0);
 }
 
-int	setDeltaFromUTCMs(int newDelta, int16_t newDeltaMillis)
+int setDeltaFromUTCMs(int newDelta, int16_t newDeltaMillis)
 {
 	Sdr	ionsdr = _ionsdr(NULL);
 	SdrObject iondbObject = _iondbObject(NULL);
@@ -1695,31 +1695,30 @@ int	setDeltaFromUTCMs(int newDelta, int16_t newDeltaMillis)
 
 time_t	getCtime(void)
 {
-	time_t		seconds;
-	uint16_t	milliseconds;
+	time_t	 seconds = 0;
+	uint16_t milliseconds;
 
 	getCtimeMs(&seconds, &milliseconds);
 	return seconds;
 }
 
-void	getCtimeMs(time_t *seconds, uint16_t *milliseconds)
+void getCtimeMs(time_t *seconds, uint16_t *milliseconds)
 {
-	IonVdb		*ionvdb = _ionvdb(NULL);
-	int		deltaSeconds = ionvdb ? ionvdb->deltaFromUTC : 0;
-	int		deltaMilliseconds = ionvdb
-				? ionvdb->deltaFromUTCMillis : 0;
-	struct timeval	now;
+	IonVdb *ionvdb = _ionvdb(NULL);
+	int	deltaSeconds = ionvdb ? ionvdb->deltaFromUTC : 0;
+	int	deltaMilliseconds = ionvdb ? ionvdb->deltaFromUTCMillis : 0;
+	struct timeval now;
 
 	CHKVOID(seconds);
 	CHKVOID(milliseconds);
 #if defined(FSWCLOCK)
-{
-	time_t	ctime;
+	{
+		time_t ctime;
 
 #include "fswctime.c"
-	now.tv_sec = ctime;
-	now.tv_usec = 0;
-}
+		now.tv_sec = ctime;
+		now.tv_usec = 0;
+	}
 #else
 	getCurrentTime(&now);
 #endif
@@ -1807,15 +1806,15 @@ time_t	readTimestampUTC(char *timestampBuffer, time_t referenceTime)
 	return readTimestamp(timestampBuffer, referenceTime, 1);
 }
 
-int	readTimestampUTCMs(char *timestampBuffer, time_t referenceTime,
+int readTimestampUTCMs(char *timestampBuffer, time_t referenceTime,
 		time_t *seconds, uint16_t *milliseconds)
 {
-	char		baseTimestamp[TIMESTAMPBUFSZ];
-	char		*decimalPoint;
-	size_t		baseLength;
-	size_t		fractionLength;
-	unsigned int	parsedMilliseconds = 0;
-	size_t		i;
+	char	     baseTimestamp[TIMESTAMPBUFSZ];
+	char	    *decimalPoint;
+	size_t	     baseLength;
+	size_t	     fractionLength;
+	unsigned int parsedMilliseconds = 0;
+	size_t	     i;
 
 	CHKERR(timestampBuffer);
 	CHKERR(seconds);
@@ -1830,8 +1829,8 @@ int	readTimestampUTCMs(char *timestampBuffer, time_t referenceTime,
 
 	baseLength = decimalPoint - timestampBuffer;
 	fractionLength = strlen(decimalPoint + 1);
-	if (baseLength == 0 || baseLength >= sizeof baseTimestamp
-	|| fractionLength == 0 || fractionLength > 3)
+	if (baseLength == 0 || baseLength >= sizeof baseTimestamp ||
+			fractionLength == 0 || fractionLength > 3)
 	{
 		return -1;
 	}
@@ -1843,8 +1842,8 @@ int	readTimestampUTCMs(char *timestampBuffer, time_t referenceTime,
 			return -1;
 		}
 
-		parsedMilliseconds = (parsedMilliseconds * 10)
-				+ (decimalPoint[1 + i] - '0');
+		parsedMilliseconds = (parsedMilliseconds * 10) +
+				(decimalPoint[1 + i] - '0');
 	}
 
 	while (fractionLength++ < 3)
@@ -1864,7 +1863,7 @@ int	readTimestampUTCMs(char *timestampBuffer, time_t referenceTime,
 	return 0;
 }
 
-int	ionCompareTimestamp(time_t firstSeconds, uint16_t firstMilliseconds,
+int ionCompareTimestamp(time_t firstSeconds, uint16_t firstMilliseconds,
 		time_t secondSeconds, uint16_t secondMilliseconds)
 {
 	if (firstSeconds < secondSeconds)
@@ -1890,11 +1889,11 @@ int	ionCompareTimestamp(time_t firstSeconds, uint16_t firstMilliseconds,
 	return 0;
 }
 
-void	ionShiftTimestamp(time_t baseSeconds, uint16_t baseMilliseconds,
+void ionShiftTimestamp(time_t baseSeconds, uint16_t baseMilliseconds,
 		long deltaSeconds, int deltaMilliseconds, time_t *resultSeconds,
 		uint16_t *resultMilliseconds)
 {
-	long	milliseconds = (long) baseMilliseconds + deltaMilliseconds;
+	long milliseconds = (long) baseMilliseconds + deltaMilliseconds;
 
 	CHKVOID(baseMilliseconds <= 999);
 	CHKVOID(resultSeconds);
@@ -1949,10 +1948,10 @@ void	writeTimestampUTC(time_t timestamp, char *timestampBuffer)
 			ts->tm_hour, ts->tm_min, ts->tm_sec);
 }
 
-void	writeTimestampUTCMs(time_t timestamp, uint16_t milliseconds,
+void writeTimestampUTCMs(time_t timestamp, uint16_t milliseconds,
 		char *timestampBuffer)
 {
-	char	wholeSeconds[TIMESTAMPBUFSZ];
+	char wholeSeconds[TIMESTAMPBUFSZ];
 
 	CHKVOID(timestampBuffer);
 	CHKVOID(milliseconds <= 999);

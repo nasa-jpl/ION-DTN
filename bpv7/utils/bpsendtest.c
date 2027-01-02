@@ -179,7 +179,8 @@ static int	run_bpsendtest(char *ownEid, char *destEid, char *fileName,
 	/*	Release the sender's reference after all repetitions are queued.	*/
 	CHKZERO(sdr_begin_xn(sdr));
 	zco_destroy_file_ref(sdr, fileRef);
-	if (sdr_end_xn(sdr) < 0) {
+	if (sdr_end_xn(sdr) < 0)
+	{
 		putErrmsg("bpsendtest can't destroy file reference.", NULL);
 	}
 

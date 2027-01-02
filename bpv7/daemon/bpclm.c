@@ -773,10 +773,10 @@ int	main(int argc, char *argv[])
 		 *	queue.						*/
 
 		sdr_stage(sdr, (char *) &plan, planObj, sizeof(BpPlan));
-		if (fragmentedPlanXmitElt
-		&& bundle.priority == BP_EXPEDITED_PRIORITY)
+		if (fragmentedPlanXmitElt &&
+				bundle.priority == BP_EXPEDITED_PRIORITY)
 		{
-			OrdinalState	*ordinal;
+			OrdinalState *ordinal;
 
 			ordinal = &(plan.ordinals[bundle.ordinal]);
 			if (ordinal->lastForOrdinal == fragmentedPlanXmitElt)

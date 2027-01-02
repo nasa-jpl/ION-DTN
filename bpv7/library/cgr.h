@@ -164,12 +164,12 @@ typedef struct
 	/*	Contact that forms the initial hop of the route.	*/
 
 	uvast		toFqnn;	/*	Initial-hop neighbor.	*/
-	double		fromTime;	/* Unix time, fractional. */
+	double		fromTime; /* Unix time, fractional. */
 
 	/*	Time at which route shuts down: earliest contact
 	 *	end time among all contacts in the end-to-end path.	*/
 
-	double		toTime;		/* Unix time, fractional. */
+	double toTime; /* Unix time, fractional. */
 
 	/*	Details of the route.					*/
 

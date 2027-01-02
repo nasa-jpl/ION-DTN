@@ -15,14 +15,14 @@
 #endif
 
 #ifndef RFXCLOCK_POLL_MSEC
-#define RFXCLOCK_POLL_MSEC	(1000)
+#define RFXCLOCK_POLL_MSEC (1000)
 #endif
 
-static unsigned int	getPollIntervalMs(void)
+static unsigned int getPollIntervalMs(void)
 {
-	char	*configured = getenv("ION_RFXCLOCK_POLL_MSEC");
-	char	*end;
-	long	parsed;
+	char *configured = getenv("ION_RFXCLOCK_POLL_MSEC");
+	char *end;
+	long  parsed;
 
 	if (configured == NULL || *configured == '\0')
 	{
@@ -109,8 +109,8 @@ static int	setProbeIsDue(unsigned long destFqnn,
  *	0 otherwise.							*/
 
 static int	findAdjacentStartEvent(IonVdb *vdb, time_t eventTime,
-			uint16_t eventTimeMs, IonEventType startType,
-			uvast fromFqnn, uvast toFqnn)
+		uint16_t eventTimeMs, IonEventType startType, uvast fromFqnn,
+		uvast toFqnn)
 {
 	PsmPartition	ionwm = getIonwm();
 	PsmAddress	elt;
@@ -127,15 +127,17 @@ static int	findAdjacentStartEvent(IonVdb *vdb, time_t eventTime,
 		candidateEvent = (IonEvent *) psp(ionwm, addr);
 
 		if (ionCompareTimestamp(candidateEvent->time,
-			candidateEvent->timeMillis, eventTime, eventTimeMs) > 0)
+				    candidateEvent->timeMillis, eventTime,
+				    eventTimeMs) > 0)
 		{
-			break;	/* Past the time we are looking for. */
+			break; /* Past the time we are looking for. */
 		}
 
 		if (ionCompareTimestamp(candidateEvent->time,
-			candidateEvent->timeMillis, eventTime, eventTimeMs) < 0)
+				    candidateEvent->timeMillis, eventTime,
+				    eventTimeMs) < 0)
 		{
-			continue;	/* Not there yet. */
+			continue; /* Not there yet. */
 		}
 
 		/*	Same time - check if it's the Start event
@@ -170,8 +172,8 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 	PsmAddress	alarmAddr;
 	IonAlarm	*alarm;
 	time_t		currentTime;
-	time_t		adjacentFireTime;
-	uint16_t	adjacentFireTimeMs;
+	time_t		 adjacentFireTime;
+	uint16_t	 adjacentFireTimeMs;
 
 	switch (event->type)
 	{
@@ -203,7 +205,7 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 		 *	seamless transmission across adjacent contacts.	*/
 
 		if (findAdjacentStartEvent(vdb, event->time, event->timeMillis,
-				IonStartXmit,
+				    IonStartXmit,
 				cxref->fromFqnn, cxref->toFqnn))
 		{
 #if DEBUG_RFX
@@ -250,7 +252,7 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 		 *	seamless timer management across adjacent contacts.	*/
 
 		if (findAdjacentStartEvent(vdb, event->time, event->timeMillis,
-				IonStartFire,
+				    IonStartFire,
 				cxref->fromFqnn, cxref->toFqnn))
 		{
 #if DEBUG_RFX
@@ -312,9 +314,11 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 				-(int) neighbor->owltInboundMillis,
 				&adjacentFireTime, &adjacentFireTimeMs);
 		if (findAdjacentStartEvent(vdb, event->time, event->timeMillis,
-				IonStartRecv,
+				    IonStartRecv,
 				cxref->fromFqnn, cxref->toFqnn)
-		|| findAdjacentStartEvent(vdb, adjacentFireTime, adjacentFireTimeMs,
+		||
+				findAdjacentStartEvent(vdb, adjacentFireTime,
+						adjacentFireTimeMs,
 				IonStartFire, cxref->fromFqnn, cxref->toFqnn))
 		{
 #if DEBUG_RFX
@@ -443,8 +447,9 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 			int adjacentAtStart = 0;
 			int adjacentAtEnd = 0;
 
-			if (ionCompareTimestamp(cxref->startFire, cxref->startFireMs,
-				cxref->fromTime, cxref->fromTimeMs) == 0)
+			if (ionCompareTimestamp(cxref->startFire,
+					    cxref->startFireMs, cxref->fromTime,
+					    cxref->fromTimeMs) == 0)
 			{
 				/*	No maxClockError at start = adjacent
 				 *	contact before this one.		*/
@@ -453,7 +458,7 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 			}
 
 			if (ionCompareTimestamp(cxref->stopFire, cxref->stopFireMs,
-				cxref->toTime, cxref->toTimeMs) == 0)
+					    cxref->toTime, cxref->toTimeMs) == 0)
 			{
 				/*	No maxClockError at end = adjacent
 				 *	contact after this one.			*/
@@ -471,19 +476,23 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 			if (adjacentAtStart)
 			{
 				/* Adjacent contact: no clock-error adjustment. */
-				ionShiftTimestamp(cxref->startFire, cxref->startFireMs,
+				ionShiftTimestamp(cxref->startFire,
+						cxref->startFireMs,
 						(long) neighbor->owltInbound,
 						(int) neighbor->owltInboundMillis,
-						&cxref->startRecv, &cxref->startRecvMs);
+						&cxref->startRecv,
+						&cxref->startRecvMs);
 			}
 			else
 			{
-				ionShiftTimestamp(cxref->startFire, cxref->startFireMs,
-						(long) neighbor->owltInbound
-							- iondb.maxClockError,
-						(int) neighbor->owltInboundMillis
-							- iondb.maxClockErrorMillis,
-						&cxref->startRecv, &cxref->startRecvMs);
+				ionShiftTimestamp(cxref->startFire,
+						cxref->startFireMs,
+						(long) neighbor->owltInbound -
+								iondb.maxClockError,
+						(int) neighbor->owltInboundMillis -
+								iondb.maxClockErrorMillis,
+						&cxref->startRecv,
+						&cxref->startRecvMs);
 			}
 
 			newEvent->time = cxref->startRecv;
@@ -507,19 +516,23 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 			if (adjacentAtEnd)
 			{
 				/* Adjacent contact: no clock-error adjustment. */
-				ionShiftTimestamp(cxref->stopFire, cxref->stopFireMs,
+				ionShiftTimestamp(cxref->stopFire,
+						cxref->stopFireMs,
 						(long) neighbor->owltInbound,
 						(int) neighbor->owltInboundMillis,
-						&cxref->stopRecv, &cxref->stopRecvMs);
+						&cxref->stopRecv,
+						&cxref->stopRecvMs);
 			}
 			else
 			{
-				ionShiftTimestamp(cxref->stopFire, cxref->stopFireMs,
-						(long) neighbor->owltInbound
-							+ iondb.maxClockError,
-						(int) neighbor->owltInboundMillis
-							+ iondb.maxClockErrorMillis,
-						&cxref->stopRecv, &cxref->stopRecvMs);
+				ionShiftTimestamp(cxref->stopFire,
+						cxref->stopFireMs,
+						(long) neighbor->owltInbound +
+								iondb.maxClockError,
+						(int) neighbor->owltInboundMillis +
+								iondb.maxClockErrorMillis,
+						&cxref->stopRecv,
+						&cxref->stopRecvMs);
 			}
 			newEvent->time = cxref->stopRecv;
 			newEvent->timeMillis = cxref->stopRecvMs;
@@ -544,7 +557,8 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 
 			newEvent = (IonEvent *) psp(ionwm, addr);
 			cxref->purgeTime = newEvent->time = cxref->stopRecv;
-			cxref->purgeTimeMs = newEvent->timeMillis = cxref->stopRecvMs;
+			cxref->purgeTimeMs = newEvent->timeMillis =
+					cxref->stopRecvMs;
 			newEvent->type = IonPurgeContact;
 			newEvent->ref = ref;
 			if (sm_rbt_insert(ionwm, vdb->timeline, addr,
@@ -601,8 +615,9 @@ static int	dispatchEvent(IonVdb *vdb, IonEvent *event, int *forecastNeeded)
 		 *	from timeline including the one that invoked
 		 *	this function.					*/
 
-		return rfx_remove_contact_ms(cxref->regionNbr, &(cxref->fromTime),
-				cxref->fromTimeMs, cxref->fromFqnn, cxref->toFqnn, 0);
+		return rfx_remove_contact_ms(cxref->regionNbr,
+				&(cxref->fromTime), cxref->fromTimeMs,
+				cxref->fromFqnn, cxref->toFqnn, 0);
 
 	case IonAlarmTimeout:
 		alarmAddr = event->ref;
@@ -733,10 +748,10 @@ int	main(void)
 	IonVdb		*vdb;
 	uaddr		start = 1;
 	time_t		currentTime;
-	uint16_t	currentTimeMs;
-	unsigned int	pollIntervalMs;
-	time_t		lastMaintenanceTime = 0;
-	int		doOneHzMaintenance;
+	uint16_t	 currentTimeMs;
+	unsigned int	 pollIntervalMs;
+	time_t		 lastMaintenanceTime = 0;
+	int		 doOneHzMaintenance;
 	PsmAddress	elt;
 	PsmAddress	addr;
 	IonProbe	*probe;
@@ -831,7 +846,7 @@ int	main(void)
 			addr = sm_rbt_data(ionwm, elt);
 			event = (IonEvent *) psp(ionwm, addr);
 			if (ionCompareTimestamp(event->time, event->timeMillis,
-					currentTime, currentTimeMs) > 0)
+					    currentTime, currentTimeMs) > 0)
 			{
 				break;
 			}
@@ -857,8 +872,9 @@ int	main(void)
 		{
 			for (i = 0; i < 2; i++)
 			{
-				for (elt = sm_list_first(ionwm, vdb->requisitions[i]);
-					elt; elt = nextElt)
+				for (elt = sm_list_first(ionwm,
+						     vdb->requisitions[i]);
+						elt; elt = nextElt)
 				{
 					nextElt = sm_list_next(ionwm, elt);
 					reqAddr = sm_list_data(ionwm, elt);
@@ -870,8 +886,8 @@ int	main(void)
 					req = (Requisition *) psp(ionwm, reqAddr);
 					switch (req->secondsUnclaimed)
 					{
-					case -1:	/*	Not serviced.	*/
-						break;	/*	Out of switch.	*/
+					case -1:       /*	Not serviced.	*/
+						break; /*	Out of switch.	*/
 
 					case MAX_SECONDS_UNCLAIMED:
 
@@ -888,14 +904,14 @@ in time, released to other applications.");
 						psm_free(ionwm, reqAddr);
 						continue;
 
-					default:	/*	Still waiting.	*/
+					default: /*	Still waiting.	*/
 						req->secondsUnclaimed++;
 						continue;
 					}
 
 					/*	No more serviced requisitions.	*/
 
-					break;		/*	Out of loop.	*/
+					break; /*	Out of loop.	*/
 				}
 			}
 			lastMaintenanceTime = currentTime;

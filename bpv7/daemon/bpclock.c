@@ -218,14 +218,14 @@ static void	detectCurrentTopologyChanges(Sdr sdr)
 }
 
 #ifndef BPCLOCK_POLL_MSEC
-#define BPCLOCK_POLL_MSEC	(1000)
+#define BPCLOCK_POLL_MSEC (1000)
 #endif
 
-static unsigned int	getPollIntervalMs(void)
+static unsigned int getPollIntervalMs(void)
 {
-	char	*configured = getenv("ION_BPCLOCK_POLL_MSEC");
-	char	*end;
-	long	parsed;
+	char *configured = getenv("ION_BPCLOCK_POLL_MSEC");
+	char *end;
+	long  parsed;
 
 	if (configured == NULL || *configured == '\0')
 	{
@@ -243,7 +243,7 @@ static unsigned int	getPollIntervalMs(void)
 	return (unsigned int) parsed;
 }
 
-static void	applyRateControl(Sdr sdr, unsigned int intervalMs)
+static void applyRateControl(Sdr sdr, unsigned int intervalMs)
 {
 	PsmPartition	ionwm = getIonwm();
 	BpVdb		*bpvdb = getBpVdb();
@@ -290,8 +290,8 @@ static void	applyRateControl(Sdr sdr, unsigned int intervalMs)
 			 *	shorter poll grants proportionally less and
 			 *	the effective rate is unchanged.	*/
 
-			throttle->capacity += ((double) throttle->nominalRate)
-					* intervalMs / 1000.0;
+			throttle->capacity += ((double) throttle->nominalRate) *
+					intervalMs / 1000.0;
 			if (throttle->capacity > throttle->nominalRate)
 			{
 				throttle->capacity = throttle->nominalRate;
@@ -673,14 +673,14 @@ int	bpclock(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
 int	main(void)
 {
 #endif
-	Sdr		sdr;
-	BpDB		*bpConstants;
-	uaddr		state = 1;
-	time_t		currentTime;
-	time_t		previousFlush = 0;
-	unsigned int	pollIntervalMs;
-	time_t		lastMaintenanceTime = 0;
-	int		doOneHzMaintenance;
+	Sdr	     sdr;
+	BpDB	    *bpConstants;
+	uaddr	     state = 1;
+	time_t	     currentTime;
+	time_t	     previousFlush = 0;
+	unsigned int pollIntervalMs;
+	time_t	     lastMaintenanceTime = 0;
+	int	     doOneHzMaintenance;
 
 	if (bpAttach() < 0)
 	{

@@ -1,17 +1,16 @@
-#include "rfx.h"
-
 #include <stdio.h>
 #include <stdlib.h>
+#include "rfx.h"
 
 int main(int argc, char **argv)
 {
-	uvast		neighborFqnn;
-	IonNeighbor	*neighbor;
-	time_t		seconds;
-	uint16_t	milliseconds;
-	int		samples;
-	int		i;
-	int		sawActive = 0;
+	uvast	     neighborFqnn;
+	IonNeighbor *neighbor;
+	time_t	     seconds;
+	uint16_t     milliseconds;
+	int	     samples;
+	int	     i;
+	int	     sawActive = 0;
 
 	if (argc != 3)
 	{

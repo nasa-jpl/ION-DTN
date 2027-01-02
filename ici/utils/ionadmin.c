@@ -237,23 +237,23 @@ static int	initializeNode(int tokenCount, char **tokens)
 			0, 1.0, &xaddr, _announce(NULL));
 }
 
-static int	parseSecondsMilliseconds(char *text, unsigned int *seconds,
-			uint16_t *milliseconds)
+static int parseSecondsMilliseconds(char *text, unsigned int *seconds,
+		uint16_t *milliseconds)
 {
-	char		*decimalPoint;
-	char		secondsText[32];
-	size_t		wholeLength;
-	size_t		fractionLength;
-	size_t		i;
-	uvast		parsedSeconds;
-	unsigned int	parsedMilliseconds = 0;
+	char	    *decimalPoint;
+	char	     secondsText[32];
+	size_t	     wholeLength;
+	size_t	     fractionLength;
+	size_t	     i;
+	uvast	     parsedSeconds;
+	unsigned int parsedMilliseconds = 0;
 
 	CHKERR(text);
 	CHKERR(seconds);
 	CHKERR(milliseconds);
 	decimalPoint = strchr(text, '.');
-	wholeLength = decimalPoint ? (size_t) (decimalPoint - text)
-			: strlen(text);
+	wholeLength = decimalPoint ? (size_t) (decimalPoint - text) :
+				     strlen(text);
 	if (wholeLength == 0 || wholeLength >= sizeof(secondsText))
 	{
 		return -1;
@@ -269,8 +269,8 @@ static int	parseSecondsMilliseconds(char *text, unsigned int *seconds,
 
 	memcpy(secondsText, text, wholeLength);
 	secondsText[wholeLength] = '\0';
-	if (platform_parse_uvast(secondsText, &parsedSeconds) < 0
-	|| parsedSeconds > UINT_MAX)
+	if (platform_parse_uvast(secondsText, &parsedSeconds) < 0 ||
+			parsedSeconds > UINT_MAX)
 	{
 		return -1;
 	}
@@ -290,8 +290,8 @@ static int	parseSecondsMilliseconds(char *text, unsigned int *seconds,
 				return -1;
 			}
 
-			parsedMilliseconds = (parsedMilliseconds * 10)
-					+ (decimalPoint[1 + i] - '0');
+			parsedMilliseconds = (parsedMilliseconds * 10) +
+					(decimalPoint[1 + i] - '0');
 		}
 
 		while (fractionLength++ < 3)
@@ -305,13 +305,13 @@ static int	parseSecondsMilliseconds(char *text, unsigned int *seconds,
 	return 0;
 }
 
-static int	parseSignedSecondsMilliseconds(char *text, int *seconds,
-			int16_t *milliseconds)
+static int parseSignedSecondsMilliseconds(char *text, int *seconds,
+		int16_t *milliseconds)
 {
-	char		*magnitudeText;
-	int		sign = 1;
-	unsigned int	parsedSeconds;
-	uint16_t	parsedMilliseconds;
+	char	    *magnitudeText;
+	int	     sign = 1;
+	unsigned int parsedSeconds;
+	uint16_t     parsedMilliseconds;
 
 	CHKERR(text);
 	CHKERR(seconds);
@@ -328,7 +328,8 @@ static int	parseSignedSecondsMilliseconds(char *text, int *seconds,
 	}
 
 	if (parseSecondsMilliseconds(magnitudeText, &parsedSeconds,
-			&parsedMilliseconds) < 0 || parsedSeconds > INT_MAX)
+			    &parsedMilliseconds) < 0 ||
+			parsedSeconds > INT_MAX)
 	{
 		return -1;
 	}
@@ -421,7 +422,7 @@ static void executeAdd(int tokenCount, char **tokens)
 		else
 		{
 			if (readTimestampUTCMs(tokens[2], refTime, &fromTime,
-				&fromTimeMs) < 0)
+					    &fromTimeMs) < 0)
 			{
 				printText("[?] Invalid contact start timestamp.");
 				return;
@@ -441,7 +442,7 @@ static void executeAdd(int tokenCount, char **tokens)
 		else
 		{
 			if (readTimestampUTCMs(tokens[3], refTime, &toTime,
-				&toTimeMs) < 0)
+					    &toTimeMs) < 0)
 			{
 				printText("[?] Invalid contact end timestamp.");
 				return;
@@ -480,7 +481,7 @@ from or to node must be the local node and the other must not.");
 		else	/*	Scheduled contact.			*/
 		{
 			if (ionCompareTimestamp(toTime, toTimeMs, fromTime,
-					fromTimeMs) <= 0)
+					    fromTimeMs) <= 0)
 			{
 				printText("[?] Interval end time must be later \
 than start time and earlier than 19 January 2038.");
@@ -496,8 +497,8 @@ than start time and earlier than 19 January 2038.");
 			xmitRate = (unsigned int)parsed_xmitRate;
 		}
 
-		if (rfx_insert_contact_ms(_regionNbr(NULL), fromTime, fromTimeMs,
-				toTime, toTimeMs,
+		if (rfx_insert_contact_ms(_regionNbr(NULL), fromTime,
+				    fromTimeMs, toTime, toTimeMs,
 				fromFqnnNbr, toFqnnNbr, xmitRate, confidence,
 				&xaddr, _announce(NULL)) == 0)
 		{
@@ -520,14 +521,15 @@ time and earlier than 19 January 2038.");
 
 		if (parseSecondsMilliseconds(tokens[6], &owlt, &owltMillis) < 0)
 		{
-			isprintf(errMsg, sizeof(errMsg), "[?] Invalid OWLT: use non-negative seconds with up to three fractional digits. (Got: %s)", tokens[6]);
+			isprintf(errMsg, sizeof(errMsg),
+					"[?] Invalid OWLT: use non-negative seconds with up to three fractional digits. (Got: %s)",
+					tokens[6]);
 			PUTS(errMsg); writeMemo(errMsg);
 			return;
 		}
 
-		oK(rfx_insert_range_ms(fromTime, toTime, fromFqnnNbr,
-				toFqnnNbr, owlt, owltMillis, &xaddr,
-				_announce(NULL)));
+		oK(rfx_insert_range_ms(fromTime, toTime, fromFqnnNbr, toFqnnNbr,
+				owlt, owltMillis, &xaddr, _announce(NULL)));
 		return;
 	}
 
@@ -582,8 +584,7 @@ static void executeChange(int tokenCount, char **tokens)
 	}
 
 	refTime = _referenceTime(NULL);
-	if (readTimestampUTCMs(tokens[2], refTime, &fromTime,
-			&fromTimeMs) < 0)
+	if (readTimestampUTCMs(tokens[2], refTime, &fromTime, &fromTimeMs) < 0)
 	{
 		SYNTAX_ERROR;
 		return;
@@ -609,7 +610,7 @@ static void executeDelete(int tokenCount, char **tokens)
 {
 	time_t	refTime;
 	time_t	fromTime;
-	uint16_t	fromTimeMs = 0;
+	uint16_t fromTimeMs = 0;
 	time_t	*scope = &fromTime;
 	uvast	fromFqnnNbr;
 	uvast	toFqnnNbr;
@@ -644,7 +645,7 @@ static void executeDelete(int tokenCount, char **tokens)
 		if (strcmp(tokens[1], "contact") == 0)
 		{
 			if (readTimestampUTCMs(tokens[2], refTime, &fromTime,
-					&fromTimeMs) < 0)
+					    &fromTimeMs) < 0)
 			{
 				SYNTAX_ERROR;
 				return;
@@ -690,7 +691,7 @@ static void	executeInfo(int tokenCount, char **tokens)
 	IonVdb		*vdb = getIonVdb();
 	time_t		refTime;
 	time_t		fromTime;
-	uint16_t	fromTimeMs = 0;
+	uint16_t	 fromTimeMs = 0;
 	uvast		fromFqnn;
 	uvast		toFqnn;
 	IonCXref	arg1;
@@ -775,7 +776,7 @@ static void	executeInfo(int tokenCount, char **tokens)
 		if (strcmp(tokens[1], "contact") == 0)
 		{
 			if (readTimestampUTCMs(tokens[2], refTime, &fromTime,
-					&fromTimeMs) < 0)
+					    &fromTimeMs) < 0)
 			{
 				printText("[?] Invalid contact timestamp.");
 				return;
@@ -915,9 +916,9 @@ static void	executeBrief(int tokenCount, char **tokens)
 
 static void	manageUtcDelta(int tokenCount, char **tokens)
 {
-	int		newDelta;
-	int16_t		newDeltaMillis;
-	char		errMsg[256];
+	int	newDelta;
+	int16_t newDeltaMillis;
+	char	errMsg[256];
 
 	if (tokenCount != 3)
 	{
@@ -926,7 +927,7 @@ static void	manageUtcDelta(int tokenCount, char **tokens)
 	}
 
 	if (parseSignedSecondsMilliseconds(tokens[2], &newDelta,
-			&newDeltaMillis) < 0)
+			    &newDeltaMillis) < 0)
 	{
 		isprintf(errMsg, sizeof(errMsg),
 				"[?] Invalid UTC delta: %s", tokens[2]);
@@ -942,9 +943,9 @@ static void	manageClockError(int tokenCount, char **tokens)
 	Sdr	sdr = getIonsdr();
 	SdrObject iondbObj = getIonDbObject();
 	IonDB	iondb;
-	unsigned int	newMaxClockError;
-	uint16_t	newMaxClockErrorMillis;
-	char		errMsg[256];
+	unsigned int newMaxClockError;
+	uint16_t     newMaxClockErrorMillis;
+	char	     errMsg[256];
 
 	if (tokenCount != 3)
 	{
@@ -953,7 +954,7 @@ static void	manageClockError(int tokenCount, char **tokens)
 	}
 
 	if (parseSecondsMilliseconds(tokens[2], &newMaxClockError,
-			&newMaxClockErrorMillis) < 0)
+			    &newMaxClockErrorMillis) < 0)
 	{
 		isprintf(errMsg, sizeof(errMsg),
 				"[?] Invalid clock error: %s", tokens[2]);
@@ -961,10 +962,11 @@ static void	manageClockError(int tokenCount, char **tokens)
 		return;
 	}
 
-	if (newMaxClockError > 60
-	|| (newMaxClockError == 60 && newMaxClockErrorMillis != 0))
+	if (newMaxClockError > 60 ||
+			(newMaxClockError == 60 && newMaxClockErrorMillis != 0))
 	{
-		putErrmsg("Maximum clock error out of range (0-60 seconds).", NULL);
+		putErrmsg("Maximum clock error out of range (0-60 seconds).",
+				NULL);
 		return;
 	}
 

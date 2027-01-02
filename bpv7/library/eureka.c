@@ -78,8 +78,8 @@ static void	toggleScheduledContacts(uvast fromFqnn, uvast toFqnn,
 {
 	PsmPartition	ionwm = getIonwm();
 	IonVdb		*ionvdb = getIonVdb();
-	time_t		currentTime;
-	uint16_t	currentTimeMs;
+	time_t		 currentTime;
+	uint16_t	 currentTimeMs;
 	uvast		neighborFqnn = 0;
 	IonNeighbor	*neighbor = NULL;
 	IonCXref	arg;
@@ -133,11 +133,12 @@ static void	toggleScheduledContacts(uvast fromFqnn, uvast toFqnn,
 			}
 
 			if (ionCompareTimestamp(contact->fromTime,
-					contact->fromTimeMs, currentTime,
-					currentTimeMs) <= 0
-			&& ionCompareTimestamp(contact->toTime,
-					contact->toTimeMs, currentTime,
-					currentTimeMs) > 0)
+					    contact->fromTimeMs, currentTime,
+					    currentTimeMs) <= 0 &&
+					ionCompareTimestamp(contact->toTime,
+							contact->toTimeMs,
+							currentTime,
+							currentTimeMs) > 0)
 			{
 				if (toFqnn == neighborFqnn)
 				{

@@ -26,16 +26,15 @@
 
 #define CGRVDB_NAME	"cgrvdb"
 
-static double	cgrContactStartTime(const IonCXref *contact)
+static double cgrContactStartTime(const IonCXref *contact)
 {
-	return (double) contact->fromTime
-			+ (((double) contact->fromTimeMs) / 1000.0);
+	return (double) contact->fromTime +
+			(((double) contact->fromTimeMs) / 1000.0);
 }
 
-static void	cgrLoadContactVolume(Scalar *volume, double duration,
-			size_t xmitRate)
+static void cgrLoadContactVolume(Scalar *volume, double duration, size_t xmitRate)
 {
-	uvast	totalBytes;
+	uvast totalBytes;
 
 	if (duration <= 0.0 || xmitRate == 0)
 	{
@@ -48,10 +47,9 @@ static void	cgrLoadContactVolume(Scalar *volume, double duration,
 	volume->units = (signed int) (totalBytes % ONE_GIG);
 }
 
-static double	cgrContactEndTime(const IonCXref *contact)
+static double cgrContactEndTime(const IonCXref *contact)
 {
-	return (double) contact->toTime
-			+ (((double) contact->toTimeMs) / 1000.0);
+	return (double) contact->toTime + (((double) contact->toTimeMs) / 1000.0);
 }
 
 typedef struct
@@ -59,7 +57,7 @@ typedef struct
 	/*	Working values, reset for each Dijkstra run.		*/
 
 	IonCXref	*predecessor;	/*	On path to destination.	*/
-	double		arrivalTime;	/* Unix time with subsecond OWLT. */
+	double		 arrivalTime;	/* Unix time with subsecond OWLT. */
 	unsigned int	hopCount;
 	int		visited;	/*	Boolean.		*/
 	int		suppressed;	/*	Boolean.		*/
@@ -662,7 +660,7 @@ CgrVdb	*cgr_get_vdb(void)
 
 #if !UNIBO_CGR
 
-static int	getApplicableRange(IonCXref *contact, double *owlt)
+static int getApplicableRange(IonCXref *contact, double *owlt)
 {
 	PsmPartition	ionwm = getIonwm();
 	IonVdb		*ionvdb = getIonVdb();
@@ -888,7 +886,7 @@ static int	edgeIsExcluded(PsmPartition ionwm, PsmAddress excludedEdges,
 typedef struct
 {
 	IonCXref	*contact;
-	double		arrivalTime;
+	double		 arrivalTime;
 	unsigned int	hopCount;
 } CgrHeapElt;
 
@@ -1076,7 +1074,7 @@ static int	cgrHeapPop(PsmPartition ionwm, CgrHeapElt *out)
 
 static int	computeDistanceToTerminus(IonCXref *rootContact,
 			CgrContactNote *rootWork, IonNode *terminusNode,
-			double currentTime, PsmAddress excludedEdges,
+		double currentTime, PsmAddress excludedEdges,
 			CgrRoute *route, CgrTrace *trace)
 {
 	PsmPartition	ionwm = getIonwm();
@@ -1091,15 +1089,15 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 	PsmAddress	contactAddr;
 	IonCXref	*contact;
 	CgrContactNote	*work;
-	double		owlt;
-	double		owltMargin;
-	double		transmitTime;
-	double		arrivalTime;
+	double		 owlt;
+	double		 owltMargin;
+	double		 transmitTime;
+	double		 arrivalTime;
 	IonCXref	*finalContact = NULL;
-	double		earliestFinalArrivalTime = MAX_TIME;
+	double		 earliestFinalArrivalTime = MAX_TIME;
 	IonCXref	*nextCurrentContact;
 	CgrHeapElt	he;
-	double		earliestEndTime;
+	double		 earliestEndTime;
 	PsmAddress	addr;
 	PsmAddress	citation;
 	IonCXref	*firstContact;
@@ -1253,7 +1251,8 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 			 *	node in the course of the current
 			 *	contact.				*/
 
-			if (cgrContactStartTime(contact) < currentWork->arrivalTime)
+			if (cgrContactStartTime(contact) <
+					currentWork->arrivalTime)
 			{
 				transmitTime = currentWork->arrivalTime;
 			}
@@ -1274,8 +1273,8 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 			 *	transmit time and therefore a later
 			 *	arrival time.				*/
 
-			TRACE(CgrCost, (unsigned int)(transmitTime),
-					(unsigned int)(owlt),
+			TRACE(CgrCost, (unsigned int) (transmitTime),
+					(unsigned int) (owlt),
 					(unsigned int)(arrivalTime));
 
 			if (arrivalTime < work->arrivalTime)
@@ -1454,7 +1453,7 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 }
 
 static int	computeRoute(PsmPartition ionwm, PsmAddress rootContactElt,
-			IonNode *terminusNode, double currentTime,
+		IonNode *terminusNode, double currentTime,
 			PsmAddress excludedEdges, PsmAddress *routeAddr,
 			CgrTrace *trace)
 {
@@ -1582,7 +1581,7 @@ UVAST_FIELDSPEC ".", (uvast) rootContactElt, (uvast) rootContactAddr,
 	return 0;
 }
 
-static int	insertFirstRoute(IonNode *terminusNode, double currentTime,
+static int insertFirstRoute(IonNode *terminusNode, double currentTime,
 			CgrTrace *trace)
 {
 	PsmPartition	ionwm = getIonwm();
@@ -1628,7 +1627,7 @@ static int	insertFirstRoute(IonNode *terminusNode, double currentTime,
 }
 
 static int	computeSpurRoute(PsmPartition ionwm, IonNode *terminusNode,
-			CgrRoute *lastSelectedRoute, double currentTime,
+		CgrRoute *lastSelectedRoute, double currentTime,
 			PsmAddress rootOfSpur, CgrRtgObject *routingObj,
 			CgrTrace *trace)
 {
@@ -1640,7 +1639,7 @@ static int	computeSpurRoute(PsmPartition ionwm, IonNode *terminusNode,
 	PsmAddress	contactAddr;
 	IonCXref	*contact;
 	CgrContactNote	*work;
-	double		owlt;
+	double		 owlt;
 	PsmAddress	routeElt;
 	PsmAddress	nextRouteElt;
 	PsmAddress	routeAddr;
@@ -1652,7 +1651,7 @@ static int	computeSpurRoute(PsmPartition ionwm, IonNode *terminusNode,
 	PsmAddress	newRouteAddr;
 	PsmAddress	citation;
 	CgrRoute	*newRoute;
-	double		earliestArrival;
+	double		 earliestArrival;
 
 	/*	Guard (UAF): lastSelectedRoute is the route we are spurring
 	 *	from; its hops list is walked below -- and again when locating
@@ -1686,7 +1685,8 @@ is corrupt (abandoning spur computation).");
 			contactAddr = sm_list_data(ionwm, contactElt);
 			if (contactAddr == 0) return 0;
 			contact = (IonCXref *) psp(ionwm, contactAddr);
-			if (cgrContactEndTime(contact) <= earliestArrival) return 0;
+			if (cgrContactEndTime(contact) <= earliestArrival)
+				return 0;
 			owlt = 0;
 			if (getApplicableRange(contact, &owlt) >= 0)
 			{
@@ -1997,7 +1997,8 @@ hop.", NULL);
 }
 
 static int	computeAnotherRoute(IonNode *terminusNode,
-			CgrRoute *lastSelectedRoute, double currentTime,
+			CgrRoute *lastSelectedRoute,
+		double currentTime,
 			PsmAddress *elt, CgrTrace *trace)
 {
 	PsmPartition	ionwm = getIonwm();
@@ -2185,8 +2186,8 @@ static int	isExcluded(uvast fqnn, Lyst excludedNodes)
 	return 0;
 }
 
-static double	computePBAT(CgrRoute *route, Bundle *bundle,
-			double currentTime, BpPlan *plan)
+static double computePBAT(CgrRoute *route, Bundle *bundle, double currentTime,
+		BpPlan *plan)
 {
 	Sdr		sdr = getIonsdr();
 	PsmPartition	ionwm = getIonwm();
@@ -2200,22 +2201,22 @@ static double	computePBAT(CgrRoute *route, Bundle *bundle,
 	IonCXref	*contact;
 	Scalar		volume;
 	Scalar		allotment;
-	double		startTime;
-	double		endTime;
-	double		secRemaining;
-	double		firstByteTransmitTime;
-	double		lastByteTransmitTime;
+	double		 startTime;
+	double		 endTime;
+	double		 secRemaining;
+	double		 firstByteTransmitTime;
+	double		 lastByteTransmitTime;
 	int		doNotFragment;
 	Scalar		radiationLatency;
-	double		owlt;
-	double		owltMargin;
-	double		acqTime;
+	double		 owlt;
+	double		 owltMargin;
+	double		 acqTime;
 	SdrObject	contactObj;
 	IonContact	contactBuf;
 	int		priority;
-	double		effectiveStartTime;
-	double		effectiveStopTime;
-	double		effectiveDuration;
+	double		 effectiveStartTime;
+	double		 effectiveStopTime;
+	double		 effectiveDuration;
 	double		effectiveVolumeLimit;
 	PsmAddress	elt2;
 
@@ -2241,7 +2242,8 @@ static double	computePBAT(CgrRoute *route, Bundle *bundle,
 		contact = (IonCXref *) psp(ionwm, sm_rbt_data(ionwm, elt));
 		if (contact->fromFqnn > ownNodeNbr
 		|| contact->toFqnn > route->toFqnn
-		|| cgrContactStartTime(contact) > route->fromTime)
+		||
+				cgrContactStartTime(contact) > route->fromTime)
 		{
 			/*	The first contact on this route no
 			 *	longer exists.  I.e., the initial
@@ -2584,7 +2586,7 @@ float	cgr_get_dlv_confidence(Bundle *bundle, CgrRoute *route)
 
 #if !UNIBO_CGR
 
-static int	tryRoute(CgrRoute *route, double currentTime, Bundle *bundle,
+static int tryRoute(CgrRoute *route, double currentTime, Bundle *bundle,
 			CgrTrace *trace, Lyst bestRoutes)
 {
 	Sdr		sdr = getIonsdr();
@@ -2595,7 +2597,7 @@ static int	tryRoute(CgrRoute *route, double currentTime, Bundle *bundle,
 	PsmAddress	vplanElt;
 	SdrObject	planObj;
 	BpPlan		plan;
-	double		pbat;
+	double		 pbat;
 	LystElt		candidateElt;
 	CgrRoute	*candidateRoute;
 
@@ -2734,7 +2736,8 @@ static int	tryRoute(CgrRoute *route, double currentTime, Bundle *bundle,
 
 static int	checkRoute(IonNode *terminusNode, uvast viaNodeNbr,
 			PsmAddress *elt, Bundle *bundle, Lyst excludedNodes,
-			CgrTrace *trace, Lyst bestRoutes, double currentTime,
+			CgrTrace *trace,
+		Lyst bestRoutes, double currentTime,
 			time_t deadline)
 {
 	PsmPartition	ionwm = getIonwm();
@@ -3082,7 +3085,7 @@ static time_t	nextRouteOpenTime(PsmPartition ionwm, CgrRtgObject *routingObj,
 
 static int	loadBestRoutesList(IonNode *terminusNode, uvast viaNodeNbr,
 			Bundle *bundle, Lyst excludedNodes, CgrTrace *trace,
-			Lyst bestRoutes, double currentTime, time_t deadline,
+		Lyst bestRoutes, double currentTime, time_t deadline,
 			CgrRtgObject *routingObj, int allowCompute,
 			int *computeBounded)
 {
@@ -3193,7 +3196,8 @@ usable route found -> limbo.", (uvast) terminusNode->fqnn, routesComputed);
 
 static int	loadCriticalBestRoutesList(IonNode *terminusNode,
 			Bundle *bundle, Lyst excludedNodes, CgrTrace *trace,
-			Lyst bestRoutes, double currentTime, time_t deadline,
+			Lyst bestRoutes,
+		double currentTime, time_t deadline,
 			CgrRtgObject *routingObj)
 {
 	PsmPartition	ionwm = getIonwm();
@@ -3382,9 +3386,9 @@ int	cgr_identify_best_routes(IonNode *terminusNode, Bundle *bundle,
 	int		potential;
 	int		deferred;
 	int		computeBounded = 0;
-	time_t		wallTime;
-	uint16_t	wallTimeMs;
-	double		evaluationTime = (double) currentTime;
+	time_t		 wallTime;
+	uint16_t	 wallTimeMs;
+	double		 evaluationTime = (double) currentTime;
 
 	getCtimeMs(&wallTime, &wallTimeMs);
 	if (currentTime == wallTime)
@@ -3439,7 +3443,7 @@ int	cgr_identify_best_routes(IonNode *terminusNode, Bundle *bundle,
 	{
 		if (loadCriticalBestRoutesList(terminusNode, bundle,
 				excludedNodes, trace, bestRoutes,
-				evaluationTime, deadline, routingObj) < 0)
+				    evaluationTime, deadline, routingObj) < 0)
 		{
 			putErrmsg("Can't find all best routes to destination.",
 					utoa(terminusNode->fqnn));
@@ -3459,7 +3463,8 @@ int	cgr_identify_best_routes(IonNode *terminusNode, Bundle *bundle,
 
 		if (loadBestRoutesList(terminusNode, 0, bundle,
 				excludedNodes, trace, bestRoutes,
-				evaluationTime, deadline, routingObj,
+				evaluationTime, deadline,
+				    routingObj,
 				!deferred, &computeBounded) < 0)
 		{
 			putErrmsg("Can't find best route to destination.",

@@ -1,31 +1,29 @@
-#include "bpP.h"
-
 #include <stdio.h>
 #include <stdlib.h>
+#include "bpP.h"
 
 static long long timevalToMilliseconds(const struct timeval *value)
 {
-	return (((long long) value->tv_sec) * 1000)
-			+ (value->tv_usec / 1000);
+	return (((long long) value->tv_sec) * 1000) + (value->tv_usec / 1000);
 }
 
 int main(int argc, char **argv)
 {
-	IonVdb		*vdb;
-	IonDB		db;
-	Sdr		sdr;
-	struct timeval	before;
-	struct timeval	after;
-	time_t		ctimeSeconds;
-	uint16_t	ctimeMilliseconds;
-	long long	ctimeTotal;
-	long long	observedDelta;
-	long long	volatileDelta;
-	long long	persistentDelta;
-	DtnTime		dtnTime;
-	long long	expectedDtnTime;
-	long long	expectedDelta;
-	long long	tolerance;
+	IonVdb	      *vdb;
+	IonDB	       db;
+	Sdr	       sdr;
+	struct timeval before;
+	struct timeval after;
+	time_t	       ctimeSeconds;
+	uint16_t       ctimeMilliseconds;
+	long long      ctimeTotal;
+	long long      observedDelta;
+	long long      volatileDelta;
+	long long      persistentDelta;
+	DtnTime	       dtnTime;
+	long long      expectedDtnTime;
+	long long      expectedDelta;
+	long long      tolerance;
 
 	if (argc != 3)
 	{
@@ -47,25 +45,26 @@ int main(int argc, char **argv)
 	getCurrentTime(&before);
 	getCtimeMs(&ctimeSeconds, &ctimeMilliseconds);
 	getCurrentTime(&after);
-	ctimeTotal = (((long long) ctimeSeconds) * 1000)
-			+ ctimeMilliseconds;
+	ctimeTotal = (((long long) ctimeSeconds) * 1000) + ctimeMilliseconds;
 	getCurrentDtnTime(&dtnTime);
 	expectedDtnTime = ctimeTotal - (((long long) EPOCH_2000_SEC) * 1000);
-	observedDelta = ((timevalToMilliseconds(&before)
-			+ timevalToMilliseconds(&after)) / 2) - ctimeTotal;
-	volatileDelta = (((long long) vdb->deltaFromUTC) * 1000)
-			+ vdb->deltaFromUTCMillis;
-	persistentDelta = (((long long) db.deltaFromUTC) * 1000)
-			+ db.deltaFromUTCMillis;
+	observedDelta = ((timevalToMilliseconds(&before) +
+					 timevalToMilliseconds(&after)) /
+					2) -
+			ctimeTotal;
+	volatileDelta = (((long long) vdb->deltaFromUTC) * 1000) +
+			vdb->deltaFromUTCMillis;
+	persistentDelta = (((long long) db.deltaFromUTC) * 1000) +
+			db.deltaFromUTCMillis;
 
 	printf("persistent=%lld,volatile=%lld,observed=%lld,expected=%lld,"
-			"dtn-error=%lld\n",
+	       "dtn-error=%lld\n",
 			persistentDelta, volatileDelta, observedDelta,
 			expectedDelta, ((long long) dtnTime) - expectedDtnTime);
 	ionDetach();
-	if (persistentDelta != expectedDelta || volatileDelta != expectedDelta
-	|| llabs(observedDelta - expectedDelta) > tolerance
-	|| llabs(((long long) dtnTime) - expectedDtnTime) > tolerance)
+	if (persistentDelta != expectedDelta || volatileDelta != expectedDelta ||
+			llabs(observedDelta - expectedDelta) > tolerance ||
+			llabs(((long long) dtnTime) - expectedDtnTime) > tolerance)
 	{
 		return 1;
 	}

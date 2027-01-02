@@ -13,4 +13,6 @@ CLOCK_ERROR_TEXT=0.050 CLOCK_ERROR_MS=50 \
 CONTACT_MODE=legacy \
 	"$TEST_DIR/run-runtime.sh" "$BUILD_DIR"
 
+"$TEST_DIR/run-api.sh" "$BUILD_DIR"
+
 echo "PASS: subsecond contact-plan regression suite"

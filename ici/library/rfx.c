@@ -625,8 +625,8 @@ static void	postCpsNotice(uint32_t regionNbr, time_t fromTime,
 
 static IonCXref	*findAdjacentContact(IonVdb *vdb, uint32_t regionNbr,
 			uvast fromFqnn, uvast toFqnn, time_t fromTime,
-			uint16_t fromTimeMs, time_t toTime, uint16_t toTimeMs,
-			int *isPreceding, PsmAddress *adjacentAddr)
+		uint16_t fromTimeMs, time_t toTime, uint16_t toTimeMs,
+		int *isPreceding, PsmAddress *adjacentAddr)
 {
 	PsmPartition	ionwm = getIonwm();
 	PsmAddress	cxelt;
@@ -686,7 +686,7 @@ static IonCXref	*findAdjacentContact(IonVdb *vdb, uint32_t regionNbr,
 		/*	Check if existing contact ends when new one begins.	*/
 
 		if (ionCompareTimestamp(cxref->toTime, cxref->toTimeMs,
-				fromTime, fromTimeMs) == 0)
+				    fromTime, fromTimeMs) == 0)
 		{
 #if DEBUG_RFX
 			printf("[RFX]   -> Found PRECEDING adjacent contact (ends at %ld)\n", cxref->toTime);
@@ -703,7 +703,7 @@ static IonCXref	*findAdjacentContact(IonVdb *vdb, uint32_t regionNbr,
 		/*	Check if existing contact begins when new one ends.	*/
 
 		if (ionCompareTimestamp(cxref->fromTime, cxref->fromTimeMs,
-				toTime, toTimeMs) == 0)
+				    toTime, toTimeMs) == 0)
 		{
 #if DEBUG_RFX
 			printf("[RFX]   -> Found FOLLOWING adjacent contact (starts at %ld)\n", cxref->fromTime);
@@ -731,8 +731,8 @@ static IonCXref	*findAdjacentContact(IonVdb *vdb, uint32_t regionNbr,
  *	and recreate them with the exact boundary time.			*/
 
 static int	updateAdjacentStopEvents(IonVdb *vdb, IonCXref *precedingCxref,
-			PsmAddress precedingCxaddr, time_t boundaryTime,
-			uint16_t boundaryTimeMs)
+		PsmAddress precedingCxaddr, time_t boundaryTime,
+		uint16_t boundaryTimeMs)
 {
 	PsmPartition	ionwm = getIonwm();
 	IonEvent	oldEvent;
@@ -841,8 +841,8 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 	PsmAddress	cxelt;
 	PsmAddress	addr;
 	IonEvent	*event;
-	time_t		currentTime;
-	uint16_t	currentTimeMs;
+	time_t		 currentTime;
+	uint16_t	 currentTimeMs;
 
 	getCtimeMs(&currentTime, &currentTimeMs);
 
@@ -916,7 +916,8 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 
 		adjacentContact = findAdjacentContact(vdb, cxref->regionNbr,
 				cxref->fromFqnn, cxref->toFqnn,
-				cxref->fromTime, cxref->fromTimeMs, cxref->toTime,
+				cxref->fromTime,
+				cxref->fromTimeMs, cxref->toTime,
 				cxref->toTimeMs, &isPreceding,
 				&adjacentCxaddr);
 
@@ -948,10 +949,12 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 			}
 			else
 			{
-				ionShiftTimestamp(cxref->fromTime, cxref->fromTimeMs,
+				ionShiftTimestamp(cxref->fromTime,
+						cxref->fromTimeMs,
 						(long) iondb.maxClockError,
 						(int) iondb.maxClockErrorMillis,
-						&cxref->startXmit, &cxref->startXmitMs);
+						&cxref->startXmit,
+						&cxref->startXmitMs);
 			}
 
 			if (adjacentContact && !isPreceding)
@@ -974,7 +977,8 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 				ionShiftTimestamp(cxref->toTime, cxref->toTimeMs,
 						-(long) iondb.maxClockError,
 						-(int) iondb.maxClockErrorMillis,
-						&cxref->stopXmit, &cxref->stopXmitMs);
+						&cxref->stopXmit,
+						&cxref->stopXmitMs);
 			}
 		}
 
@@ -1001,10 +1005,12 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 			}
 			else
 			{
-				ionShiftTimestamp(cxref->fromTime, cxref->fromTimeMs,
+				ionShiftTimestamp(cxref->fromTime,
+						cxref->fromTimeMs,
 						(long) iondb.maxClockError,
 						(int) iondb.maxClockErrorMillis,
-						&cxref->startFire, &cxref->startFireMs);
+						&cxref->startFire,
+						&cxref->startFireMs);
 			}
 
 			if (adjacentContact && !isPreceding)
@@ -1019,7 +1025,8 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 				ionShiftTimestamp(cxref->toTime, cxref->toTimeMs,
 						-(long) iondb.maxClockError,
 						-(int) iondb.maxClockErrorMillis,
-						&cxref->stopFire, &cxref->stopFireMs);
+						&cxref->stopFire,
+						&cxref->stopFireMs);
 			}
 		}
 		else	/*	Not a transmission to the local node.	*/
@@ -1038,7 +1045,8 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 			printf("[RFX] Calling updateAdjacentStopEvents for preceding contact\n");
 #endif
 			if (updateAdjacentStopEvents(vdb, adjacentContact,
-					adjacentCxaddr, cxref->fromTime, cxref->fromTimeMs) < 0)
+					    adjacentCxaddr, cxref->fromTime,
+					    cxref->fromTimeMs) < 0)
 			{
 				psm_free(ionwm, cxaddr);
 				return 0;
@@ -1162,9 +1170,9 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 		}
 	}
 
-	if (cxref->type != CtRegistration
-	&& ionCompareTimestamp(cxref->toTime, cxref->toTimeMs,
-			currentTime, currentTimeMs) > 0)
+	if (cxref->type != CtRegistration &&
+			ionCompareTimestamp(cxref->toTime, cxref->toTimeMs,
+					currentTime, currentTimeMs) > 0)
 	{
 		/*	Affects routes.					*/
 
@@ -1175,8 +1183,8 @@ static PsmAddress	insertCXref(IonCXref *cxref)
 }
 
 static void	insertContact(int regionIdx, IonDB *iondb, SdrObject iondbObj,
-			time_t fromTime, uint16_t fromTimeMs, time_t toTime,
-			uint16_t toTimeMs, uvast fromFqnn,
+		time_t fromTime, uint16_t fromTimeMs, time_t toTime,
+		uint16_t toTimeMs, uvast fromFqnn,
 			uvast toFqnn, size_t xmitRate, float confidence,
 			ContactType contactType, PsmAddress *cxaddr)
 {
@@ -1200,8 +1208,10 @@ static void	insertContact(int regionIdx, IonDB *iondb, SdrObject iondbObj,
 	contact.xmitRate = xmitRate;
 	contact.confidence = confidence;
 	contact.type = contactType;
-	volume = xmitRate * ((toTime - fromTime)
-			+ (((double) toTimeMs - fromTimeMs) / 1000.0));
+	volume = xmitRate *
+			((toTime - fromTime) +
+					(((double) toTimeMs - fromTimeMs) /
+							1000.0));
 	contact.mtv[0] = volume;		/*	Bulk.		*/
 	contact.mtv[1] = volume;		/*	Standard.	*/
 	contact.mtv[2] = volume;		/*	Expedited.	*/
@@ -1240,8 +1250,8 @@ static void	deleteContact(PsmAddress cxaddr)
 	Sdr		sdr = getIonsdr();
 	PsmPartition	ionwm = getIonwm();
 	IonVdb		*vdb = getIonVdb();
-	time_t		currentTime;
-	uint16_t	currentTimeMs;
+	time_t		 currentTime;
+	uint16_t	 currentTimeMs;
 	IonCXref	*cxref;
 	SdrObject	obj;
 	IonEvent	event;
@@ -1343,10 +1353,10 @@ static void	deleteContact(PsmAddress cxaddr)
 	 *	DON'T zero rates - let the IonStop events handle it.
 	 *	This prevents interference with adjacent contacts.	*/
 
-	if (ionCompareTimestamp(currentTime, currentTimeMs,
-			cxref->startXmit, cxref->startXmitMs) >= 0
-	&& ionCompareTimestamp(currentTime, currentTimeMs,
-			cxref->stopXmit, cxref->stopXmitMs) < 0)
+	if (ionCompareTimestamp(currentTime, currentTimeMs, cxref->startXmit,
+			    cxref->startXmitMs) >= 0 &&
+			ionCompareTimestamp(currentTime, currentTimeMs,
+					cxref->stopXmit, cxref->stopXmitMs) < 0)
 	{
 		neighbor = findNeighbor(vdb, cxref->toFqnn, &nextElt);
 		if (neighbor)
@@ -1359,10 +1369,10 @@ static void	deleteContact(PsmAddress cxaddr)
 		}
 	}
 
-	if (ionCompareTimestamp(currentTime, currentTimeMs,
-			cxref->startFire, cxref->startFireMs) >= 0
-	&& ionCompareTimestamp(currentTime, currentTimeMs,
-			cxref->stopFire, cxref->stopFireMs) < 0)
+	if (ionCompareTimestamp(currentTime, currentTimeMs, cxref->startFire,
+			    cxref->startFireMs) >= 0 &&
+			ionCompareTimestamp(currentTime, currentTimeMs,
+					cxref->stopFire, cxref->stopFireMs) < 0)
 	{
 		neighbor = findNeighbor(vdb, cxref->fromFqnn, &nextElt);
 		if (neighbor)
@@ -1375,10 +1385,10 @@ static void	deleteContact(PsmAddress cxaddr)
 		}
 	}
 
-	if (ionCompareTimestamp(currentTime, currentTimeMs,
-			cxref->startRecv, cxref->startRecvMs) >= 0
-	&& ionCompareTimestamp(currentTime, currentTimeMs,
-			cxref->stopRecv, cxref->stopRecvMs) < 0)
+	if (ionCompareTimestamp(currentTime, currentTimeMs, cxref->startRecv,
+			    cxref->startRecvMs) >= 0 &&
+			ionCompareTimestamp(currentTime, currentTimeMs,
+					cxref->stopRecv, cxref->stopRecvMs) < 0)
 	{
 		neighbor = findNeighbor(vdb, cxref->fromFqnn, &nextElt);
 		if (neighbor)
@@ -1414,9 +1424,9 @@ static void	deleteContact(PsmAddress cxaddr)
 
 	/*	Delete contact from index.				*/
 
-	if (cxref->type != CtRegistration
-	&& ionCompareTimestamp(cxref->toTime, cxref->toTimeMs,
-			currentTime, currentTimeMs) > 0)
+	if (cxref->type != CtRegistration &&
+			ionCompareTimestamp(cxref->toTime, cxref->toTimeMs,
+					currentTime, currentTimeMs) > 0)
 	{
 		/*	Affects routes.					*/
 
@@ -1829,12 +1839,11 @@ int	rfx_insert_contact(uint32_t regionNbr, time_t fromTime, time_t toTime,
 		uvast fromFqnn, uvast toFqnn, size_t xmitRate, float confidence,
 		PsmAddress *cxaddr, int announce)
 {
-	return rfx_insert_contact_ms(regionNbr, fromTime, 0, toTime, 0,
-			fromFqnn, toFqnn, xmitRate, confidence, cxaddr,
-			announce);
+	return rfx_insert_contact_ms(regionNbr, fromTime, 0, toTime, 0, fromFqnn,
+			toFqnn, xmitRate, confidence, cxaddr, announce);
 }
 
-int	rfx_insert_contact_ms(uint32_t regionNbr, time_t fromTime,
+int rfx_insert_contact_ms(uint32_t regionNbr, time_t fromTime,
 		uint16_t fromTimeMs, time_t toTime, uint16_t toTimeMs,
 		uvast fromFqnn, uvast toFqnn, size_t xmitRate, float confidence,
 		PsmAddress *cxaddr, int announce)
@@ -1927,8 +1936,9 @@ between 0.0 and 1.0.");
 			return 5;
 		}
 
-		if (ionCompareTimestamp(fromTime, fromTimeMs, toTime, toTimeMs) == 0)
-					/*	Predicted.		*/
+		if (ionCompareTimestamp(fromTime, fromTimeMs, toTime,
+				    toTimeMs) == 0)
+		/*	Predicted.		*/
 		{
 			CHKZERO(fromFqnn != ownFqnn && toFqnn != ownFqnn);
 			getCtimeMs(&fromTime, &fromTimeMs); /* Now. */
@@ -1937,7 +1947,7 @@ between 0.0 and 1.0.");
 		else			/*	Scheduled.		*/
 		{
 			if (ionCompareTimestamp(toTime, toTimeMs, fromTime,
-					fromTimeMs) < 0)
+					    fromTimeMs) < 0)
 			{
 				writeMemo("[?] Can't insert contact, To time \
 must be later than From time.");
@@ -2058,7 +2068,8 @@ hypothetical contact, as that contact is now discovered.");
 					/*	Replace this one.	*/
 
 					if (rfx_remove_contact_ms(cxref->regionNbr,
-							&cxref->fromTime, cxref->fromTimeMs,
+							    &cxref->fromTime,
+							    cxref->fromTimeMs,
 							cxref->fromFqnn,
 							cxref->toFqnn, 0) < 0)
 					{
@@ -2088,7 +2099,7 @@ hypothetical contact, as that contact is now discovered.");
 		/*	New contact is scheduled or predicted.		*/
 
 		if (ionCompareTimestamp(cxref->fromTime, cxref->fromTimeMs,
-				toTime, toTimeMs) > 0)	/*	Future contact.	*/
+				    toTime, toTimeMs) > 0) /*	Future contact.	*/
 		{
 			/*	No more potential overlaps.		*/
 
@@ -2096,7 +2107,7 @@ hypothetical contact, as that contact is now discovered.");
 		}
 
 		if (ionCompareTimestamp(cxref->toTime, cxref->toTimeMs,
-				fromTime, fromTimeMs) < 0)
+				    fromTime, fromTimeMs) < 0)
 		{
 			/*	Prior contact, no overlap.		*/
 
@@ -2107,9 +2118,10 @@ hypothetical contact, as that contact is now discovered.");
 		/*	Check for exact adjacency (allowed).		*/
 
 		if (ionCompareTimestamp(cxref->toTime, cxref->toTimeMs,
-				fromTime, fromTimeMs) == 0
-			|| ionCompareTimestamp(cxref->fromTime, cxref->fromTimeMs,
-				toTime, toTimeMs) == 0)
+				    fromTime, fromTimeMs) == 0 ||
+				ionCompareTimestamp(cxref->fromTime,
+						cxref->fromTimeMs, toTime,
+						toTimeMs) == 0)
 		{
 			/*	Contacts are exactly adjacent, which
 			 *	is permitted.  Not an overlap.		*/
@@ -2130,7 +2142,8 @@ hypothetical contact, as that contact is now discovered.");
 			 *	contact is overridden.			*/
 
 			if (rfx_remove_contact_ms(cxref->regionNbr,
-					&cxref->fromTime, cxref->fromTimeMs, cxref->fromFqnn,
+					    &cxref->fromTime, cxref->fromTimeMs,
+					    cxref->fromFqnn,
 					cxref->toFqnn, 0) < 0)
 			{
 				sdr_cancel_xn(sdr);
@@ -2181,8 +2194,8 @@ hypothetical contact, as that contact is now discovered.");
 	registerInRegion(regionNbr, fromFqnn, &iondb, iondbObj, announce);
 	registerInRegion(regionNbr, toFqnn, &iondb, iondbObj, announce);
 	regionIdx = ionPickRegion(regionNbr);
-	insertContact(regionIdx, &iondb, iondbObj, fromTime, fromTimeMs,
-			toTime, toTimeMs, fromFqnn,
+	insertContact(regionIdx, &iondb, iondbObj, fromTime, fromTimeMs, toTime,
+			toTimeMs, fromFqnn,
 			toFqnn, xmitRate, confidence, contactType, cxaddr);
 
 	/*	Notify other nodes in the region if necessary.		*/
@@ -2207,8 +2220,7 @@ char	*rfx_print_contact(PsmAddress cxaddr, char *buffer)
 	contact = (IonCXref *) psp(getIonwm(), cxaddr);
 	writeTimestampUTCMs(contact->fromTime, contact->fromTimeMs,
 			fromTimeBuffer);
-	writeTimestampUTCMs(contact->toTime, contact->toTimeMs,
-			toTimeBuffer);
+	writeTimestampUTCMs(contact->toTime, contact->toTimeMs, toTimeBuffer);
 	isprintf(buffer, RFX_NOTE_LEN, "From %20s to %20s the xmit rate from "
 			"node " UVAST_FIELDSPEC " to node " UVAST_FIELDSPEC " "
 			"is %10zu bytes/sec, confidence %f.", fromTimeBuffer,
@@ -2217,15 +2229,15 @@ char	*rfx_print_contact(PsmAddress cxaddr, char *buffer)
 	return buffer;
 }
 
-int	rfx_revise_contact_ms(uint32_t regionNbr, time_t fromTime,
+int rfx_revise_contact_ms(uint32_t regionNbr, time_t fromTime,
 		uint16_t fromTimeMs, uvast fromFqnn, uvast toFqnn,
 		size_t xmitRate, float confidence, int announce)
 {
 	Sdr		sdr = getIonsdr();
 	PsmPartition	ionwm = getIonwm();
 	IonVdb		*vdb = getIonVdb();
-	time_t		currentTime;
-	uint16_t	currentTimeMs;
+	time_t		 currentTime;
+	uint16_t	 currentTimeMs;
 	IonCXref	arg;
 	PsmAddress	cxelt;
 	PsmAddress	nextElt;
@@ -2287,9 +2299,9 @@ int	rfx_revise_contact_ms(uint32_t regionNbr, time_t fromTime,
 	/*	Apply to current state of affected neighbor, if any.	*/
 
 	if (ionCompareTimestamp(currentTime, currentTimeMs, cxref->startXmit,
-			cxref->startXmitMs) >= 0
-	&& ionCompareTimestamp(currentTime, currentTimeMs, cxref->stopXmit,
-			cxref->stopXmitMs) <= 0)
+			    cxref->startXmitMs) >= 0 &&
+			ionCompareTimestamp(currentTime, currentTimeMs,
+					cxref->stopXmit, cxref->stopXmitMs) <= 0)
 	{
 		neighbor = findNeighbor(vdb, cxref->toFqnn, &nextElt);
 		if (neighbor)
@@ -2299,9 +2311,9 @@ int	rfx_revise_contact_ms(uint32_t regionNbr, time_t fromTime,
 	}
 
 	if (ionCompareTimestamp(currentTime, currentTimeMs, cxref->startFire,
-			cxref->startFireMs) >= 0
-	&& ionCompareTimestamp(currentTime, currentTimeMs, cxref->stopFire,
-			cxref->stopFireMs) <= 0)
+			    cxref->startFireMs) >= 0 &&
+			ionCompareTimestamp(currentTime, currentTimeMs,
+					cxref->stopFire, cxref->stopFireMs) <= 0)
 	{
 		neighbor = findNeighbor(vdb, cxref->fromFqnn, &nextElt);
 		if (neighbor)
@@ -2311,9 +2323,9 @@ int	rfx_revise_contact_ms(uint32_t regionNbr, time_t fromTime,
 	}
 
 	if (ionCompareTimestamp(currentTime, currentTimeMs, cxref->startRecv,
-			cxref->startRecvMs) >= 0
-	&& ionCompareTimestamp(currentTime, currentTimeMs, cxref->stopRecv,
-			cxref->stopRecvMs) <= 0)
+			    cxref->startRecvMs) >= 0 &&
+			ionCompareTimestamp(currentTime, currentTimeMs,
+					cxref->stopRecv, cxref->stopRecvMs) <= 0)
 	{
 		neighbor = findNeighbor(vdb, cxref->fromFqnn, &nextElt);
 		if (neighbor)
@@ -2350,11 +2362,11 @@ int	rfx_revise_contact_ms(uint32_t regionNbr, time_t fromTime,
 	return 0;
 }
 
-int	rfx_revise_contact(uint32_t regionNbr, time_t fromTime, uvast fromFqnn,
+int rfx_revise_contact(uint32_t regionNbr, time_t fromTime, uvast fromFqnn,
 		uvast toFqnn, size_t xmitRate, float confidence, int announce)
 {
-	return rfx_revise_contact_ms(regionNbr, fromTime, 0, fromFqnn,
-			toFqnn, xmitRate, confidence, announce);
+	return rfx_revise_contact_ms(regionNbr, fromTime, 0, fromFqnn, toFqnn,
+			xmitRate, confidence, announce);
 }
 
 static void	removeAllContacts(uint32_t regionNbr, uvast fromFqnn,
@@ -2565,7 +2577,7 @@ static void	unregisterFromRegion(uvast fromFqnn, IonCXref *cxref,
 }
 
 static void	removeOneContact(uint32_t regionNbr, time_t fromTime,
-			uint16_t fromTimeMs, uvast fromFqnn, uvast toFqnn, int announce)
+		uint16_t fromTimeMs, uvast fromFqnn, uvast toFqnn, int announce)
 {
 	PsmPartition	ionwm = getIonwm();
 	IonVdb 		*vdb = getIonVdb();
@@ -2613,7 +2625,7 @@ static void	removeOneContact(uint32_t regionNbr, time_t fromTime,
 	}
 }
 
-int	rfx_remove_contact_ms(uint32_t regionNbr, time_t *fromTime,
+int rfx_remove_contact_ms(uint32_t regionNbr, time_t *fromTime,
 		uint16_t fromTimeMs, uvast fromFqnn, uvast toFqnn, int announce)
 {
 	Sdr	sdr = getIonsdr();
@@ -2650,11 +2662,11 @@ int	rfx_remove_contact_ms(uint32_t regionNbr, time_t *fromTime,
 	return 0;
 }
 
-int	rfx_remove_contact(uint32_t regionNbr, time_t *fromTime, uvast fromFqnn,
+int rfx_remove_contact(uint32_t regionNbr, time_t *fromTime, uvast fromFqnn,
 		uvast toFqnn, int announce)
 {
-	return rfx_remove_contact_ms(regionNbr, fromTime, 0, fromFqnn,
-			toFqnn, announce);
+	return rfx_remove_contact_ms(regionNbr, fromTime, 0, fromFqnn, toFqnn,
+			announce);
 }
 
 void	rfx_brief_contacts(uint32_t regionNbr)
@@ -2722,9 +2734,9 @@ void	rfx_brief_contacts(uint32_t regionNbr)
 		}
 
 		writeTimestampUTCMs(contact->fromTime, contact->fromTimeMs,
-			fromTimeBuffer);
+				fromTimeBuffer);
 		writeTimestampUTCMs(contact->toTime, contact->toTimeMs,
-			toTimeBuffer);
+				toTimeBuffer);
 		isprintf(buffer, sizeof buffer, "a contact %20s %20s "
 				UVAST_FIELDSPEC " " UVAST_FIELDSPEC " %zu %f\n",
 				fromTimeBuffer, toTimeBuffer,
@@ -2761,9 +2773,9 @@ void	rfx_brief_contacts(uint32_t regionNbr)
 		}
 
 		writeTimestampUTCMs(contact->fromTime, contact->fromTimeMs,
-			fromTimeBuffer);
+				fromTimeBuffer);
 		writeTimestampUTCMs(contact->toTime, contact->toTimeMs,
-			toTimeBuffer);
+				toTimeBuffer);
 		isprintf(buffer, sizeof buffer, "a contact %20s %20s "
 				UVAST_FIELDSPEC " " UVAST_FIELDSPEC " %zu %f\n",
 				fromTimeBuffer, toTimeBuffer,
@@ -2790,8 +2802,8 @@ void	rfx_contact_state(uvast fqnn, size_t *secRemaining, size_t *xmitRate)
 	uint32_t	regionNbr;
 	PsmPartition	ionwm = getIonwm();
 	IonVdb		*ionvdb = getIonVdb();
-	time_t		currentTime;
-	uint16_t	currentTimeMs;
+	time_t		   currentTime;
+	uint16_t	   currentTimeMs;
 	IonCXref	arg;
 	PsmAddress	elt;
 	IonCXref	*contact;
@@ -2828,7 +2840,7 @@ void	rfx_contact_state(uvast fqnn, size_t *secRemaining, size_t *xmitRate)
 		}
 
 		if (ionCompareTimestamp(contact->toTime, contact->toTimeMs,
-				currentTime, currentTimeMs) <= 0)
+				    currentTime, currentTimeMs) <= 0)
 		{
 			continue;	/*	Contact already ended.	*/
 		}
@@ -2840,14 +2852,15 @@ void	rfx_contact_state(uvast fqnn, size_t *secRemaining, size_t *xmitRate)
 
 		candidateContacts++;
 		if (ionCompareTimestamp(contact->fromTime, contact->fromTimeMs,
-				currentTime, currentTimeMs) > 0)
+				    currentTime, currentTimeMs) > 0)
 		{
 			break;		/*	Not current contact.	*/
 		}
 
-		remainingMillis = ((unsigned long long)
-				(contact->toTime - currentTime)) * 1000
-				+ contact->toTimeMs - currentTimeMs;
+		remainingMillis = ((unsigned long long) (contact->toTime -
+						  currentTime)) *
+						1000 +
+				contact->toTimeMs - currentTimeMs;
 		*secRemaining = (size_t) ((remainingMillis + 999) / 1000);
 		*xmitRate = contact->xmitRate;
 		return;
@@ -3065,11 +3078,11 @@ int	rfx_insert_range(time_t fromTime, time_t toTime, uvast fromFqnn,
 		uvast toFqnn, unsigned int owlt, PsmAddress *rxaddr,
 		int announce)
 {
-	return rfx_insert_range_ms(fromTime, toTime, fromFqnn, toFqnn,
-			owlt, 0, rxaddr, announce);
+	return rfx_insert_range_ms(fromTime, toTime, fromFqnn, toFqnn, owlt, 0,
+			rxaddr, announce);
 }
 
-int	rfx_insert_range_ms(time_t fromTime, time_t toTime, uvast fromFqnn,
+int rfx_insert_range_ms(time_t fromTime, time_t toTime, uvast fromFqnn,
 		uvast toFqnn, unsigned int owlt, uint16_t owltMillis,
 		PsmAddress *rxaddr, int announce)
 {
@@ -3179,8 +3192,7 @@ int	rfx_insert_range_ms(time_t fromTime, time_t toTime, uvast fromFqnn,
         				"from %lld,"
 					UVAST_FIELDSPEC "->" UVAST_FIELDSPEC,
         				(long long)fromTime, fromFqnn, toFqnn);
-			if (rxref->owlt == owlt
-			&& rxref->owltMillis == owltMillis)
+			if (rxref->owlt == owlt && rxref->owltMillis == owltMillis)
 			{
 				writeMemoNote("[?] This range is already \
 asserted", rangeIdString);
@@ -3578,16 +3590,20 @@ void	rfx_brief_ranges(void)
 		writeTimestampUTC(range->toTime, toTimeBuffer);
 		if (range->owltMillis == 0)
 		{
-			isprintf(buffer, sizeof buffer, "a range %20s %20s "
-UVAST_FIELDSPEC " " UVAST_FIELDSPEC " %u\n", fromTimeBuffer,
-					toTimeBuffer, range->fromFqnn, range->toFqnn,
+			isprintf(buffer, sizeof buffer,
+					"a range %20s %20s " UVAST_FIELDSPEC
+					" " UVAST_FIELDSPEC " %u\n",
+					fromTimeBuffer, toTimeBuffer,
+					range->fromFqnn, range->toFqnn,
 					range->owlt);
 		}
 		else
 		{
-			isprintf(buffer, sizeof buffer, "a range %20s %20s "
-UVAST_FIELDSPEC " " UVAST_FIELDSPEC " %u.%03u\n", fromTimeBuffer,
-					toTimeBuffer, range->fromFqnn, range->toFqnn,
+			isprintf(buffer, sizeof buffer,
+					"a range %20s %20s " UVAST_FIELDSPEC
+					" " UVAST_FIELDSPEC " %u.%03u\n",
+					fromTimeBuffer, toTimeBuffer,
+					range->fromFqnn, range->toFqnn,
 					range->owlt, range->owltMillis);
 		}
 		textLen = strlen(buffer);

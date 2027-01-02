@@ -298,7 +298,7 @@ typedef struct
 	SdrObject	alarmScript;	/* Congestion alarm. */
 	time_t		horizon;	/*	On congestion forecast.	*/
 	int		deltaFromUTC;	/*	Whole seconds.		*/
-	int16_t		deltaFromUTCMillis;	/* Signed remainder, -999 to 999 ms. */
+	int16_t deltaFromUTCMillis;	/* Signed remainder, -999 to 999 ms. */
 	int		maxClockError;	/*	In seconds.		*/
 	uint16_t	maxClockErrorMillis;	/* Fractional part, 0-999 ms. */
 	char		clockIsSynchronized;	/*	Boolean.	*/
@@ -394,8 +394,8 @@ typedef struct
 	PsmAddress	node;		/*	Points to IonNode.	*/
 	size_t		owltOutbound;	/*	In seconds.		*/
 	size_t		owltInbound;	/*	In seconds.		*/
-	uint16_t	owltOutboundMillis;	/* Fractional part, 0-999 ms. */
-	uint16_t	owltInboundMillis;	/* Fractional part, 0-999 ms. */
+	uint16_t	owltOutboundMillis; /* Fractional part, 0-999 ms. */
+	uint16_t	owltInboundMillis;  /* Fractional part, 0-999 ms. */
 	Throttle	xmitThrottle;	/*	For rate control.	*/
 } IonNeighbor;
 
@@ -493,7 +493,7 @@ typedef struct
 {
 	int		clockPid;	/*	For stopping rfxclock.	*/
 	int		deltaFromUTC;	/*	Whole seconds.		*/
-	int16_t		deltaFromUTCMillis;	/* Signed remainder, -999 to 999 ms. */
+	int16_t deltaFromUTCMillis;	/* Signed remainder, -999 to 999 ms. */
 	time_t		refTime;	/*	As set by ionadmin.	*/
 	struct timeval	lastEditTime;	/*	Add/del contacts/ranges	*/
 	PsmAddress	nodes;		/*	SM RB tree: IonNode	*/
@@ -628,11 +628,10 @@ extern void		stopIonMemTrace(int verbose);
 	time, the number of seconds elapsed since 00:00 1 January
 	1970 UTC.							*/
 
-#define	TIMESTAMPBUFSZ	24
+#define TIMESTAMPBUFSZ 24
 
 extern int		setDeltaFromUTC(int newDelta);
-extern int		setDeltaFromUTCMs(int newDelta,
-					int16_t newDeltaMillis);
+extern int		setDeltaFromUTCMs(int newDelta, int16_t newDeltaMillis);
 extern time_t		getCtime(void);	/*	Unix 1970 epoch time.	*/
 extern void		getCtimeMs(time_t *seconds, uint16_t *milliseconds);
 extern int		ionClockIsSynchronized(void);
@@ -641,25 +640,19 @@ extern time_t		readTimestampLocal(char *timestampBuffer,
 					time_t referenceTime);
 extern time_t		readTimestampUTC(char *timestampBuffer,
 					time_t referenceTime);
-extern int		readTimestampUTCMs(char *timestampBuffer,
-					time_t referenceTime, time_t *seconds,
-					uint16_t *milliseconds);
+extern int readTimestampUTCMs(char *timestampBuffer, time_t referenceTime,
+		time_t *seconds, uint16_t *milliseconds);
 extern void		writeTimestampLocal(time_t timestamp,
 					char *timestampBuffer);
 extern void		writeTimestampUTC(time_t timestamp,
 					char *timestampBuffer);
-extern void		writeTimestampUTCMs(time_t timestamp,
-					uint16_t milliseconds,
-					char *timestampBuffer);
-extern int		ionCompareTimestamp(time_t firstSeconds,
-					uint16_t firstMilliseconds,
-					time_t secondSeconds,
-					uint16_t secondMilliseconds);
-extern void		ionShiftTimestamp(time_t baseSeconds,
-					uint16_t baseMilliseconds,
-					long deltaSeconds, int deltaMilliseconds,
-					time_t *resultSeconds,
-					uint16_t *resultMilliseconds);
+extern void writeTimestampUTCMs(time_t timestamp, uint16_t milliseconds,
+		char *timestampBuffer);
+extern int  ionCompareTimestamp(time_t firstSeconds, uint16_t firstMilliseconds,
+		 time_t secondSeconds, uint16_t secondMilliseconds);
+extern void ionShiftTimestamp(time_t baseSeconds, uint16_t baseMilliseconds,
+		long deltaSeconds, int deltaMilliseconds, time_t *resultSeconds,
+		uint16_t *resultMilliseconds);
 extern time_t		ionReferenceTime(time_t *newValue);
 
 #define extractSdnv(into, from, remnant) \
