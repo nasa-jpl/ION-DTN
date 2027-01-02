@@ -61,7 +61,7 @@ static int	run_ltpdriver(uvast destEngineId, int clientId,
 		randomSduLength = 1;
 	}
 
-	aduFile = iopen("ltpdriverSduFile", O_WRONLY | O_CREAT, 0666);
+	aduFile = open("ltpdriverSduFile", O_WRONLY | O_CREAT, 0666);
 	if (aduFile < 0)
 	{
 		putSysErrmsg("Can't create ADU file", NULL);

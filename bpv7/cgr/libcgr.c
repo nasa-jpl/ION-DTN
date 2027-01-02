@@ -63,6 +63,8 @@ typedef struct
 	unsigned int	hopCount;
 	int		visited;	/*	Boolean.		*/
 	int		suppressed;	/*	Boolean.		*/
+	int		heapIndex;	/*	Slot in frontier heap, -1 if none.*/
+	uvast		generation;	/*	Search that last reset this.	*/
 } CgrContactNote;	/*	IonCXref routingObject is one of these.	*/
 
 /*		Functions for managing the CGR database.		*/
@@ -629,6 +631,29 @@ CgrVdb	*cgr_get_vdb(void)
 		return NULL;
 	}
 
+#if !UNIBO_CGR
+	/* Clear stale work-area generation stamps left by any prior vdb. */
+
+	{
+		IonVdb *ionvdb = getIonVdb();
+		IonCXref *contact;
+		CgrContactNote *work;
+
+		for (elt = sm_rbt_first(ionwm, ionvdb->contactIndex); elt;
+				elt = sm_rbt_next(ionwm, elt))
+		{
+			contact = (IonCXref *) psp(ionwm,
+					sm_rbt_data(ionwm, elt));
+			if (contact->routingObject)
+			{
+				work = (CgrContactNote *) psp(ionwm,
+						contact->routingObject);
+				work->generation = 0;
+			}
+		}
+	}
+#endif
+
 	sdr_exit_xn(sdr);
 	return vdb;
 }
@@ -689,6 +714,11 @@ static int	getApplicableRange(IonCXref *contact, double *owlt)
 	return -1;
 }
 
+/*	Current Dijkstra search generation, cached from the CgrVdb by
+ *	clearWorkAreas (which always runs before any getWorkArea in a search).	*/
+
+static uvast	_cgrCurrentGen = 0;
+
 static CgrContactNote	*getWorkArea(PsmPartition ionwm, IonCXref *contact)
 {
 	CgrContactNote	*work;
@@ -704,42 +734,125 @@ static CgrContactNote	*getWorkArea(PsmPartition ionwm, IonCXref *contact)
 
 		work = (CgrContactNote *) psp(ionwm, contact->routingObject);
 		memset((char *) work, 0, sizeof(CgrContactNote));
+		work->heapIndex = -1;	/*	Not in the frontier heap.	*/
 	}
 	else
 	{
 		work = (CgrContactNote *) psp(ionwm, contact->routingObject);
 	}
 
+	/*	Lazily reset a work area left over from an earlier search
+	 *	(or a freshly allocated one, generation 0) on first access
+	 *	this search -- replacing clearWorkAreas' full sweep.	*/
+
+	if (work->generation != _cgrCurrentGen)
+	{
+		work->predecessor = NULL;
+		work->arrivalTime = MAX_TIME;
+		work->hopCount = 0;
+		work->visited = 0;
+		work->suppressed = 0;
+		work->heapIndex = -1;	/*	Not in frontier heap.		*/
+		work->generation = _cgrCurrentGen;
+	}
+
 	return work;
 }
+
+/*	ENABLE_CGR_BENCH (configure --enable-cgr-bench): opt-in cost breakdown of
+ *	one route computation.  Times the leaf phases -- clearWorkAreas, the
+ *	Dijkstra (computeDistanceToTerminus), and volume/selection (computePBAT)
+ *	-- and counts Yen spurs.  Single-threaded; the phases never nest, so one
+ *	file-scope start stamp suffices.  No effect on a normal build.		*/
+
+#ifdef ENABLE_CGR_BENCH
+#include <stdio.h>
+static long	_cgrb_t0;
+static long	_cgrb_cwa_us, _cgrb_dij_us, _cgrb_pbat_us;
+static int	_cgrb_cwa_n, _cgrb_dij_n, _cgrb_pbat_n, _cgrb_yen_n;
+
+static long	_cgrb_now(void)
+{
+	struct timeval	t;
+
+	getCurrentTime(&t);
+	return ((long) t.tv_sec) * 1000000L + t.tv_usec;
+}
+
+static void	cgr_bench_reset(void)
+{
+	_cgrb_cwa_us = _cgrb_dij_us = _cgrb_pbat_us = 0;
+	_cgrb_cwa_n = _cgrb_dij_n = _cgrb_pbat_n = _cgrb_yen_n = 0;
+}
+
+static void	cgr_bench_dump(void)
+{
+	long	enum_us = _cgrb_cwa_us + _cgrb_dij_us;
+	long	total = enum_us + _cgrb_pbat_us;
+
+	fprintf(stderr, "[CGR-BENCH] total=%ld us | ENUM=%ld us "
+		"(clearWorkAreas=%ld us/%d, dijkstra=%ld us/%d) | "
+		"SELECT pbat=%ld us/%d | yenSpurs=%d\n",
+		total, enum_us, _cgrb_cwa_us, _cgrb_cwa_n, _cgrb_dij_us,
+		_cgrb_dij_n, _cgrb_pbat_us, _cgrb_pbat_n, _cgrb_yen_n);
+}
+
+#define	CGRB_START	(_cgrb_t0 = _cgrb_now())
+#define	CGRB_ADD(us, n)	do { (us) += _cgrb_now() - _cgrb_t0; (n)++; } while (0)
+#define	CGRB_YEN()	(_cgrb_yen_n++)
+#else
+#define	cgr_bench_reset()	((void) 0)
+#define	cgr_bench_dump()	((void) 0)
+#define	CGRB_START	((void) 0)
+#define	CGRB_ADD(us, n)	((void) 0)
+#define	CGRB_YEN()	((void) 0)
+#endif
 
 static int	clearWorkAreas(IonCXref *rootContact)
 {
 	PsmPartition	ionwm = getIonwm();
-	IonVdb		*ionvdb = getIonVdb();
-	PsmAddress	elt;
-	IonCXref	*contact;
+	CgrVdb		*cgrvdb = cgr_get_vdb();
 	CgrContactNote	*work;
 
-	for (elt = sm_rbt_first(ionwm, ionvdb->contactIndex); elt;
-			elt = sm_rbt_next(ionwm, elt))
+	CGRB_START;
+
+	/*	Begin a new search generation.  Every contact's work area
+	 *	is now stale and will be reset lazily on first access, so
+	 *	no full sweep of the contact index is needed.		*/
+
+	CHKERR(cgrvdb);
+	cgrvdb->generation++;
+	_cgrCurrentGen = cgrvdb->generation;
+
+	/*	A spur waypoint root keeps its arrival time and hop count
+	 *	from the prior search; stamp it current (resetting only the
+	 *	rest) so the lazy reset does not wipe those values.	*/
+
+	if (rootContact != NULL)
 	{
-		contact = (IonCXref *) psp(ionwm, sm_rbt_data(ionwm, elt));
-		CHKERR(work = getWorkArea(ionwm, contact));
+		if (rootContact->routingObject == 0)
+		{
+			rootContact->routingObject = psm_zalloc(ionwm,
+					sizeof(CgrContactNote));
+			CHKERR(rootContact->routingObject);
+			work = (CgrContactNote *) psp(ionwm,
+					rootContact->routingObject);
+			memset((char *) work, 0, sizeof(CgrContactNote));
+		}
+		else
+		{
+			work = (CgrContactNote *) psp(ionwm,
+					rootContact->routingObject);
+		}
+
 		work->predecessor = NULL;
 		work->visited = 0;
 		work->suppressed = 0;
-
-		/*	Reset arrival time, except preserve arrival
-		 *	time of root contact.				*/
-
-		if (contact != rootContact)
-		{
-			work->arrivalTime = MAX_TIME;
-			work->hopCount = 0;
-		}
+		work->heapIndex = -1;		/*	Not in frontier heap.	*/
+		work->generation = _cgrCurrentGen;
 	}
 
+	CGRB_ADD(_cgrb_cwa_us, _cgrb_cwa_n);
 	return 0;
 }
 
@@ -763,6 +876,204 @@ static int	edgeIsExcluded(PsmPartition ionwm, PsmAddress excludedEdges,
 	return 0;
 }
 
+/*	Dijkstra frontier as an indexed binary min-heap (replaces the linear
+ *	scan for the least-distance unvisited contact).  Ordered by (arrivalTime,
+ *	hopCount, contact-index order) -- the scan's selection key.  heapIndex on
+ *	each CgrContactNote (-1 == not in heap) gives one slot per contact and a
+ *	real decrease-key, bounding the frontier to the contact count.  The
+ *	backing array is held in the CgrVdb (reattached across forwarder
+ *	restarts, freed with the vdb) and pre-sized past its high-water mark, so
+ *	route computation never allocates on its push path.			*/
+
+typedef struct
+{
+	IonCXref	*contact;
+	double		arrivalTime;
+	unsigned int	hopCount;
+} CgrHeapElt;
+
+#define	CGR_HEAP_INITIAL	(256)
+
+static CgrHeapElt	*cgrHeap = NULL;	/*	Process cache of vdb buf.*/
+static int		cgrHeapLen = 0;		/*	Live entries this search.*/
+
+/*	Size the frontier to hold n entries (floor CGR_HEAP_INITIAL) and cache
+ *	this process's pointer to the vdb-held buffer.  Caller holds the memory
+ *	lock (psm_zalloc/psm_free).  Heap is empty at every call site.		*/
+
+static int	cgrHeapEnsureCapacity(PsmPartition ionwm, CgrVdb *vdb, int n)
+{
+	PsmAddress	buf;
+
+	if (n < CGR_HEAP_INITIAL)
+	{
+		n = CGR_HEAP_INITIAL;
+	}
+
+	if (vdb->frontierHeap != 0 && n <= vdb->frontierCap)
+	{
+		cgrHeap = (CgrHeapElt *) psp(ionwm, vdb->frontierHeap);
+		return 0;
+	}
+
+	buf = psm_zalloc(ionwm, n * sizeof(CgrHeapElt));
+	if (buf == 0)
+	{
+		putErrmsg("Can't allocate CGR frontier heap.", itoa(n));
+		return -1;
+	}
+
+	if (vdb->frontierHeap != 0)
+	{
+		psm_free(ionwm, vdb->frontierHeap);
+	}
+
+	vdb->frontierHeap = buf;
+	vdb->frontierCap = n;
+	cgrHeap = (CgrHeapElt *) psp(ionwm, buf);
+	return 0;
+}
+
+/*	Release the frontier buffer (called from cgr_stop with the memory lock).	*/
+
+static void	cgrHeapFree(PsmPartition ionwm, CgrVdb *vdb)
+{
+	if (vdb->frontierHeap != 0)
+	{
+		psm_free(ionwm, vdb->frontierHeap);
+		vdb->frontierHeap = 0;
+	}
+
+	vdb->frontierCap = 0;
+	cgrHeap = NULL;
+	cgrHeapLen = 0;
+}
+
+static int	cgrHeapPrecedes(PsmPartition ionwm, CgrHeapElt *a, CgrHeapElt *b)
+{
+	if (a->arrivalTime != b->arrivalTime)
+	{
+		return a->arrivalTime < b->arrivalTime;
+	}
+
+	if (a->hopCount != b->hopCount)
+	{
+		return a->hopCount < b->hopCount;
+	}
+
+	return rfx_order_contacts(ionwm, psa(ionwm, a->contact), b->contact) < 0;
+}
+
+/*	Swap two heap slots, keeping each contact's heapIndex in step.		*/
+
+static void	cgrHeapSwap(PsmPartition ionwm, int i, int j)
+{
+	CgrHeapElt	tmp = cgrHeap[i];
+	CgrContactNote	*iNote;
+	CgrContactNote	*jNote;
+
+	cgrHeap[i] = cgrHeap[j];
+	cgrHeap[j] = tmp;
+	iNote = (CgrContactNote *) psp(ionwm, cgrHeap[i].contact->routingObject);
+	jNote = (CgrContactNote *) psp(ionwm, cgrHeap[j].contact->routingObject);
+	iNote->heapIndex = i;
+	jNote->heapIndex = j;
+}
+
+static void	cgrHeapSiftUp(PsmPartition ionwm, int i)
+{
+	int	parent;
+
+	while (i > 0)
+	{
+		parent = (i - 1) / 2;
+		if (!cgrHeapPrecedes(ionwm, &cgrHeap[i], &cgrHeap[parent]))
+		{
+			break;
+		}
+
+		cgrHeapSwap(ionwm, i, parent);
+		i = parent;
+	}
+}
+
+static void	cgrHeapSiftDown(PsmPartition ionwm, int i)
+{
+	int	left, right, least;
+
+	while (1)
+	{
+		left = (2 * i) + 1;
+		right = (2 * i) + 2;
+		least = i;
+		if (left < cgrHeapLen
+		&& cgrHeapPrecedes(ionwm, &cgrHeap[left], &cgrHeap[least]))
+		{
+			least = left;
+		}
+
+		if (right < cgrHeapLen
+		&& cgrHeapPrecedes(ionwm, &cgrHeap[right], &cgrHeap[least]))
+		{
+			least = right;
+		}
+
+		if (least == i)
+		{
+			break;
+		}
+
+		cgrHeapSwap(ionwm, i, least);
+		i = least;
+	}
+}
+
+/*	Insert contact, or decrease-key if already on the frontier (relaxation
+ *	only lowers arrivalTime, so sift-up suffices; capacity ensured at
+ *	computation start).						*/
+
+static void	cgrHeapUpdate(PsmPartition ionwm, IonCXref *contact,
+			CgrContactNote *work)
+{
+	int	i = work->heapIndex;
+
+	if (i < 0)			/*	Not in heap: insert at end.	*/
+	{
+		i = cgrHeapLen++;
+		cgrHeap[i].contact = contact;
+		work->heapIndex = i;
+	}
+
+	cgrHeap[i].arrivalTime = work->arrivalTime;
+	cgrHeap[i].hopCount = work->hopCount;
+	cgrHeapSiftUp(ionwm, i);
+}
+
+static int	cgrHeapPop(PsmPartition ionwm, CgrHeapElt *out)
+{
+	CgrContactNote	*note;
+
+	if (cgrHeapLen == 0)
+	{
+		return 0;
+	}
+
+	*out = cgrHeap[0];
+	note = (CgrContactNote *) psp(ionwm, out->contact->routingObject);
+	note->heapIndex = -1;		/*	No longer in heap.		*/
+	cgrHeapLen--;
+	if (cgrHeapLen > 0)
+	{
+		cgrHeap[0] = cgrHeap[cgrHeapLen];
+		note = (CgrContactNote *) psp(ionwm,
+				cgrHeap[0].contact->routingObject);
+		note->heapIndex = 0;
+		cgrHeapSiftDown(ionwm, 0);
+	}
+
+	return 1;
+}
+
 static int	computeDistanceToTerminus(IonCXref *rootContact,
 			CgrContactNote *rootWork, IonNode *terminusNode,
 			double currentTime, PsmAddress excludedEdges,
@@ -770,6 +1081,8 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 {
 	PsmPartition	ionwm = getIonwm();
 	IonVdb		*ionvdb = getIonVdb();
+	CgrVdb		*cgrvdb = cgr_get_vdb();
+	size_t		nContacts;
 	IonCXref	*current;
 	CgrContactNote	*currentWork;
 	IonCXref	arg;
@@ -785,8 +1098,7 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 	IonCXref	*finalContact = NULL;
 	double		earliestFinalArrivalTime = MAX_TIME;
 	IonCXref	*nextCurrentContact;
-	double		earliestArrivalTime;
-	unsigned int	fewestHops;
+	CgrHeapElt	he;
 	double		earliestEndTime;
 	PsmAddress	addr;
 	PsmAddress	citation;
@@ -794,10 +1106,27 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 
 	/*	This is an implementation of Dijkstra's Algorithm.	*/
 
+	CHKERR(cgrvdb);
 	TRACE(CgrBeginRoute);
 	current = rootContact;
 	currentWork = rootWork;
 	oK(ionRegionOf(current->toFqnn, terminusNode->fqnn, &regionNbr));
+
+	/*	Size the frontier to the contact count; the heap is empty here.	*/
+
+	nContacts = sm_rbt_length(ionwm, ionvdb->contactIndex);
+	if (nContacts > INT_MAX)
+	{
+		putErrmsg("Too many contacts for CGR frontier heap.", NULL);
+		return -1;
+	}
+
+	if (cgrHeapEnsureCapacity(ionwm, cgrvdb, (int) nContacts) < 0)
+	{
+		return -1;
+	}
+
+	cgrHeapLen = 0;		/*	Empty frontier for this search.	*/
 
 	/*	Perform this outer loop until either the best
 	 *	route to the end vertex has been identified or else
@@ -966,6 +1295,11 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 				work->predecessor = current;
 				work->hopCount = currentWork->hopCount;
 				work->hopCount++;
+
+				/*	Insert, or decrease-key if the
+				 *	contact is already on the frontier.	*/
+
+				cgrHeapUpdate(ionwm, contact, work);
 			}
 		}
 
@@ -975,68 +1309,30 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 
 		currentWork->visited = 1;
 
-		/*	Now the second inner loop: among ALL non-
-		 *	suppressed contacts in the graph (not just the
-		 *	successors to the current contact), select the
-		 *	one with the earliest arrival time (the least
-		 *	distance from the root vertex) -- and, in the
-		 *	event of a tie, the one comprising the smallest
-		 *	number of successive contacts ("hops") -- to be
-		 *	the new "current" vertex to analyze.		*/
+		/*	Select the least-distance unvisited contact --
+		 *	earliest arrival time, ties broken by fewest hops
+		 *	then contact-index order -- as the new "current"
+		 *	vertex, popping the frontier min-heap and skipping
+		 *	superseded, visited, or ended entries.		*/
 
 		nextCurrentContact = NULL;
-		earliestArrivalTime = MAX_TIME;
-		fewestHops = (unsigned int) -1;
-		for (elt = sm_rbt_first(ionwm, ionvdb->contactIndex); elt;
-				elt = sm_rbt_next(ionwm, elt))
+		while (cgrHeapPop(ionwm, &he))
 		{
-			contact = (IonCXref *) psp(ionwm, sm_rbt_data(ionwm,
-					elt));
-			CHKERR(contact);
+			contact = he.contact;
+			CHKERR(work = getWorkArea(ionwm, contact));
+			if (work->visited || work->suppressed
+					|| he.arrivalTime != work->arrivalTime)
+			{
+				continue;	/*	Stale/ineligible.*/
+			}
+
 			if (cgrContactEndTime(contact) <= currentTime)
 			{
-				/*	Contact is ended, is about to
-				 *	be purged.			*/
-
-				continue;
+				continue;	/*	Contact ended.	*/
 			}
-
-			CHKERR(work = getWorkArea(ionwm, contact));
-			if (work->suppressed || work->visited)
-			{
-				continue;	/*	Ineligible.	*/
-			}
-
-			if (work->arrivalTime == MAX_TIME)
-			{
-				/*	Not reachable from root.	*/
-
-				continue;
-			}
-
-			/*	Dijkstra search edge cost function.	*/
-
-			if (work->arrivalTime > earliestArrivalTime)
-			{
-				/*	Not the lowest-cost edge.	*/
-
-				continue;
-			}
-
-			if (work->arrivalTime == earliestArrivalTime
-					&& work->hopCount >= fewestHops)
-			{
-				/*	Not the lowest-cost edge.	*/
-
-				continue;
-			}
-
-			/*	Best candidate "next current" contact
-			 *	seen so far.				*/
 
 			nextCurrentContact = contact;
-			earliestArrivalTime = work->arrivalTime;
-			fewestHops = work->hopCount;
+			break;
 		}
 
 		/*	If search is complete, stop.  Else repeat,
@@ -1087,6 +1383,7 @@ static int	computeDistanceToTerminus(IonCXref *rootContact,
 
 		earliestEndTime = MAX_TIME;
 		contact = finalContact;
+		firstContact = finalContact;
 		while (contact)
 		{
 			work = (CgrContactNote *) psp(ionwm,
@@ -1230,6 +1527,7 @@ UVAST_FIELDSPEC ".", (uvast) rootContactElt, (uvast) rootContactAddr,
 		rootContact = &graphRoot;
 		memset((char *) &graphRootWork, 0, sizeof graphRootWork);
 		graphRootWork.arrivalTime = currentTime;
+		graphRootWork.heapIndex = -1;	/*	Not in frontier heap.	*/
 		rootWork = &graphRootWork;
 		rootOfSpur = 0;
 	}
@@ -1247,14 +1545,18 @@ UVAST_FIELDSPEC ".", (uvast) rootContactElt, (uvast) rootContactAddr,
 
 	/*	Run Dijkstra search.					*/
 
+	CGRB_START;
 	if (computeDistanceToTerminus(rootContact, rootWork, terminusNode,
 			currentTime, excludedEdges, route, trace) < 0)
 	{
+		CGRB_ADD(_cgrb_dij_us, _cgrb_dij_n);
 		destroyRouteHops(ionwm, route);
 		psm_free(ionwm, addr);
 		putErrmsg("Can't finish Dijstra search.", NULL);
 		return -1;
 	}
+
+	CGRB_ADD(_cgrb_dij_us, _cgrb_dij_n);
 
 	if (route->toFqnn == 0)
 	{
@@ -1350,6 +1652,7 @@ static int	computeSpurRoute(PsmPartition ionwm, IonNode *terminusNode,
 	PsmAddress	newRouteAddr;
 	PsmAddress	citation;
 	CgrRoute	*newRoute;
+	double		earliestArrival;
 
 	/*	Guard (UAF): lastSelectedRoute is the route we are spurring
 	 *	from; its hops list is walked below -- and again when locating
@@ -1369,6 +1672,39 @@ is corrupt (abandoning spur computation).");
 		return 0;
 	}
 
+	/*	Reject a spur whose fixed root path cannot be traversed now.
+	 *	This is a read-only feasibility bound: do not seed any CGR
+	 *	work-area arrival time from currentTime.			*/
+
+	if (rootOfSpur != 0)
+	{
+		earliestArrival = currentTime;
+		for (contactElt = sm_list_first(ionwm, lastSelectedRoute->hops);
+				contactElt;
+				contactElt = sm_list_next(ionwm, contactElt))
+		{
+			contactAddr = sm_list_data(ionwm, contactElt);
+			if (contactAddr == 0) return 0;
+			contact = (IonCXref *) psp(ionwm, contactAddr);
+			if (cgrContactEndTime(contact) <= earliestArrival) return 0;
+			owlt = 0;
+			if (getApplicableRange(contact, &owlt) >= 0)
+			{
+				owlt += ((MAX_SPEED_MPH/3600) * owlt) / 186282;
+			}
+
+			if (cgrContactStartTime(contact) > earliestArrival)
+			{
+				earliestArrival = cgrContactStartTime(contact);
+			}
+
+			earliestArrival += owlt;
+			if (contactElt == rootOfSpur) break;
+		}
+
+		if (contactElt == 0) return 0;
+	}
+
 //puts("*** Computing a spur route. ***");
 	if (rootOfSpur == 0)
 	{
@@ -1381,41 +1717,78 @@ is corrupt (abandoning spur computation).");
 		clearWorkAreas((IonCXref *) psp(ionwm, rootOfSpurAddr));
 	}
 
-	excludedEdges = sm_list_create_unlocked(ionwm);
-	if (excludedEdges == 0)
-	{
-		writeMemo("[i] CGR: skipping spur - can't create"
-				" excludedEdges list.");
-		return 0;
-	}
-
-	/*	Suppress contacts that would introduce loops, i.e.,
-	 *	all contacts on the root path for this spur path.
-	 *	But restore arrival times for those contacts so that
-	 *	the computed arrival times of non-suppressed contacts
-	 *	will be correct.					*/
+	/*	Suppress the root-path contacts that precede this spur's
+	 *	waypoint; repair the waypoint's own work area -- the
+	 *	Dijkstra start vertex -- only if it was corrupted.
+	 *
+	 *	clearWorkAreas() preserves the waypoint's arrival time from the
+	 *	prior search; an intervening graph-root spur can have left that
+	 *	at the maximum representable time (its contact suppressed), and
+	 *	the waypoint search would then reject every near-term successor
+	 *	as ending before the bundle could arrive -- a viable near-term
+	 *	route lost after the contact plan is extended with future
+	 *	contacts (ion-ios-dev #1642).  Reseed the waypoint, and the
+	 *	suppressed predecessors, from each contact's own window open
+	 *	plus OWLT: a time-independent basis.  A running, wall-clock-
+	 *	seeded accumulation instead makes the route's computed arrival
+	 *	drift with the current time and churns route selection under
+	 *	sustained load, collapsing LTP spans into retransmission.	*/
 
 	if (rootOfSpur != 0)
 	{
-//puts("*** Suppressing contacts on root path. ***");
+//puts("*** Reseeding spur waypoint; suppressing its predecessors. ***");
+		contact = (IonCXref *) psp(ionwm, rootOfSpurAddr);
+		CHKERR(work = getWorkArea(ionwm, contact));
+		if (work->arrivalTime == MAX_TIME)
+		{
+			/*	The waypoint is on a selected route, so it is
+			 *	reachable: a MAX_TIME here is the "unreached"
+			 *	default left by an intervening graph-root search
+			 *	and preserved by clearWorkAreas(), which would make
+			 *	this spur reject every near-term successor
+			 *	(ion-ios-dev #1642).  Repair ONLY that case -- a
+			 *	valid preserved arrival from the route's own search
+			 *	is left untouched, so steady-state route costs do
+			 *	not shift and the spans do not collapse under load.	*/
+
+			owlt = 0;
+			if (getApplicableRange(contact, &owlt) >= 0)
+			{
+				owlt += ((MAX_SPEED_MPH/3600) * owlt) / 186282;
+			}
+
+			work->arrivalTime = cgrContactStartTime(contact) + owlt;
+		}
+
+		/*	Leave the waypoint unsuppressed as the search start;
+		 *	suppress each contact before it on the root path.	*/
+
 		contactElt = sm_list_prev(ionwm, rootOfSpur);
 		while (contactElt)
 		{
 			contactAddr = sm_list_data(ionwm, contactElt);
 			contact = (IonCXref *) psp(ionwm, contactAddr);
 			CHKERR(work = getWorkArea(ionwm, contact));
+			owlt = 0;
 			if (getApplicableRange(contact, &owlt) >= 0)
 			{
-				/*	 Got OWLT; add some margin.	*/
+				/*	Got OWLT; add some margin.	*/
 
 				owlt += ((MAX_SPEED_MPH/3600) * owlt) / 186282;
 			}
 
 			work->arrivalTime = cgrContactStartTime(contact) + owlt;
 			work->suppressed = 1;
-//putFqn(nbrBuf, contact->toFqnn); debugPrint("*** Suppressing contact to node %s on root path. ***\n", nbrBuf);
 			contactElt = sm_list_prev(ionwm, contactElt);
 		}
+	}
+
+	excludedEdges = sm_list_create_unlocked(ionwm);
+	if (excludedEdges == 0)
+	{
+		writeMemo("[i] CGR: skipping spur - can't create"
+				" excludedEdges list.");
+		return 0;
 	}
 
 	/*	Exclude edges that would introduce duplicates: for
@@ -2038,7 +2411,8 @@ static double	computePBAT(CgrRoute *route, Bundle *bundle,
 	/*	Determine whether or not fragmentation of this bundle
 	 *	is prohibited.						*/
 
-	doNotFragment = bundle->bundleProcFlags & BDL_DOES_NOT_FRAGMENT;
+	doNotFragment = bpFragmentationDisabled() ||
+			(bundle->bundleProcFlags & BDL_DOES_NOT_FRAGMENT);
 	route->maxVolumeAvbl = route->bundleECCC;
 
 	/*	Now compute expected bundle delivery time by adding
@@ -2166,6 +2540,12 @@ static double	computePBAT(CgrRoute *route, Bundle *bundle,
 		 *	radiation latency is computed as bundle size
 		 *	divided by data rate.				*/
 
+		if (contact->xmitRate == 0)
+		{
+			/* Zero-rate interior contact: route unusable. */
+			return 0;
+		}
+
 		lastByteTransmitTime = firstByteTransmitTime;
 		loadScalar(&radiationLatency, route->bundleECCC);
 		divideScalar(&radiationLatency, contact->xmitRate);
@@ -2250,7 +2630,9 @@ static int	tryRoute(CgrRoute *route, double currentTime, Bundle *bundle,
 	 *	to scan the scheduled intervals of contact with the
 	 *	candidate neighbor.					*/
 
+	CGRB_START;
 	pbat = computePBAT(route, bundle, currentTime, &plan);
+	CGRB_ADD(_cgrb_pbat_us, _cgrb_pbat_n);
 	if (pbat == 0)			/*	Can't arrive in time.	*/
 	{
 		TRACE(CgrExcludeRoute, CgrRouteCongested);
@@ -2425,6 +2807,7 @@ static int	checkRoute(IonNode *terminusNode, uvast viaNodeNbr,
 			}
 
 			route->spursComputed = 1;
+			CGRB_YEN();
 			if (computeAnotherRoute(terminusNode, route,
 					currentTime, elt, trace))
 			{
@@ -2580,6 +2963,28 @@ static int	checkRoute(IonNode *terminusNode, uvast viaNodeNbr,
 		}
 	}
 
+	/*	Never loop back through self: a hop after the first that
+	 *	departs from the local node would re-enqueue the bundle
+	 *	here, and its interior timing skips the local ETO, so it
+	 *	is a routing loop even when the first hop is not to self.*/
+
+	elt2 = sm_list_first(ionwm, route->hops);
+	if (elt2)
+	{
+		for (elt2 = sm_list_next(ionwm, elt2); elt2;
+				elt2 = sm_list_next(ionwm, elt2))
+		{
+			contact = (IonCXref *) psp(ionwm,
+					sm_list_data(ionwm, elt2));
+			if (contact->fromFqnn == getOwnFqnn())
+			{
+				TRACE(CgrExcludeRoute, CgrRouteViaSelf);
+				*elt = nextElt;
+				return 1;
+			}
+		}
+	}
+
 	/*	Is the neighbor that receives bundles during this
 	 *	route's initial contact excluded for any reason?	*/
 
@@ -2648,10 +3053,38 @@ static int	checkRoute(IonNode *terminusNode, uvast viaNodeNbr,
 #define	CGR_NEG_CACHE_SECS	(1)
 #endif
 
+/*	Earliest future first-hop open time among the cached routes, or 0 if
+ *	none opens later: the horizon until which re-enumeration can be
+ *	deferred (#1511).  route->fromTime is the first contact's fromTime.	*/
+
+static time_t	nextRouteOpenTime(PsmPartition ionwm, CgrRtgObject *routingObj,
+			time_t currentTime)
+{
+	PsmAddress	elt;
+	PsmAddress	routeAddr;
+	CgrRoute	*route;
+	time_t		earliest = 0;
+
+	for (elt = sm_list_first(ionwm, routingObj->selectedRoutes); elt;
+			elt = sm_list_next(ionwm, elt))
+	{
+		routeAddr = sm_list_data(ionwm, elt);
+		route = (CgrRoute *) psp(ionwm, routeAddr);
+		if (route->fromTime > currentTime
+		&& (earliest == 0 || route->fromTime < earliest))
+		{
+			earliest = route->fromTime;
+		}
+	}
+
+	return earliest;
+}
+
 static int	loadBestRoutesList(IonNode *terminusNode, uvast viaNodeNbr,
 			Bundle *bundle, Lyst excludedNodes, CgrTrace *trace,
 			Lyst bestRoutes, double currentTime, time_t deadline,
-			CgrRtgObject *routingObj)
+			CgrRtgObject *routingObj, int allowCompute,
+			int *computeBounded)
 {
 	PsmPartition	ionwm = getIonwm();
 	PsmAddress	elt;
@@ -2659,6 +3092,15 @@ static int	loadBestRoutesList(IonNode *terminusNode, uvast viaNodeNbr,
 	struct timeval	now;
 	long		elapsedUsec;
 	unsigned int	routesComputed = 0;
+
+	/*	#1511: allowCompute==0 evaluates cached routes only (no Yen
+	 *	re-enumeration).  *computeBounded, if non-NULL, reports a
+	 *	compute-bound stop with no usable route.		*/
+
+	if (computeBounded)
+	{
+		*computeBounded = 0;
+	}
 
 	/*	Perform route selection outer loop until the list
 	 *	of best routes contains the single best route for
@@ -2684,6 +3126,11 @@ time-bounded for dest node " UVAST_FIELDSPEC " after %ld us (%u routes \
 computed); %d candidate(s) so far.", (uvast) terminusNode->fqnn, elapsedUsec,
 					routesComputed, (int) lyst_length(bestRoutes));
 			writeMemo(cbuf);
+			if (computeBounded && lyst_length(bestRoutes) == 0)
+			{
+				*computeBounded = 1;
+			}
+
 			return 0;
 		}
 
@@ -2701,9 +3148,12 @@ computed); %d candidate(s) so far.", (uvast) terminusNode->fqnn, elapsedUsec,
 
 			if (lyst_length(bestRoutes) == 0)
 			{
-				/*	No candidate; force computation
-				 *	of another selected route -- the
-				 *	unbounded path, so cap it (#1048).*/
+				if (!allowCompute)
+				{
+					return 0;	/*	Deferred (#1511).	*/
+				}
+
+				/*	Force computation, but cap it (#1048).	*/
 
 				routesComputed++;
 				if (routesComputed >= CGR_MAX_ROUTES_PER_BUNDLE)
@@ -2714,6 +3164,11 @@ computed); %d candidate(s) so far.", (uvast) terminusNode->fqnn, elapsedUsec,
 route compute count-bounded for dest node " UVAST_FIELDSPEC " at %u routes; no \
 usable route found -> limbo.", (uvast) terminusNode->fqnn, routesComputed);
 					writeMemo(cbuf);
+					if (computeBounded)
+					{
+						*computeBounded = 1;
+					}
+
 					return 0;
 				}
 
@@ -2852,7 +3307,7 @@ static int	loadCriticalBestRoutesList(IonNode *terminusNode,
 		fqnn = (uvast) sm_list_data(ionwm, elt2);
 		if (loadBestRoutesList(terminusNode, fqnn, bundle,
 				excludedNodes, trace, routes, currentTime,
-				deadline, routingObj) < 0)
+				deadline, routingObj, 1, NULL) < 0)
 		{
 			putErrmsg("Can't find best route via node.",
 					utoa(fqnn));
@@ -2925,6 +3380,8 @@ int	cgr_identify_best_routes(IonNode *terminusNode, Bundle *bundle,
 	time_t		deadline;
 	CgrRtgObject	*routingObj;
 	int		potential;
+	int		deferred;
+	int		computeBounded = 0;
 	time_t		wallTime;
 	uint16_t	wallTimeMs;
 	double		evaluationTime = (double) currentTime;
@@ -2991,51 +3448,52 @@ int	cgr_identify_best_routes(IonNode *terminusNode, Bundle *bundle,
 	}
 	else
 	{
-		/*	Negative-result cache (#1048): if a recent decision
-		 *	found no usable route to this destination and the
-		 *	contact plan hasn't changed since (a change wipes
-		 *	this routing object), skip the costly re-enumeration
-		 *	and let the bundle wait in limbo.  Return a non-zero
-		 *	potential so the caller keeps it in limbo and retries
-		 *	rather than abandoning it.			*/
+		/*	Compute-deferral (#1048, #1511): while deferred, skip
+		 *	the expensive Yen re-enumeration but still evaluate the
+		 *	cached selectedRoutes (allowCompute==0), so a later
+		 *	bundle can match one without re-enumerating.  A contact-
+		 *	plan change wipes this routing object, clearing it.	*/
 
-		if (routingObj->computeDeferredUntil != 0
-		&& currentTime < routingObj->computeDeferredUntil)
-		{
-			TRACE(CgrNoRoute);
-			return 1;
-		}
+		deferred = (routingObj->computeDeferredUntil != 0
+				&& currentTime < routingObj->computeDeferredUntil);
 
 		if (loadBestRoutesList(terminusNode, 0, bundle,
 				excludedNodes, trace, bestRoutes,
-				evaluationTime, deadline, routingObj) < 0)
+				evaluationTime, deadline, routingObj,
+				!deferred, &computeBounded) < 0)
 		{
 			putErrmsg("Can't find best route to destination.",
 					utoa(terminusNode->fqnn));
 			return -1;
 		}
 
-		/*	Update the negative-result cache for next time.
-		 *	Arm it only when this destination has no computed
-		 *	routes at all, i.e., the route enumeration itself
-		 *	came up empty; only then would the next bundle pay
-		 *	a full re-enumeration.  When routes exist but none
-		 *	suited this particular bundle (e.g., its deadline
-		 *	precedes every route's arrival time), the next
-		 *	bundle may well qualify, and evaluating it against
-		 *	the cached route list is cheap -- arming the cache
-		 *	in that case would deny routing to viable bundles
-		 *	on the basis of an unrelated bundle's failure.	*/
+		/*	Arm when no route was usable and re-enumerating would
+		 *	repeat expensive nothing (route space empty, or compute
+		 *	bound hit); disarm as soon as a route is usable.  A
+		 *	bundle-specific miss (routes exist, none suit this bundle,
+		 *	search not bounded) leaves the deferral unchanged.	*/
 
-		if (lyst_length(bestRoutes) == 0
-		&& sm_list_length(ionwm, routingObj->selectedRoutes) == 0)
-		{
-			routingObj->computeDeferredUntil = currentTime
-					+ CGR_NEG_CACHE_SECS;
-		}
-		else
+		if (lyst_length(bestRoutes) != 0)
 		{
 			routingObj->computeDeferredUntil = 0;
+		}
+		else if (sm_list_length(ionwm, routingObj->selectedRoutes) == 0
+				|| computeBounded)
+		{
+			time_t	horizon;
+
+			/*	Defer to the next first-hop open time; a fixed
+			 *	short TTL is a no-op at the ~1 s limbo cadence.
+			 *	Fall back to the TTL when no route opens later.	*/
+
+			horizon = nextRouteOpenTime(ionwm, routingObj,
+					currentTime);
+			if (horizon == 0)
+			{
+				horizon = currentTime + CGR_NEG_CACHE_SECS;
+			}
+
+			routingObj->computeDeferredUntil = horizon;
 		}
 	}
 
@@ -3110,8 +3568,10 @@ int	cgr_preview_forward(uvast terminusNodeNbr, Bundle *bundle,
 		}
 	}
 
+	cgr_bench_reset();
 	result = cgr_identify_best_routes(terminusNode, bundle,
 			excludedNodes, atTime, sap, trace, bestRoutes);
+	cgr_bench_dump();
 	lyst_destroy(bestRoutes);
 	lyst_destroy(excludedNodes);
 	if (result < 0)
@@ -3185,7 +3645,22 @@ int	cgr_prospect(uvast terminusNodeNbr, time_t deadline)
 
 void	cgr_start(void)
 {
-	oK(cgr_get_vdb());
+	Sdr	sdr = getIonsdr();
+	CgrVdb	*vdb = cgr_get_vdb();
+
+	if (vdb == NULL)
+	{
+		return;
+	}
+
+	/*	Pre-allocate the frontier heap so route computation never
+	 *	allocates on its hot path; psm_zalloc needs the memory lock.	*/
+
+	if (sdr_begin_xn(sdr))
+	{
+		oK(cgrHeapEnsureCapacity(getIonwm(), vdb, 0));
+		sdr_exit_xn(sdr);
+	}
 }
 
 const char	*cgr_tracepoint_text(CgrTraceType traceType)
@@ -3288,6 +3763,7 @@ volume for this bundle",
 void	cgr_stop(void)
 {
 	PsmPartition	wm = getIonwm();
+	Sdr		sdr = getIonsdr();
 	char		*name = "cgrvdb";
 	PsmAddress	vdbAddress;
 	PsmAddress	elt;
@@ -3304,6 +3780,12 @@ void	cgr_stop(void)
 	if (elt)
 	{
 		vdb = (CgrVdb *) psp(wm, vdbAddress);
+		if (sdr_begin_xn(sdr))	/*	Lock memory for psm_free.	*/
+		{
+			cgrHeapFree(wm, vdb);
+			sdr_exit_xn(sdr);
+		}
+
 		cgr_clear_vdb(vdb);
 		psm_free(wm, vdbAddress);
 		if (psm_uncatlg(wm, name) < 0)

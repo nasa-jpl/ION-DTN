@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Script to pass conformance testing bundles through ION and verify they
 pass/fail correctly.
@@ -6,6 +5,7 @@ pass/fail correctly.
 Nate Richard JPL
 2026-01-12
 """
+
 import argparse
 import shlex
 import subprocess
@@ -31,7 +31,11 @@ VERIFY_TIMEOUT = 20
 
 def bptrace() -> None:
     """Run bptrace as if it were in node 2 directory."""
-    trace_cmd = "bptrace ipn:2.1 ipn:3.1 dtn:none 300 0.1 'Hello!'"
+    # The probe targets ipn:3.2, the only destination the integrity source and
+    # acceptor rules cover.  The injected conformance bundles target ipn:3.1 so
+    # they are not subject to the required BIB, which a security acceptor now
+    # enforces: a bundle missing a required security block is not delivered.
+    trace_cmd = "bptrace ipn:2.1 ipn:3.2 dtn:none 300 0.1 'Hello!'"
     subprocess.run(shlex.split(trace_cmd), cwd=NODE2DIR, check=True)
 
 
@@ -83,9 +87,7 @@ def main(bundles: list[str], mapping: dict[int, dict]) -> None:
             bpstats()
             time.sleep(1)
             if mapping[num]["msg"]:
-                log_result = ion_parse.ion_log_parse(
-                    mapping[num]["msg"], str(NODE3LOG)
-                )
+                log_result = ion_parse.ion_log_parse(mapping[num]["msg"], str(NODE3LOG))
             else:
                 log_result = 1
             stats_result = bpstats_check(total_bundles, total_bytes)

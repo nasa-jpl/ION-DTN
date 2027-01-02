@@ -17,6 +17,8 @@
 #include "ion.h"		/*	getIonsdr (used by _iEnd defense)*/
 #include "sdrxn.h"		/*	sdr_in_xn, sdr_drop_xn		*/
 
+#include <sys/types.h>
+
 /* Only for Ubuntu as of ION 4.1.2 */
 #if defined (TCPCL_LOW_CYCLE)
 #include <netinet/tcp.h>
@@ -415,7 +417,7 @@ int	createFile(const char *filename, int flags)
 		return ERROR;
 	}
 
-	result = iopen(filename, (flags | O_CREAT | O_TRUNC), 0666);
+	result = open(filename, (flags | O_CREAT | O_TRUNC), 0666);
 	if (result < 0)
 	{
 		putSysErrmsg("can't create file", filename);
@@ -681,10 +683,31 @@ void	closeOnExec(int fd)
 void	snooze(unsigned int seconds)
 {
 	struct timespec	ts;
+#if defined(RTEMS) || defined(STRSOE)
+	/*	SIGTERM does not reliably interrupt nanosleep on RTEMS, so
+	 *	sleep in one-second slices and return early when a
+	 *	cooperative stop has been requested on this task (see
+	 *	sm_TaskKill).  This lets snooze()-loop daemons and a main
+	 *	thread paused in ionPauseMainThread() shut down promptly
+	 *	without depending on signal delivery.			*/
+	unsigned int	i;
 
+	for (i = 0; i < seconds; i++)
+	{
+		if (sm_TaskStopRequested())
+		{
+			return;
+		}
+
+		ts.tv_sec = 1;
+		ts.tv_nsec = 0;
+		oK(nanosleep(&ts, NULL));
+	}
+#else
 	ts.tv_sec = seconds;
 	ts.tv_nsec = 0;
 	oK(nanosleep(&ts, NULL));
+#endif
 }
 
 void	microsnooze(unsigned int usec)
@@ -1614,8 +1637,7 @@ int	_iEnd(const char *fileName, int lineNbr, const char *arg)
 
 void	printStackTrace(void)
 {
-#if defined(HAVE_BACKTRACE) && defined(HAVE_BACKTRACE_SYMBOLS) \
-		&& !defined(solaris)
+#if defined(HAVE_BACKTRACE) && defined(HAVE_BACKTRACE_SYMBOLS)
 #define MAX_TRACE_DEPTH 100
 	void	*returnAddresses[MAX_TRACE_DEPTH];
 	size_t	stackFrameCount;
@@ -1638,10 +1660,6 @@ void	printStackTrace(void)
 
 	free(functionNames);
 #undef	MAX_TRACE_DEPTH
-#elif defined(solaris)
-	/*	Solaris uses printstack() from <ucontext.h>.		*/
-	writeMemo("[i] Current stack trace:");
-	printstack(STDERR_FILENO);
 #else
 	writeMemo("[?] No stack trace available on this platform.");
 #endif
@@ -3017,7 +3035,7 @@ int	ifopen(const char *fileName, int flags, int pmode)
 	int		fd;
 	struct stat	statbuf;
 
-	fd = iopen(fileName, flags, pmode);
+	fd = open(fileName, flags, pmode);
 	if (fd < 0)
 	{
 		putSysErrmsg("Open failed.", fileName);
@@ -3245,7 +3263,7 @@ int	itcp_connect(char *socketSpec, unsigned short defaultPort, int *sock)
 
 		}
 
-		closesocket(*sock);
+		close(*sock);
 		*sock = -1;
 		return 0;
 	}
@@ -3332,7 +3350,7 @@ int	itcp_connect_dualstack(char *socketSpec, unsigned short defaultPort,
 			}
 		}
 
-		closesocket(*sock);
+		close(*sock);
 		*sock = -1;
 		return 0;
 	}
@@ -3349,9 +3367,9 @@ int	itcp_connect_dualstack(char *socketSpec, unsigned short defaultPort,
 	return 1;	/*	Connected to remote socket.		*/
 }
 
-static int	itcpSendBytes(int *sock, char *from, int length)
+static ssize_t itcpSendBytes(int *sock, const void *from, size_t length)
 {
-	int	bytesWritten;
+	ssize_t bytesWritten;
 
 	/*	This is a single transmission.  It's in a loop only
 	 *	so that we can deal with interruptions.			*/
@@ -3363,7 +3381,7 @@ static int	itcpSendBytes(int *sock, char *from, int length)
 			return 0;
 		}
 
-		bytesWritten = isend(*sock, from, length, 0);
+		bytesWritten = send(*sock, from, length, 0);
 		if (bytesWritten < 0)
 		{
 			switch (errno)
@@ -3379,15 +3397,16 @@ static int	itcpSendBytes(int *sock, char *from, int length)
 				bytesWritten = 0;
 			}
 
-			putSysErrmsg("isend error on TCP socket", itoa(*sock));
+			putSysErrmsg("send error on TCP socket", itoa(*sock));
 		}
 
 		return bytesWritten;
 	}
 }
 
-int	itcp_send(int *sock, char *from, int length)
+int itcp_send(int *sock, const void *from, int length)
 {
+	const char *p = from;
 	int	totalBytesSent = 0;
 	int	bytesToSend = length;
 	int	bytesSent;
@@ -3402,7 +3421,7 @@ int	itcp_send(int *sock, char *from, int length)
 
 	while (bytesToSend > 0)
 	{
-		bytesSent = itcpSendBytes(sock, from, bytesToSend);
+		bytesSent = itcpSendBytes(sock, p, bytesToSend);
 		switch (bytesSent)
 		{
 		case -1:	/*	Big problem; shut down.		*/
@@ -3413,7 +3432,7 @@ int	itcp_send(int *sock, char *from, int length)
 
 		default:
 			totalBytesSent += bytesSent;
-			from += bytesSent;
+			p += bytesSent;
 			bytesToSend -= bytesSent;
 		}
 	}
@@ -3439,8 +3458,9 @@ static const char	*errnoName(int errnum)
 	}
 }
 
-int	itcp_recv(int *sock, char *into, int length)
+int itcp_recv(int *sock, void *into, int length)
 {
+	char   *p = into;
 	int	totalBytesReceived = 0;
 	int	bytesToRecv = length;
 	int	bytesRead;
@@ -3460,7 +3480,7 @@ int	itcp_recv(int *sock, char *into, int length)
 			return 0;
 		}
 
-		bytesRead = irecv(*sock, into, bytesToRecv, 0);
+		bytesRead = recv(*sock, p, bytesToRecv, 0);
 		switch (bytesRead)
 		{
 		case -1:
@@ -3478,7 +3498,7 @@ int	itcp_recv(int *sock, char *into, int length)
 			/* FALLTHROUGH */
 
 			default:
-				putSysErrmsg("irecv() error on TCP socket",
+				putSysErrmsg("recv() error on TCP socket",
 						errnoName(errno));
 				return bytesRead;
 			}
@@ -3488,7 +3508,7 @@ int	itcp_recv(int *sock, char *into, int length)
 
 		default:
 			totalBytesReceived += bytesRead;
-			into += bytesRead;
+			p += bytesRead;
 			bytesToRecv -= bytesRead;
 		}
 	}

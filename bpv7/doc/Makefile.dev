@@ -3,8 +3,11 @@ PODM3 = pod2man -s 3 -c "BP library functions"
 PODM5 = pod2man -s 5 -c "BP configuration files"
 PODH = pod2html --noindex
 
+# BIBE is deprecated and off by default as of 4.2.1 (slated for removal in
+# 4.2.2).  Set ENABLE_BIBE=1 to build the legacy Bundle-in-Bundle man pages.
+ENABLE_BIBE ?= 0
+
 MANFILES = \
-	./man/man1/bibeadmin.1 \
 	./man/man1/bpadmin.1 \
 	./man/man1/bpsecadmin.1 \
 	./man/man1/bpchat.1 \
@@ -52,9 +55,7 @@ MANFILES = \
 	./man/man1/tcpclo.1 \
 	./man/man1/udpcli.1 \
 	./man/man1/udpclo.1 \
-	./man/man1/bibeclo.1 \
 	./man/man1/cgrfetch.1 \
-	./man/man5/biberc.5 \
 	./man/man5/bprc.5 \
 	./man/man5/bpsecrc.5 \
 	./man/man5/ipnrc.5 \
@@ -64,7 +65,6 @@ MANFILES = \
 	./man/man3/bp.3
 
 HTMLFILES = \
-	./html/man1/bibeadmin.html \
 	./html/man1/bpadmin.html \
 	./html/man1/bpsecadmin.html \
 	./html/man1/bpchat.html \
@@ -111,9 +111,7 @@ HTMLFILES = \
 	./html/man1/tcpclo.html \
 	./html/man1/udpcli.html \
 	./html/man1/udpclo.html \
-	./html/man1/bibeclo.html \
 	./html/man1/cgrfetch.html \
-	./html/man5/biberc.html \
 	./html/man5/bprc.html \
 	./html/man5/bpsecrc.html \
 	./html/man5/ipnrc.html \
@@ -121,6 +119,12 @@ HTMLFILES = \
 	./html/man5/lgfile.html \
 	./html/man3/bpextensions.html \
 	./html/man3/bp.html
+
+ifeq ($(ENABLE_BIBE),1)
+MANFILES += ./man/man1/bibeadmin.1 ./man/man1/bibeclo.1 ./man/man5/biberc.5
+HTMLFILES += ./html/man1/bibeadmin.html ./html/man1/bibeclo.html \
+	./html/man5/biberc.html
+endif
 
 ALL = $(MANFILES) $(HTMLFILES)
 

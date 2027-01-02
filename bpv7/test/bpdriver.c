@@ -174,7 +174,7 @@ static int	run_bpdriver(int cyclesRemaining, char *ownEid, char *destEid,
 		srand((unsigned int) time(NULL));
 	}
 
-	aduFile = iopen("bpdriverAduFile", O_WRONLY | O_CREAT | O_TRUNC, 0777);
+	aduFile = open("bpdriverAduFile", O_WRONLY | O_CREAT | O_TRUNC, 0777);
 	if (ttl == 0)
 	{
 		ttl = DEFAULT_TTL;

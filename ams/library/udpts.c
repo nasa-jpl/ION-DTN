@@ -101,7 +101,7 @@ printf("parsed endpoint spec to port %hu address %u.\n", portNbr, ipAddress);
 	|| getsockname(fd, &socketName, &nameLength) < 0)
 	{
 		putSysErrmsg("udpts can't initialize AMS SAP", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -119,7 +119,7 @@ printf("resulting ept is '%s'.\n", endpointNameText);
 	if (tsif->ept == NULL)
 	{
 		putErrmsg("Can't record endpoint name.", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -149,7 +149,7 @@ static void	*udpMamsReceiver(void *parm)
 	while (1)
 	{
 		fromSize = sizeof fromAddr;
-		length = irecvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
+		length = recvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
 				(struct sockaddr *) &fromAddr, &fromSize);
 		if (length < 2)	/*	length == 1 is "shutdown"	*/
 		{
@@ -163,8 +163,32 @@ static void	*udpMamsReceiver(void *parm)
 				putSysErrmsg("udpts failed receiving MAMS \
 message", NULL);
 			}
+			else	/*	Short datagram: possible shutdown.	*/
+			{
+				struct sockaddr_in	boundAddr;
+				socklen_t		boundSize;
 
-			closesocket(fd);
+				/*	udpShutdown() signals shutdown by
+				 *	sending a 1-byte datagram to this
+				 *	socket's own bound address, so honor
+				 *	the signal only when it actually
+				 *	originates from that address.  A short
+				 *	datagram from any other peer is spoofed
+				 *	and must not shut the receiver down.	*/
+
+				boundSize = sizeof boundAddr;
+				if (getsockname(fd, (struct sockaddr *)
+						&boundAddr, &boundSize) < 0
+				|| fromAddr.sin_family != boundAddr.sin_family
+				|| fromAddr.sin_addr.s_addr
+						!= boundAddr.sin_addr.s_addr
+				|| fromAddr.sin_port != boundAddr.sin_port)
+				{
+					continue;	/*	Ignore it.	*/
+				}
+			}
+
+			close(fd);
 			MRELEASE(buffer);
 			tsif->sap = NULL;
 			return NULL;
@@ -238,7 +262,7 @@ static int	udpAmsInit(AmsInterface *tsif, char *epspec)
 	|| getsockname(fd, &socketName, &nameLength) < 0)
 	{
 		putSysErrmsg("udpts can't initialize AMS SAP", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -255,7 +279,7 @@ static int	udpAmsInit(AmsInterface *tsif, char *epspec)
 	if (tsif->ept == NULL)
 	{
 		putErrmsg("Can't record endpoint name.", NULL);
-		closesocket(fd);
+		close(fd);
 		return -1;
 	}
 
@@ -287,7 +311,7 @@ static void	*udpAmsReceiver(void *parm)
 	while (1)
 	{
 		fromSize = sizeof fromAddr;
-		length = irecvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
+		length = recvfrom(fd, buffer, UDPTS_MAX_MSG_LEN, 0,
 				(struct sockaddr *) &fromAddr, &fromSize);
 		if (length < 2)	/*	length == 1 is "shutdown"	*/
 		{
@@ -301,8 +325,32 @@ static void	*udpAmsReceiver(void *parm)
 				putSysErrmsg("udpts failed receiving AMS \
 message", NULL);
 			}
+			else	/*	Short datagram: possible shutdown.	*/
+			{
+				struct sockaddr_in	boundAddr;
+				socklen_t		boundSize;
 
-			closesocket(fd);
+				/*	udpShutdown() signals shutdown by
+				 *	sending a 1-byte datagram to this
+				 *	socket's own bound address, so honor
+				 *	the signal only when it actually
+				 *	originates from that address.  A short
+				 *	datagram from any other peer is spoofed
+				 *	and must not shut the receiver down.	*/
+
+				boundSize = sizeof boundAddr;
+				if (getsockname(fd, (struct sockaddr *)
+						&boundAddr, &boundSize) < 0
+				|| fromAddr.sin_family != boundAddr.sin_family
+				|| fromAddr.sin_addr.s_addr
+						!= boundAddr.sin_addr.s_addr
+				|| fromAddr.sin_port != boundAddr.sin_port)
+				{
+					continue;	/*	Ignore it.	*/
+				}
+			}
+
+			close(fd);
 			MRELEASE(buffer);
 			tsif->sap = NULL;
 			return NULL;

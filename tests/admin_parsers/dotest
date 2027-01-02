@@ -123,15 +123,22 @@ echo "Running parser regression tests..."
 # ==========================================
 # BIBEADMIN
 # ==========================================
-run_file_test "bibeadmin" "test_bibe_bsr.rc" \
-    "a bcla ipn:1.1 1 2 foo 86400 1 1 1 0" \
-    "Invalid bsrFlags" \
-    "bibeadmin rejected trailing garbage in bsrFlags." || exit $RETVAL
+# BIBE is an opt-in build as of ION 4.2.1 (configure --enable-bibe) and is
+# disabled by default; run its parser checks only when bibeadmin is built.
+if command -v bibeadmin >/dev/null 2>&1
+then
+    run_file_test "bibeadmin" "test_bibe_bsr.rc" \
+        "a bcla ipn:1.1 1 2 foo 86400 1 1 1 0" \
+        "Invalid bsrFlags" \
+        "bibeadmin rejected trailing garbage in bsrFlags." || exit $RETVAL
 
-run_file_test "bibeadmin" "test_bibe_life.rc" \
-    "a bcla ipn:1.1 1 2 ipn:2.1 128 86400foo 1 1 0" \
-    "Invalid lifespan" \
-    "bibeadmin rejected trailing garbage in lifespan." || exit $RETVAL
+    run_file_test "bibeadmin" "test_bibe_life.rc" \
+        "a bcla ipn:1.1 1 2 ipn:2.1 128 86400foo 1 1 0" \
+        "Invalid lifespan" \
+        "bibeadmin rejected trailing garbage in lifespan." || exit $RETVAL
+else
+    echo "SKIP: BIBE not built (configure with --enable-bibe); skipping bibeadmin parser checks."
+fi
 
 # ==========================================
 # BPSECADMIN

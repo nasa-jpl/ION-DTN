@@ -21,8 +21,10 @@ extern int	ltpadmin(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpclock(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpdeliv(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpmeter(int, int, int, int, int, int, int, int, int, int);
+#ifndef NO_NET
 extern int	udplsi(int, int, int, int, int, int, int, int, int, int);
 extern int	udplso(int, int, int, int, int, int, int, int, int, int);
+#endif
 extern int	bpadmin(int, int, int, int, int, int, int, int, int, int);
 extern int	bpclock(int, int, int, int, int, int, int, int, int, int);
 extern int	bptransit(int, int, int, int, int, int, int, int, int, int);
@@ -35,7 +37,11 @@ extern int	cpsd(int, int, int, int, int, int, int, int, int, int);
 #endif
 extern int	ltpcli(int, int, int, int, int, int, int, int, int, int);
 extern int	ltpclo(int, int, int, int, int, int, int, int, int, int);
-extern int	bibeclo(int, int, int, int, int, int, int, int, int, int);
+#ifdef NO_NET
+extern int	eppcli(int, int, int, int, int, int, int, int, int, int);
+extern int	eppclo(int, int, int, int, int, int, int, int, int, int);
+extern int	sppclo(int, int, int, int, int, int, int, int, int, int);
+#endif
 extern int	ipnadmin(int, int, int, int, int, int, int, int, int, int);
 extern int	ipnfw(int, int, int, int, int, int, int, int, int, int);
 extern int	ipnadminep(int, int, int, int, int, int, int, int, int, int);
@@ -88,8 +94,10 @@ FUNCPTR	sm_FindFunction(char *name, int *priority, int *stackSize)
 		{ "ltpclock",	(FUNCPTR) ltpclock,	ICI_PRIORITY,	32768 },
 		{ "ltpdeliv",	(FUNCPTR) ltpdeliv,	ICI_PRIORITY,	32768 },
 		{ "ltpmeter",	(FUNCPTR) ltpmeter,	ICI_PRIORITY,	32768 },
+#ifndef NO_NET
 		{ "udplsi",	(FUNCPTR) udplsi,	ICI_PRIORITY,	32768 },
 		{ "udplso",	(FUNCPTR) udplso,	ICI_PRIORITY,	32768 },
+#endif
 		{ "bpadmin",	(FUNCPTR) bpadmin,	ICI_PRIORITY,	32768 },
 		{ "bpclock",	(FUNCPTR) bpclock,	ICI_PRIORITY,	4096  },
 		{ "bptransit",	(FUNCPTR) bptransit,	ICI_PRIORITY,	4096  },
@@ -102,7 +110,11 @@ FUNCPTR	sm_FindFunction(char *name, int *priority, int *stackSize)
 #endif
 		{ "ltpcli",	(FUNCPTR) ltpcli,	ICI_PRIORITY,	32768 },
 		{ "ltpclo",	(FUNCPTR) ltpclo,	ICI_PRIORITY,	32768 },
-		{ "bibeclo",	(FUNCPTR) bibeclo,	ICI_PRIORITY,	32768 },
+#ifdef NO_NET
+		{ "eppcli",	(FUNCPTR) eppcli,	ICI_PRIORITY,	32768 },
+		{ "eppclo",	(FUNCPTR) eppclo,	ICI_PRIORITY,	32768 },
+		{ "sppclo",	(FUNCPTR) sppclo,	ICI_PRIORITY,	32768 },
+#endif
 		{ "ipnadmin",	(FUNCPTR) ipnadmin,	ICI_PRIORITY,	32768 },
 		{ "ipnfw",	(FUNCPTR) ipnfw,	ICI_PRIORITY,	65536 },
 		{ "ipnadminep",	(FUNCPTR) ipnadminep,	ICI_PRIORITY,	24576 },

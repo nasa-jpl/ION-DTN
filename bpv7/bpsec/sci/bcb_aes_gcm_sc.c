@@ -255,7 +255,7 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 	if ((bytesRemaining = zco_length(sdr, *dataObj)) <= 0)
 	{
 		BPSEC_DEBUG_ERR("%s", "Data object has no data.");
-		sdr_cancel_xn(sdr);
+		oK(sdr_end_xn(sdr));
 		return -1;
 	}
 	zco_start_transmitting(*dataObj, &dataReader);
@@ -265,7 +265,7 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 	if ((context = csi_ctx_init(suite, sesKey, function)) == NULL)
 	{
 		BPSEC_DEBUG_ERR("%s", "Can't get context.");
-		sdr_cancel_xn(sdr);
+		oK(sdr_end_xn(sdr));
 		BPSEC_DEBUG_PROC("%s", "--> NULL");
 		return -1;
 	}
@@ -280,7 +280,7 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 	{
 		BPSEC_DEBUG_ERR("Predicted bad ciphertext length: %d", cipherBufLen);
 		csi_ctx_free(suite, context);
-		sdr_cancel_xn(sdr);
+		oK(sdr_end_xn(sdr));
 
 		BPSEC_DEBUG_PROC("--> %d", -1);
 		return -1;
@@ -321,7 +321,7 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 			result = bpsec_util_sdrBlkConvert(suite, context, &blocksize, &dataReader,
 					cipherBufLen, &cipherZco, function);
 
-			if(csi_crypt_finish(suite, context, function, parms) == ERROR)
+			if(result > 0 && csi_crypt_finish(suite, context, function, parms) == ERROR)
 			{
 				BPSEC_DEBUG_ERR("%s",
 						"Could not finish context.");
@@ -330,8 +330,9 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 		}
 	}
 
-	/* Step 5.2 - If cipher text is large or the SDR processing failed...*/
-	if (result <= 0)
+	/* Step 5.2 - Fall back to a file ONLY when the SDR had insufficient
+	 * space (result == 0). An auth/conversion error (-1) is terminal. */
+	if (result == 0)
 	{
 		double    siestaBytes = 0;
 		double    siestaUsec = 0;
@@ -357,7 +358,7 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 			result = bpsec_util_fileBlkConvert(suite, context, &blocksize, &dataReader,
 					cipherBufLen, &cipherZco, BPSEC_BAGSC_FILENAME, function);
 
-			if(csi_crypt_finish(suite, context, function, parms) == ERROR)
+			if(result > 0 && csi_crypt_finish(suite, context, function, parms) == ERROR)
 			{
 				BPSEC_DEBUG_ERR("%s",
 						"Could not finish context.");
@@ -367,8 +368,7 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 	}
 
 
-	/* Step 6 - Free resources. */
-	zco_destroy(sdr, *dataObj);
+	/* Step 6 - Free the crypto context; preserve the original until success. */
 	csi_ctx_free(suite, context);
 
 	/* Step 7 - If we could not process, signal error. */
@@ -376,11 +376,16 @@ int bpsec_bagscu_zcoCompute(uint32_t suite, SdrObject *dataObj, csi_val_t sesKey
 	{
 		BPSEC_DEBUG_ERR("Cannot process ciphertext of size " UVAST_FIELDSPEC,
 				(uvast) cipherBufLen);
-		sdr_cancel_xn(sdr);
+		if (cipherZco != 0)
+		{
+			zco_destroy(sdr, cipherZco);
+		}
+		oK(sdr_end_xn(sdr));
 		return -1;
 	}
 
-	/* Step 8 - Copy out cipher ZCO and vlose transaction. */
+	/* Step 8 - Replace the original only after authenticated conversion. */
+	zco_destroy(sdr, *dataObj);
 	if (sdr_end_xn(sdr) < 0)
 	{
 		BPSEC_DEBUG_ERR("%s", "Can't end encrypt txn.");
@@ -458,7 +463,6 @@ int bpsec_bagscu_inParmsGet(sc_state *state, AcqWorkArea *wk, BpsecInboundTarget
 	if((parms->icv.contents = MTAKE(parms->icv.len)) == NULL)
 	{
 		BPSEC_DEBUG_ERR("Unable to allocate an ICV of length %d.", parms->icv.len);
-		csi_cipherparms_free(*parms);
 		return ERROR;
 	}
 
@@ -681,8 +685,9 @@ int bpsec_bagsci_procOutBlk(sc_state *state, Lyst extraParms, Bundle *bundle, Bp
 
 	if(state->scRawKey.scValLength == 0)
 	{
-		/* Track the wrappedKey allocation immediately */
-		sc_value *wrappedKey = (sc_value *) bpsec_ctx_mbuftake(&ctx, sizeof(sc_value));
+		/* Do not track wrappedKey in ctx once inserted into
+		 * extraParms; bpsec_scv_lystCbDel owns its cleanup. */
+		sc_value *wrappedKey = (sc_value *) MTAKE(sizeof(sc_value));
 		if (wrappedKey == NULL)
 		{
 			bpsec_ctx_abort(&ctx);
@@ -692,6 +697,7 @@ int bpsec_bagsci_procOutBlk(sc_state *state, Lyst extraParms, Bundle *bundle, Bp
 		if(bpsec_rfc9173utl_sesKeyGet(state, BPSEC_BAGSC_PARM_LTK_NAME, BPSEC_BAGSC_PARM_WRAPPED_KEY, aes_variant, &key_value, wrappedKey) == ERROR)
 		{
 			BPSEC_DEBUG_ERR("Cannot get signing key for variant %d", aes_variant);
+			MRELEASE(wrappedKey);
 			bpsec_ctx_abort(&ctx);
 			return ERROR;
 		}
@@ -702,6 +708,8 @@ int bpsec_bagsci_procOutBlk(sc_state *state, Lyst extraParms, Bundle *bundle, Bp
 		{
 			BPSEC_DEBUG_ERR("%s", "Unable to store wrapped key.");
 			bpsec_scv_clear(0, &(state->scRawKey));
+			bpsec_scv_clear(0, wrappedKey);
+			MRELEASE(wrappedKey);
 			bpsec_ctx_abort(&ctx);
 			return ERROR;
 		}
@@ -779,8 +787,8 @@ int bpsec_bagsci_procOutBlk(sc_state *state, Lyst extraParms, Bundle *bundle, Bp
 
 	if((result != ERROR) && (csi_parms.icv.len != 0))
 	{
-		/* Track the tag immediately */
-		sc_value *tag = (sc_value *) bpsec_ctx_mbuftake(&ctx, sizeof(sc_value));
+		/* Allocate tag; state->scStResults owns it once inserted. */
+		sc_value *tag = (sc_value *) MTAKE(sizeof(sc_value));
 
 		if(tag == NULL)
 		{
@@ -790,12 +798,16 @@ int bpsec_bagsci_procOutBlk(sc_state *state, Lyst extraParms, Bundle *bundle, Bp
 		else
 		{
 			*tag = bpsec_scv_memCsiConvert(csi_parms.icv, SC_VAL_TYPE_RESULT, BPSEC_BAGSC_RESULT_TAG);
+			/* Transfer icv.contents ownership to tag. */
+			csi_parms.icv.contents = NULL;
+			csi_parms.icv.len = 0;
 
 			if((lyst_insert_last(state->scStResults, tag)) == NULL)
 			{
 				BPSEC_DEBUG_ERR("%s",
 						"Unable to append new result.");
 				bpsec_scv_clear(0, tag);
+				MRELEASE(tag);
 				result = ERROR;
 			}
 		}

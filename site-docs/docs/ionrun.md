@@ -2,35 +2,6 @@
 
 `ionrun` is a command-line utility that simplifies setting up and running ION. It provides an interactive wizard that generates the ION configuration files needed for common network topologies, and then launches ION in a user-specified working directory.
 
-- [ionrun - Interactive ION Setup and Launch Utility](#ionrun---interactive-ion-setup-and-launch-utility)
-  - [Overview](#overview)
-  - [Usage](#usage)
-  - [Interactive Wizard](#interactive-wizard)
-    - [Topology Types](#topology-types)
-    - [Node Configuration](#node-configuration)
-    - [Convergence Layers](#convergence-layers)
-    - [CFDP (File Transfer)](#cfdp-file-transfer)
-    - [Port Numbers](#port-numbers)
-  - [Generated Files](#generated-files)
-    - [ionrun.rc](#ionrunrc)
-    - [ionrun.meta](#ionrunmeta)
-    - [ionrun.ionconfig (same-host only)](#ionrunionconfig-same-host-only)
-    - [Per-Node Subdirectories](#per-node-subdirectories)
-  - [Examples](#examples)
-    - [Loopback Test](#loopback-test)
-    - [Two-Node Network](#two-node-network)
-    - [Three-Node Relay with Mixed Convergence Layers](#three-node-relay-with-mixed-convergence-layers)
-    - [Two Nodes on the Same Host](#two-nodes-on-the-same-host)
-    - [Three Nodes on the Same Host](#three-nodes-on-the-same-host)
-    - [Custom Port Numbers](#custom-port-numbers)
-    - [Regenerate Configuration](#regenerate-configuration)
-  - [Multi-Node Workflow](#multi-node-workflow)
-    - [Remote (Multi-Host)](#remote-multi-host)
-    - [Same-Host](#same-host)
-  - [Environment Variables](#environment-variables)
-  - [Pre-Existing Configurations](#pre-existing-configurations)
-  - [How It Works](#how-it-works)
-
 ## Overview
 
 `ionrun` eliminates the need to manually write ION configuration files for common scenarios. It:
@@ -49,7 +20,7 @@ ionrun [options] <working_directory>
 
 Options:
   -h, --help            Show help message
-  -s, --stop            Stop ION in the working directory (runs ionstop)
+  -s, --stop            Stop ION in the working directory
   -n, --node <name>     Start a specific node (skip interactive selection)
   -g, --generate-only   Generate config files without starting ION
   -f, --force           Regenerate config even if one already exists
@@ -512,9 +483,42 @@ This approach ensures all nodes share an identical contact plan and consistent r
 
 For same-host topologies (`2-node (same host)` and `3-node (same host)`), `ionrun` creates per-node subdirectories, each containing a standalone `ionrun.rc` and `ionrun.ionconfig` with unique shared memory keys and ports. The workflow is:
 
-1. **Generate once**: Run `ionrun -g <workdir>` to create subdirectories and configs for all nodes.
-2. **Start each node**: In separate terminals, run `ionrun -n <nodename> <workdir>` for each node.
-3. **Stop all nodes**: Run `ionrun -s <workdir>` to stop all ION instances and clean up shared memory.
+One command can generate the configuration and start every node.
+
+```sh
+ionrun --topology=3node-local --cl=ltp --start-all ./relay-test
+ionrun --test ./relay-test
+ionrun --stop ./relay-test
+```
+
+Use `--generate-only` to write configs without starting ION.
+To start a single node later, run `ionrun -n <nodename> <workdir>`.
+
+For a repeatable setup, save one of these examples as an answer file
+and run `ionrun --batch <file> --start-all <workdir>`.
+
+```ini
+# Single-node UDP loopback
+topology=loopback
+cl=udp
+```
+
+```ini
+# Two TCP nodes on the same host
+topology=2node-local
+cl=tcp
+node1_name=sender
+node2_name=receiver
+```
+
+```ini
+# Three LTP nodes on the same host
+topology=3node-local
+cl=ltp
+node1_name=sender
+node2_name=relay
+node3_name=receiver
+```
 
 Each node runs from its own subdirectory. The `ION_NODE_LIST_DIR` environment variable is set to the parent working directory so ION can track all instances via the `ion_nodes` file. The `ION_NODE_WDNAME` variable is set to the node's subdirectory so ION commands can be run from any directory.
 
@@ -565,7 +569,9 @@ Use `-n` to skip the prompt: `ionrun -n node1 my-test`.
 
 Detection priority: `ionrun.meta` (ionrun-generated config) > top-level `ionrun.rc` (bare combined file) > subdirectories with `start_<name>.sh` (pre-existing config) > wizard (new directory).
 
-When stopping (`ionrun -s`) a directory with no `ionrun.meta`, ionrun uses `killm` to terminate all ION processes.
+`ionrun --stop` and `ionrun --clean` use directory-scoped shutdown.
+Use the `ionexit` binary built with this version of `ionrun`.
+For explicit host-wide recovery, run `killm f`.
 
 ## How It Works
 

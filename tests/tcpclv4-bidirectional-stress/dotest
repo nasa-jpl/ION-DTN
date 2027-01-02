@@ -1,0 +1,210 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) Bidirectional Stress Test
+#
+# Drives sustained traffic in BOTH directions at once over a single
+# bidirectional TCPCLv4 session, then exchanges a file each way. Verifies:
+#   - interleaved TX/RX transfers on one session lose no bundles (a regression
+#     guard for transfer-tracking and slot-reuse races, which surface only under
+#     back-to-back two-way traffic)
+#   - both nodes' source SDRs drain to zero (XFER_ACK feedback)
+#
+#   Node 2 (ipn:2)  <== tcpclv4 ==>  Node 3 (ipn:3)
+
+count=200           # bundles per direction
+bundle_size=10000   # bytes (well under the 256KB Transfer MRU)
+file_kb=200         # one file per direction
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: ${count} x ${bundle_size}B both ways at once, then a"
+echo "    ${file_kb}KB file each way, with no loss and full SDR drain."
+echo
+echo "########################################"
+
+fail=0
+
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+bundle_count()   # run in a node directory
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+echo "Starting node 3..."
+cd 3.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 3 not started: aborting"; exit 1; }
+
+echo "Starting node 2..."
+cd ../2.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 2 not started: aborting"; exit 1; }
+
+cd ../2.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+cd ../3.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+sleep 1
+
+echo "Waiting for tcpclv4 on both nodes..."
+if waitForLog "tcpclv4 is running" ../3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" ../2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on both nodes."
+else
+    echo "ERROR: tcpclv4 did not start on both nodes."
+    tail -20 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    tail -20 ../3.ipn.tcpclv4/ion.log 2>/dev/null
+    exit 1
+fi
+sleep 1
+
+# Phase 1: simultaneous bidirectional burst
+echo
+echo "=== Phase 1: ${count} x ${bundle_size}B both directions at once ==="
+cd ../3.ipn.tcpclv4 || exit 1
+bpcounter ipn:3.2 $count > counter.out 2>&1 &
+counter3_pid=$!
+cd ../2.ipn.tcpclv4 || exit 1
+bpcounter ipn:2.2 $count > counter.out 2>&1 &
+counter2_pid=$!
+sleep 1
+
+cd ../2.ipn.tcpclv4 || exit 1
+bpdriver $count ipn:2.1 ipn:3.2 -$bundle_size t300 > driver.out 2>&1 &
+driver2_pid=$!
+cd ../3.ipn.tcpclv4 || exit 1
+bpdriver $count ipn:3.1 ipn:2.2 -$bundle_size t300 > driver.out 2>&1 &
+driver3_pid=$!
+
+wait $driver2_pid
+wait $driver3_pid
+echo "Both drivers finished sending."
+
+# bpcounter exits once it has received COUNT bundles.
+# shellcheck disable=SC2329  # invoked indirectly via waitForPredicate
+countersDone()
+{
+    ! kill -0 "$counter2_pid" 2>/dev/null \
+    && ! kill -0 "$counter3_pid" 2>/dev/null
+}
+waitForPredicate countersDone 90000 2000
+kill $counter2_pid $counter3_pid 2>/dev/null
+
+rx3=$(grep -c "bundle" ../3.ipn.tcpclv4/counter.out 2>/dev/null)
+rx2=$(grep -c "bundle" ../2.ipn.tcpclv4/counter.out 2>/dev/null)
+if kill -0 $counter2_pid 2>/dev/null || kill -0 $counter3_pid 2>/dev/null
+then
+    echo "ERROR: a bpcounter did not receive all ${count} bundles."
+    echo "  node 2 received ${rx2}, node 3 received ${rx3} of ${count}."
+    echo "  node 2 counter tail:"; tail -3 ../2.ipn.tcpclv4/counter.out
+    echo "  node 3 counter tail:"; tail -3 ../3.ipn.tcpclv4/counter.out
+    fail=1
+else
+    echo "SUCCESS: both directions delivered all ${count} bundles."
+fi
+wait $counter2_pid 2>/dev/null
+wait $counter3_pid 2>/dev/null
+
+# Phase 2: a file each way
+if [ $fail -eq 0 ]
+then
+    echo
+    echo "=== Phase 2: ${file_kb}KB file each way ==="
+    cd ../2.ipn.tcpclv4 || exit 1
+    dd if=/dev/urandom of=sendfile bs=1024 count=${file_kb} 2>/dev/null
+    md5_2=$(md5sum sendfile | awk '{print $1}')
+    size=$(wc -c < sendfile)
+    cd ../3.ipn.tcpclv4 || exit 1
+    dd if=/dev/urandom of=sendfile bs=1024 count=${file_kb} 2>/dev/null
+    md5_3=$(md5sum sendfile | awk '{print $1}')
+
+    cd ../3.ipn.tcpclv4 || exit 1
+    rm -f testfile[0-9]*
+    bprecvfile ipn:3.1 1 & RECV3=$!
+    cd ../2.ipn.tcpclv4 || exit 1
+    rm -f testfile[0-9]*
+    bprecvfile ipn:2.1 1 & RECV2=$!
+    sleep 2
+
+    # Send from the .2 endpoint so it does not collide with the .1 endpoint
+    # bprecvfile holds open for the inbound file.
+    cd ../2.ipn.tcpclv4 || exit 1
+    bpsendfile ipn:2.2 ipn:3.1 sendfile
+    cd ../3.ipn.tcpclv4 || exit 1
+    bpsendfile ipn:3.2 ipn:2.1 sendfile
+
+    ok=0
+    for _ in $(seq 1 60)
+    do
+        if [ -f ../3.ipn.tcpclv4/testfile1 ] \
+        && [ -f ../2.ipn.tcpclv4/testfile1 ] \
+        && [ "$(wc -c < ../3.ipn.tcpclv4/testfile1 2>/dev/null)" -eq "$size" ] \
+        && [ "$(wc -c < ../2.ipn.tcpclv4/testfile1 2>/dev/null)" -eq "$size" ]
+        then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+
+    kill $RECV2 $RECV3 2>/dev/null
+    wait $RECV2 2>/dev/null
+    wait $RECV3 2>/dev/null
+
+    got3=$(md5sum ../3.ipn.tcpclv4/testfile1 2>/dev/null | awk '{print $1}')
+    got2=$(md5sum ../2.ipn.tcpclv4/testfile1 2>/dev/null | awk '{print $1}')
+    if [ "$ok" -eq 1 ] && [ "$got3" = "$md5_2" ] && [ "$got2" = "$md5_3" ]
+    then
+        echo "SUCCESS: both files delivered intact (MD5 match both ways)."
+    else
+        echo "ERROR: a file was missing or corrupted."
+        ls -l ../2.ipn.tcpclv4/testfile1 ../3.ipn.tcpclv4/testfile1 2>/dev/null
+        fail=1
+    fi
+fi
+
+# SDR drain on both nodes
+if [ $fail -eq 0 ]
+then
+    echo
+    echo "=== source SDR drain ==="
+    sleep 3
+    cd ../2.ipn.tcpclv4 || exit 1
+    c2=$(bundle_count)
+    cd ../3.ipn.tcpclv4 || exit 1
+    c3=$(bundle_count)
+    if [ "$c2" -eq 0 ] 2>/dev/null && [ "$c3" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: both SDRs clear."
+    else
+        echo "ERROR: SDR not drained (node 2=${c2}, node 3=${c3})."
+        fail=1
+    fi
+fi
+
+echo
+echo "tcpclv4 bidirectional-stress test completed (FAIL=$fail)."
+exit $fail

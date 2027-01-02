@@ -537,7 +537,7 @@ int	main(int argc, char *argv[])
 	socklen_t addr_len = sizeof(rtp.local_addr.addr);
 	if (getsockname(rtp.linkSocket, (struct sockaddr*)&rtp.local_addr.addr, &addr_len) < 0)
 	{
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putSysErrmsg("LSO can't get socket name", NULL);
 		return 1;
 	}
@@ -557,7 +557,7 @@ int	main(int argc, char *argv[])
 	if (pthread_begin(&receiverThread, NULL, udplsa_handle_datagrams,
 			&rtp, "udplso_receiver"))
 	{
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putSysErrmsg("udplso can't create receiver thread", NULL);
 		return 1;
 	}
@@ -598,7 +598,7 @@ int	main(int argc, char *argv[])
 	buffers = MTAKE(spanBuf.maxSegmentSize * batchLimit);
 	if (buffers == NULL)
 	{
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putErrmsg("No space for segment buffer array.", NULL);
 		return 1;
 	}
@@ -607,7 +607,7 @@ int	main(int argc, char *argv[])
 	if (iovecs == NULL)
 	{
 		MRELEASE(buffers);
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putErrmsg("No space for iovec array.", NULL);
 		return 1;
 	}
@@ -617,7 +617,7 @@ int	main(int argc, char *argv[])
 	{
 		MRELEASE(iovecs);
 		MRELEASE(buffers);
-		closesocket(rtp.linkSocket);
+		close(rtp.linkSocket);
 		putErrmsg("No space for mmsghdr array.", NULL);
 		return 1;
 	}
@@ -975,7 +975,7 @@ segment batch.", NULL);
 			pthread_join(receiverThread, NULL);
 		}
 
-		closesocket(fd);
+		close(fd);
 	}
 	else
 	{
@@ -984,7 +984,7 @@ segment batch.", NULL);
 		pthread_join(receiverThread, NULL);
 	}
 
-	closesocket(rtp.linkSocket);
+	close(rtp.linkSocket);
 	ion_atomic_mutex_destroy(&rtp.running);
 
 	writeErrmsgMemos();

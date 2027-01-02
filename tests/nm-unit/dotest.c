@@ -9,16 +9,23 @@ TODO:
 - Split into seperate files for each unit under test, making this file a driver only
 
  */
+
+#include "ion.h"
+
+#include <stdbool.h>
 #include <stdio.h>
 
-// Headers under test
-#include "shared/utils/utils.h"
-#include "shared/msg/msg.h"
+#include "nm/shared/utils/db.h"
+#include "nm/shared/utils/nm_types.h"
+#include "nm/shared/utils/vector.h"
+#include "nm/shared/primitives/ari.h"
+#include "nm/shared/primitives/blob.h"
+#include "nm/shared/msg/msg.h"
+#include "nm/shared/utils/utils.h"
+#include "nm/shared/utils/debug.h"
 
-// Test Utilities
 #include "check.h"
 #include "testutil.h"
-#include "unity.h"
 
 #define check(bool) if (!(bool)) { printf("END: FAILED at %s:%d after %i sub-checks passed\n", __FILE__, __LINE__, group_pass); return 0; } else { group_pass++; }
 #define end_group() printf("END: %i checks passed\n", group_pass); return 1;
@@ -112,9 +119,6 @@ int test_simple_ari(char *desc, char* cbor, amp_type_e type)
  * -
  */
 int test_msg_grp_deserialize(void) { // TODO: Remove or finish this function
-	msg_grp_t *grp = NULL;
-	int success = AMP_FAIL;
-
 	init_group("TEST msg_grp_deserialize");
 
 
@@ -136,6 +140,9 @@ int test_msg_grp_deserialize(void) { // TODO: Remove or finish this function
 	ari_release(ari, 1);
 
 #if 0 // Requires a fully constructed message, not just the debug part
+	msg_grp_t *grp = NULL;
+	int success = AMP_FAIL;
+
 	// Attempt to Deserialize
 	grp = msg_grp_deserialize(buf, &success);
 	check(success==AMP_OK);

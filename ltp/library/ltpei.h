@@ -19,6 +19,10 @@
 #ifndef LTPEI_H
 #define LTPEI_H
 
+#include "ltpP.h"
+#include "lyst.h"
+#include "sdrxn.h"
+
 /*****************************************************************************
  *                           CALLBACK TYPE DEFINITIONS                       *
  *****************************************************************************/
@@ -28,10 +32,18 @@ segment content of an inbound segment is processed.
 
 Parameters:
 - segment : the inbound segment
+- headerExtensions : the parsed inbound header extension fields, or NULL
+- trailerExtensions : the parsed inbound trailer extension fields, or NULL
 - segmentRawData : the raw data of the inbound segment
-- session : the session
-- span : the Ltp span
 - vspan : the ltp vspan
+
+The headerExtensions and trailerExtensions lists are allocated only when the
+segment carries at least one extension field of that type; when the
+corresponding extension count is zero the parameter is NULL rather than an
+empty Lyst.  A callback must therefore treat a NULL list the same as a list
+that contains no matching extension field -- for an authentication rule that
+requires the field, that means rejecting the segment as not authentic.  The
+in-tree authentication callback follows this convention.
 
 Returns:
 - 0 if the callback does not need to call off the segment processing

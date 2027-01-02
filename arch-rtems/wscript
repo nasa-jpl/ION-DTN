@@ -22,16 +22,36 @@ def init(ctx):
 
 
 def bsp_configure(conf, arch_bsp):
-    # Add BSP specific configuration checks
-    pass
+    # --no-net is a global option, but build() compiles under the per-BSP
+    # variant env, so NO_NET must be set here (where conf.env is that variant
+    # env) and not only on the top env in configure() -- otherwise -DNO_NET
+    # never reaches the compile.
+    conf.env.NO_NET = bool(conf.options.no_net)
+    conf.env.RTEMS_QEMU = bool(conf.options.rtems_qemu)
 
 
 def options(opt):
     rtems.options(opt)
+    opt.add_option('--no-net', action='store_true', default=False,
+                   dest='no_net',
+                   help='build without IP networking (no rtems-libbsd); bundles '
+                        'move over the statically-linked EPP CLA. Required for '
+                        'the Cortex-R5 RPU BSP; forces DGR, TCPCL and AMS off.')
+    opt.add_option('--rtems-qemu', action='store_true', default=False,
+                   dest='rtems_qemu',
+                   help='target emulation (Xilinx QEMU): apply the emulation-only '
+                        'full-DDR linker map on the zynqmp_rpu_lock_step BSP. Omit '
+                        'for hardware, which must supply its own DDR map.')
 
 
 def configure(conf):
     rtems.configure(conf, bsp_configure=bsp_configure)
+    conf.env.NO_NET = bool(conf.options.no_net)
+    conf.env.RTEMS_QEMU = bool(conf.options.rtems_qemu)
+    conf.msg('ION IP networking',
+             'disabled (NO_NET / EPP CLA)' if conf.env.NO_NET else 'enabled')
+    conf.msg('RTEMS target',
+             'emulation (QEMU DDR map)' if conf.env.RTEMS_QEMU else 'hardware')
     conf.define('CSI_SUITE_NAME', 'NULL Suites')
     conf.write_config_header('config.h', top=True)
 
@@ -58,6 +78,21 @@ def build(bld):
     ENABLE_TCPCL = 1
     ENABLE_AMS = 1
 
+    # NO_NET: build with no IP networking stack (no rtems-libbsd). Required by
+    # the Cortex-R5 RPU BSP, which has no network stack; bundles move over the
+    # statically-linked EPP CLA (ION_STATIC_LINKAGE_NO_DLOPEN) instead. DGR,
+    # TCPCL, the UDP/LTP link service and AMS all need IP, so a no-network build
+    # forces them off. Selected at configure time with `./waf configure
+    # --no-net`; the default keeps the networked A9/aarch64 build unchanged.
+    # (bld.env.NO_NET is an empty list -- falsy -- for configs predating the
+    # option, so it safely defaults to 0.)
+    NO_NET = 1 if bld.env.NO_NET else 0
+
+    if NO_NET == 1:
+        ENABLE_DGR = 0
+        ENABLE_TCPCL = 0
+        ENABLE_AMS = 0
+
     # AMS requires DGR: the test MIB uses DGR as primary transport service.
     if ENABLE_AMS == 1 and ENABLE_DGR == 0:
         bld.fatal('ENABLE_AMS requires ENABLE_DGR (test MIB primary pts=dgr)')
@@ -81,13 +116,19 @@ def build(bld):
         'SPACE_ORDER=%d' % space_order,
         'LONG_LONG_OKAY=%d' % long_long_okay,
         'PRIVATE_SYMTAB',
-        'USING_RTEMS_LIBBSD',
         # AMS over DGR
         # AMS with the DGR adds a lot of threads to the build
         # without AMS this is not necessary and MAX_SPAWNS can be 32
         'MAX_SPAWNS=64',
         'MAX_POSIX_TASKS=100',
     ]
+
+    # Networking defines: libbsd for the IP build; for the no-network build,
+    # NO_NET plus the EPP static-linkage macro (no dlopen in the LWT image).
+    if NO_NET == 1:
+        iondefines += ['NO_NET', 'ION_STATIC_LINKAGE_NO_DLOPEN']
+    else:
+        iondefines += ['USING_RTEMS_LIBBSD']
 
     # Add conditional defines for DGR
     if ENABLE_DGR == 1:
@@ -182,11 +223,13 @@ def build(bld):
         'ltpclock.c',
         'ltpdeliv.c',
         'ltpmeter.c',
-        'udplsi.c',
-        'udplso.c',
         'ltpadmin.c',
         'ltpsecadmin.c',
     ]
+
+    # UDP/IP LTP link-service daemons; excluded from the no-network build.
+    if NO_NET == 0:
+        ltpsource += ['udplsi.c', 'udplso.c']
 
     ltpinclude = ['../ltp/include', '../ltp/library', '../ltp/library/ext']
 
@@ -197,8 +240,11 @@ def build(bld):
         'ltpei.c',
         'ltpsec.c',
         'libsda.c',
-        'libudplsa.c',
     ]
+
+    # UDP/IP LTP link-service adapter; excluded from the no-network build.
+    if NO_NET == 0:
+        ltplibsources += ['libudplsa.c']
 
     # not included in port
     ltpudplsasources = []
@@ -218,8 +264,6 @@ def build(bld):
         'ipnadminep.c',
         'ltpcli.c',
         'ltpclo.c',
-        'bibeadmin.c',
-        'bibeclo.c',
         'imcadminep.c',
         'imcfw.c',
     ]
@@ -248,7 +292,6 @@ def build(bld):
         'sc_value.c',
         'bpsec_util.c',
         'bpsec_asb.c',
-        'bibe.c',
         'libbp.c',
         'libbpP.c',
         'libbpnm.c',
@@ -291,7 +334,6 @@ def build(bld):
         '../bpv7/tcp',
         '../bpv7/udp',
         '../bpv7/library/ext/snw',
-        '../bpv7/bibe',
         '../bpv7/imc',
         '../bpv7/saga',
         '../bpv7/dtn2',
@@ -396,6 +438,19 @@ def build(bld):
     if ENABLE_AMS == 1:
         csrcs += ['amsd.c']
 
+    # EPP convergence layer: the no-network bundle transport.  Links the
+    # statically-bound provider (ION_STATIC_LINKAGE_NO_DLOPEN; the LWT image
+    # has no dlopen): the eppcli/eppclo daemons, the libeppcla send helper,
+    # and the loopback provider that resolves the provider symbols at link
+    # time (one provider only; a real SDLP provider replaces it in Phase 3).
+    if NO_NET == 1:
+        csrcs += ['eppcli.c', 'eppclo.c', 'libeppcla.c',
+                  'epp_loopback_provider.c']
+        # SPP convergence layer: egress-only (sppclo output daemon + send
+        # helper + loopback provider; no induct), used to exercise the
+        # provider's bit-bucket mode for one-way egress throughput.
+        csrcs += ['sppclo.c', 'libsppcla.c', 'spp_loopback_provider.c']
+
     # Minimal BP/LTP port - excluding BSS
     # DGR conditionally included based on the ENABLE_DGR flag
     includes = ['./'] + iciinclude + ltpinclude + bpinclude + cfdpinclude
@@ -406,6 +461,10 @@ def build(bld):
 
     if ENABLE_AMS == 1:
         includes += amsinclude
+
+    # EPP/SPP CLA headers (eppcla.h, sppcla.h) for the no-network build.
+    if NO_NET == 1:
+        includes += ['../bpv7/epp', '../bpv7/spp']
 
     rtems.build(bld)
     bld.stlib(
@@ -490,6 +549,34 @@ def build(bld):
 
     # Note: RTEMS pthread functions are in rtemscpu library
 
+    # RTEMS core libs; libbsd only when networking is compiled in (order matters).
+    rtemslibs = ['rtemscpu', 'rtemsbsp']
+    if NO_NET == 0:
+        rtemslibs += ['bsd']
+    rtemslibs += ['m']
+
+    # On the ZynqMP RPU lock-step BSP under QEMU, replace the BSP's DDR region
+    # with an application linker script that claims the full ~2 GB the R5 can
+    # address (see linkcmds-zynqmp-rpu.ld). This is valid only while the R5 owns
+    # all of DDR, i.e. the emulation phase; the hardware port splits DDR with the
+    # A53 and must supply its own map. -qnolinkcmds suppresses the BSP's default
+    # "-T linkcmds" (added by its gcc spec) so ours is used instead.
+    #
+    # Match the BSP name exactly: a substring test would also fire for a future
+    # hardware RPU BSP and hand it this emulation-only window.  Even on an exact
+    # match the map is applied only for an explicit emulation build (--rtems-qemu);
+    # a hardware build that selects this same BSP without that option fails here
+    # rather than silently linking the emulation-only map.
+    ion_linkflags = []
+    if (bld.env.RTEMS_BSP or '').split('/')[-1] == 'zynqmp_rpu_lock_step':
+        if not bld.env.RTEMS_QEMU:
+            bld.fatal('The zynqmp_rpu_lock_step BSP selects the emulation-only '
+                      'full-DDR map. Pass --rtems-qemu for an emulated (QEMU) '
+                      'build, or supply a hardware DDR map that splits DDR with '
+                      'the A53.')
+        ldscript = bld.path.find_resource('linkcmds-zynqmp-rpu.ld')
+        ion_linkflags = ['-qnolinkcmds', '-Wl,-T,' + ldscript.abspath()]
+
     bld(
         features='c cprogram',
         target='ion.exe',
@@ -498,10 +585,6 @@ def build(bld):
         includes=includes,
         defines=iondefines,
         use=libuse,
-        lib=[
-            'rtemscpu',
-            'rtemsbsp',
-            'bsd',
-            'm',
-        ],  # RTEMS core, BSD networking, and Math libraries (order matters)
+        lib=rtemslibs,
+        linkflags=ion_linkflags,
     )

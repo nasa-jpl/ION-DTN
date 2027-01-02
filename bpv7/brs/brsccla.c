@@ -364,7 +364,7 @@ number>");
 	{
 		putErrmsg("Can't register with server.", itoa(ductSocket));
 		MRELEASE(buffer);
-		closesocket(ductSocket);
+		close(ductSocket);
 		return 1;
 	}
 
@@ -389,7 +389,7 @@ number>");
 		default:
 			writeMemo("[i] brsccla registration failed.");
 			MRELEASE(buffer);
-			closesocket(ductSocket);
+			close(ductSocket);
 			return 1;
 	}
 
@@ -397,7 +397,7 @@ number>");
 	{
 		writeMemo("[i] brs server judged inauthentic.");
 		MRELEASE(buffer);
-		closesocket(ductSocket);
+		close(ductSocket);
 		return 1;
 	}
 
@@ -420,7 +420,7 @@ number>");
 	{
 		putSysErrmsg("brsccla can't create receiver thread", NULL);
 		MRELEASE(buffer);
-		closesocket(ductSocket);
+		close(ductSocket);
 		return 1;
 	}
 
@@ -438,7 +438,7 @@ number>");
 	{
 		putSysErrmsg("brsccla can't create keepalive thread", NULL);
 		MRELEASE(buffer);
-		closesocket(ductSocket);
+		close(ductSocket);
 		return 1;
 	}
 

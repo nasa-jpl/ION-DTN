@@ -181,7 +181,7 @@ int	main(void)
 		exit(0);
 	}
 
-	signal(SIGINT, handleQuit);
+	isignal(SIGINT, handleQuit);
 
 	/*	Open first output file copy.				*/
 

@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+# Clean up old ION state and test artifacts for the three-node relay.
+echo "Cleaning up old ION..."
+export ION_NODE_LIST_DIR="$PWD"
+
+pkill -9 -x tcpclv4 2>/dev/null
+pkill -9 -x lt-tcpclv4 2>/dev/null
+
+killm f
+
+rm -f ion_nodes
+rm -f ion.log ion-system.log
+for n in 2 3 5
+do
+    rm -f ${n}.ipn.tcpclv4/ion.log ${n}.ipn.tcpclv4/testfile*
+    rm -f ${n}.ipn.tcpclv4/sendfile ${n}.ipn.tcpclv4/*.sdr
+done

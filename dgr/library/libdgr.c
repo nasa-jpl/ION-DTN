@@ -351,6 +351,9 @@ static int	hashDestId(unsigned short portNbr, unsigned int ipAddress)
 		unsigned short	portNbr;
 	} w;
 
+	/* Explicitly zero the entire footprint, including compiler padding */
+	memset(&w, 0, sizeof(w));
+
 	char		*name = (char *) &w;
 	int		length = sizeof(unsigned int) + sizeof(unsigned short);
 	int		i = 0;
@@ -583,13 +586,21 @@ static void	removeRecord(DgrSAP *sap, DgrRecord rec, LystElt arqElt,
 static void	adjustActiveDestChain(DgrSAP *sap, int destIdx)
 {
 	int	ceiling;
+	int	initialMoreActive;
 	DgrDest	*dest;
 	DgrDest	*other = NULL;
 	DgrDest	*next;
 	DgrDest	*prev;
 
 	dest = sap->dests + destIdx;
-	ceiling = dest->moreActiveDest;
+
+	/*
+	 * Static analysis note (scan-build): Cached locally to prevent
+	 * false null pointer dereference warnings after the loop.
+	 */
+	initialMoreActive = dest->moreActiveDest;
+	ceiling = initialMoreActive;
+
 	while (ceiling < DGR_MAX_DESTS)
 	{
 		other = sap->dests + ceiling;
@@ -603,23 +614,23 @@ static void	adjustActiveDestChain(DgrSAP *sap, int destIdx)
 		ceiling = other->moreActiveDest;
 	}
 
-	if (ceiling != dest->moreActiveDest)	/*	more active now	*/
+	if (ceiling != initialMoreActive)	/*	more active now	*/
 	{
 		/*	Detach from current neighbors in list.		*/
 
 		if (dest->lessActiveDest == -1)	/*	currently least	*/
 		{
-			sap->leastActiveDest = dest->moreActiveDest;
+			sap->leastActiveDest = initialMoreActive;
 		}
 		else	/*	Not currently the least active dest.	*/
 		{
 			prev = sap->dests + dest->lessActiveDest;
-			prev->moreActiveDest = dest->moreActiveDest;
+			prev->moreActiveDest = initialMoreActive;
 		}
 
 		/*	(Cannot already be the most active dest.)	*/
 
-		next = sap->dests + dest->moreActiveDest;
+		next = sap->dests + initialMoreActive;
 		next->lessActiveDest = dest->lessActiveDest;
 
 		/*	Insert before new ceiling, overtaking another.	*/
@@ -879,7 +890,7 @@ static int	sendMessage(DgrSAP *sap, DgrRecord rec, LystElt arqElt,
 	socketAddress.sin_family = AF_INET;
 	socketAddress.sin_port = htons(rec->portNbr);
 	socketAddress.sin_addr.s_addr = htonl(rec->ipAddress);
-	if (isendto(sap->udpSocket, sap->outputBuffer, length, 0, sockName,
+	if (sendto(sap->udpSocket, sap->outputBuffer, length, 0, sockName,
 			sizeof(struct sockaddr_in)) < 0)
 	{
 		putSysErrmsg("DGR can't send segment", NULL);
@@ -1772,7 +1783,7 @@ static int	sendAck(DgrSAP *sap, char *reportBuffer, int headerLength,
 
 	/*	ACK is now ready to transmit.				*/
 
-	if (isendto(sap->udpSocket, reportBuffer, length, 0, sockName,
+	if (sendto(sap->udpSocket, reportBuffer, length, 0, sockName,
 			sockaddrlen) < 0)
 	{
 		if (errno != EBADF)		/*	Socket closed.	*/
@@ -1851,7 +1862,7 @@ static int	sendReport(DgrSAP *sap, char *reportBuffer, int headerLength,
 
 	/*	Report is now ready to transmit.			*/
 
-	if (isendto(sap->udpSocket, reportBuffer, length, 0, sockName,
+	if (sendto(sap->udpSocket, reportBuffer, length, 0, sockName,
 			sockaddrlen) < 0)
 	{
 		if (errno != EBADF)		/*	Socket closed.	*/
@@ -2074,7 +2085,7 @@ static void	*receiver(void *parm)
 	while (1)
 	{
 		sockaddrlen = sizeof(struct sockaddr_in);
-		length = irecvfrom(sap->udpSocket, sap->inputBuffer,
+		length = recvfrom(sap->udpSocket, sap->inputBuffer,
 				DGR_BUF_SIZE, 0, sockName, &sockaddrlen);
 		if (length < 0)
 		{
@@ -2146,10 +2157,23 @@ recvfrom");
 			iwatch('s');
 		}
 
+		/*
+		 * Prevent 32-bit wrap. Ensure contentLength fits within
+		 * positive signed 32-bit int minus struct overhead.
+		 * Must check before sendReport to avoid ACKing dropped data.
+		 */
+		if (contentLength > (uvast) (INT_MAX
+				- sizeof(struct dgr_rec) + 1))
+		{
+			putErrmsg("Receiver dropped packet: length > capacity.",
+			          NULL);
+			continue;
+		}
+
 		/*	Now send acknowledgment (report).		*/
 
 		if (sendReport(sap, reportBuffer, headerLength, ckptSerialNbr,
-				    contentLength, sockName, sockaddrlen) < 0)
+		               contentLength, sockName, sockaddrlen) < 0)
 		{
 			break;		/*	Out of main loop.	*/
 		}
@@ -2206,7 +2230,7 @@ static void	cleanUpSAP(DgrSAP *sap)
 
 	if (sap->udpSocket >= 0)
 	{
-		closesocket(sap->udpSocket);
+		close(sap->udpSocket);
 	}
 
 	if (sap->outboundMsgs)
@@ -2505,7 +2529,7 @@ void	dgr_close(DgrSAP *sap)
 	}
 	else
 	{
-		if (isendto(sap->udpSocket, &shutdown, 1, 0, &sockName,
+		if (sendto(sap->udpSocket, &shutdown, 1, 0, &sockName,
 				sizeof(struct sockaddr_in)) < 0)
 		{
 			putSysErrmsg("DGR can't send shutdown packet", NULL);
@@ -2746,8 +2770,8 @@ rcSnoozes++;
 }
 
 int	dgr_receive(DgrSAP *sap, unsigned short *fromPortNbr,
-		unsigned int *fromIpAddress, char *content, int *length,
-		int *errnbr, int timeoutSeconds, DgrRC *rc)
+		unsigned int *fromIpAddress, char *content, int capacity,
+		int *length, int *errnbr, int timeoutSeconds, DgrRC *rc)
 {
 	int		timeoutUsec;
 	LystElt		elt;
@@ -2760,6 +2784,7 @@ int	dgr_receive(DgrSAP *sap, unsigned short *fromPortNbr,
 	CHKERR(length);
 	CHKERR(errnbr);
 	CHKERR(rc);
+	CHKERR(capacity > 0);
 	if (ion_atomic_get(&sap->state) == DgrSapDamaged)
 	{
 		writeMemo("[?] DGR access point damaged; close and reopen.");
@@ -2797,47 +2822,69 @@ int	dgr_receive(DgrSAP *sap, unsigned short *fromPortNbr,
 			return -1;
 		}
 
-		/*	Lyst is no longer empty, or SAP is now closed.	*/
+		/*	Lyst is no longer empty, or SAP is now closed.
+		 *	SAP might have been closed while we slept.	*/
 
-		break;				/*	Out of loop.	*/
-	}
+		if (ion_atomic_get(&sap->state) == DgrSapDamaged)
+		{
+			writeMemo("[?] DGR access point no longer usable.");
+			*rc = DgrFailed;
+			return 0;
+		}
 
-	/*	SAP might have been closed while we were sleeping.	*/
+		if (ion_atomic_get(&sap->state) == DgrSapClosed)
+		{
+			writeMemo("[i] DGR access point has been closed.");
+			*rc = DgrFailed;
+			return 0;
+		}
 
-	if (ion_atomic_get(&sap->state) == DgrSapDamaged)
-	{
-		writeMemo("[?] DGR access point no longer usable.");
-		*rc = DgrFailed;
-		return 0;
-	}
-
-	if (ion_atomic_get(&sap->state) == DgrSapClosed)
-	{
-		writeMemo("[i] DGR access point has been closed.");
-		*rc = DgrFailed;
-		return 0;
-	}
-
-	llcv_lock(sap->inboundCV);
-	elt = lyst_first(sap->inboundEvents);
-	if (elt == NULL)
-	{
+		llcv_lock(sap->inboundCV);
+		elt = lyst_first(sap->inboundEvents);
+		if (elt == NULL)
+		{
+			llcv_unlock(sap->inboundCV);
+			*rc = DgrInterrupted;
+			return 0;
+		}
+		rec = (DgrRecord) lyst_data(elt);
+		lyst_delete(elt);
 		llcv_unlock(sap->inboundCV);
-		*rc = DgrInterrupted;
-		return 0;
-	}
-	rec = (DgrRecord) lyst_data(elt);
-	lyst_delete(elt);
-	llcv_unlock(sap->inboundCV);
 
-	if (rec == NULL)
+		if (rec == NULL)
+		{
+			*rc =  DgrInterrupted;
+			return 0;
+		}
+
+		/*
+		 * Reject oversized inbound network payloads to prevent memory
+		 * corruption. The receiver bounds inbound content to DGR_BUF_SIZE
+		 * (65535 bytes), but callers may provide a smaller destination
+		 * capacity. Local delivery status records bypass this discard
+		 * and are safely truncated.
+		 */
+
+		if (rec->contentLength > capacity)
+		{
+			if (rec->type == DgrMsgIn)
+			{
+				putErrmsg("DGR receive aborted: record > dest capacity.", NULL);
+				MRELEASE(rec);
+				*rc = DgrFailed;
+				continue;
+			}
+		}
+
+		break;			/*	Deliver this event.	*/
+	}
+
+	*length = MIN(rec->contentLength, capacity);
+	if (*length > 0)
 	{
-		*rc =  DgrInterrupted;
-		return 0;
+		memcpy(content, rec->segment.content, *length);
 	}
 
-	*length = rec->contentLength;
-	memcpy(content, rec->segment.content, rec->contentLength);
 	switch (rec->type)
 	{
 	case DgrMsgIn:

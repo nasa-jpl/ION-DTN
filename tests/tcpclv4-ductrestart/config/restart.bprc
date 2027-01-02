@@ -1,0 +1,12 @@
+# bprc for the TCPCLv4 CLA outduct-restart test. TCPDUCT substituted by dotest.
+1
+m heapmax 262144
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:1.1 q
+a endpoint ipn:1.2 q
+a protocol tcpclv4
+a induct  tcpclv4 TCPDUCT 'tcpclv4 -T none -E none'
+a outduct tcpclv4 TCPDUCT ''
+a plan ipn:1.0
+a planduct ipn:1.0 tcpclv4 TCPDUCT
+s

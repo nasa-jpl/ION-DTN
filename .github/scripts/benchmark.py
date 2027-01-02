@@ -112,13 +112,16 @@ def _run_single_iteration(
             stderr=subprocess.STDOUT,
             text=True,
             env=env,
+            check=False,
         )
 
         elapsed = time.perf_counter() - start_time
         _run_cleanup(script_dir, log_handle, env)
 
         if process.returncode == 2:
-            log_handle.write("\nTest missing necessary component(s), setting .DURATION to 0\n")
+            log_handle.write(
+                "\nTest missing necessary component(s), setting .DURATION to 0\n"
+            )
             return 0
 
         if process.returncode != 0:
@@ -254,6 +257,11 @@ def main() -> None:
         action="store_true",
         help="Run all tests (use with --force-update to update all .DURATION files).",
     )
+    parser.add_argument(
+        "--bsl",
+        action="store_true",
+        help="Use BSL exclusion rules (skip tests marked .exclude_bsl) instead of native BPSec rules.",
+    )
 
     args = parser.parse_args()
 
@@ -275,14 +283,16 @@ def main() -> None:
             print(f"Error: Could not find a valid './dotest' script at {target}")
             sys.exit(1)
 
-        if is_excluded(test_dir):
+        mode = "bsl" if args.bsl else "native_bpsec"
+        if is_excluded(test_dir, mode=mode):
             print(f"Skipping {test_dir}: excluded by marker", file=sys.stderr)
             target_scripts = []
         else:
             target_scripts = [test_dir]
 
     else:
-        target_scripts = [Path("tests") / script for script in list_tests()]
+        bpsec_mode = "bsl" if args.bsl else "native_bpsec"
+        target_scripts = [Path("tests") / script for script in list_tests(bpsec=bpsec_mode)]
 
     if not target_scripts:
         print("No 'dotest' scripts found.")
@@ -295,7 +305,9 @@ def main() -> None:
         result = benchmark_and_log(script, force_update=args.force_update)
         if result == "FAILED":
             if (script / ".DURATION").exists():
-                print(f"  [Warning] {script.name} failed, but .DURATION exists. Ignoring fatal failure.")
+                print(
+                    f"  [Warning] {script.name} failed, but .DURATION exists. Ignoring fatal failure."
+                )
             else:
                 has_failures = True
         results.append((str(script), result))

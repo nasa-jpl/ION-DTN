@@ -81,12 +81,7 @@ ln -s ../bpv7/utils/lgagent.c .
 
 # bpv7/adm omitted; adm not included in this port
 
-# bpv7/bibe
-ln -s ../bpv7/bibe/bibe.c .
-ln -s ../bpv7/bibe/bibe.h .
-ln -s ../bpv7/bibe/bibeadmin.c .
-ln -s ../bpv7/bibe/bibeclo.c .
-ln -s ../bpv7/bibe/bibeP.h .
+# bpv7/bibe omitted; BIBE not included in this port
 
 # bpv7/bpsec/instr
 ln -s ../bpv7/bpsec/instr/bpsec_instr.c .
@@ -367,6 +362,7 @@ ln -s ../cfdp/include/cfdpops.h .
 
 # dgr/library
 ln -s ../dgr/library/libdgr.c .
+ln -s ../dgr/library/dgrP.h .
 
 # dgr/test - not included
 # dtpc - not included

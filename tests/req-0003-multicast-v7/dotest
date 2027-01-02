@@ -31,10 +31,58 @@ trap 'killm f' EXIT
 # 10.	Node 3 sends a 320-byte file by multicast to group 19.  Nodes
 #	1, 2, and 4 receive copies.
 
+. ../test_utils.sh
+
+# A node cannot unregister from imc:19.0 while its bounded multicast receiver
+# still holds the endpoint open, so wait for that receiver to finish and exit
+# before unregistering (steps 5 and 7).  Without this the unregister is a
+# silent no-op on a slow runner, leaving the node in the group so it keeps
+# receiving later multicasts it should no longer get.
+node2ImcDone() { ! kill -0 "$NODE2_IMC_PID" 2>/dev/null; }
+node4ImcDone() { ! kill -0 "$NODE4_IMC_PID" 2>/dev/null; }
+
+# Count received testfiles of a given size in a node directory.
+recvCount() ( cd "$1" 2>/dev/null && ls -l testfile* 2>/dev/null | egrep "$2" | wc -l )
+
+node3GotUnicast() { [ "$(recvCount "$TESTDIR/3.ipn.ltp" 150)" -ge 1 ]; }
+
+# True once every file each node should receive has arrived.
+allDelivered() {
+    [ "$(recvCount "$TESTDIR/1.ipn.ltp" 200)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/1.ipn.ltp" 400)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/1.ipn.ltp" 300)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/1.ipn.ltp" 310)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/1.ipn.ltp" 320)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/2.ipn.ltp" 100)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/2.ipn.ltp" 400)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/2.ipn.ltp" 320)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/3.ipn.ltp" 150)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/3.ipn.ltp" 100)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/3.ipn.ltp" 200)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/3.ipn.ltp" 400)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/4.ipn.ltp" 100)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/4.ipn.ltp" 200)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/4.ipn.ltp" 300)" -ge 1 ] && \
+    [ "$(recvCount "$TESTDIR/4.ipn.ltp" 320)" -ge 1 ]
+}
+
+# True once every node has its egress plans, its multicast forwarder, and its
+# LTP induct running.
+nodesReady() {
+    local n m
+    for n in 1 2 3 4; do
+        for m in "bpclm is running: ipn:4.0" "imcfw is running" \
+                "ltpcli is running"; do
+            grep -q "$m" "$TESTDIR/$n.ipn.ltp/ion.log" 2>/dev/null || return 1
+        done
+    done
+}
+
 ./cleanup
 
 echo "Starting ION..."
 export ION_NODE_LIST_DIR=$PWD
+TESTDIR=$PWD
 rm -f ./ion_nodes
 
 # Start all nodes
@@ -53,8 +101,12 @@ sleep 2
 cd ../4.ipn.ltp
 ./ionstart >& node4.stdout &
 
-#give nodes enough time to start
-sleep 8
+# Join the group only once every node is ready, since a join petition sent
+# before then is silently lost.  ltpcli registers with LTP about a second
+# after it reports running, hence the extra sleep.
+waitForPredicate nodesReady 60000 || \
+    echo "WARNING: not every node reported ready within 60s" >&2
+sleep 2
 
 echo "All nodes launched."
 #read -p "Press any key to continue... " -n1 -s
@@ -89,6 +141,7 @@ bprecvfile imc:19.0 &
 cd ../2.ipn.ltp
 bprecvfile ipn:2.1 &
 bprecvfile imc:19.0 3 &
+NODE2_IMC_PID=$!
 cd ../3.ipn.ltp
 bprecvfile ipn:3.1 &
 bprecvfile imc:19.0 &
@@ -96,6 +149,7 @@ bprecvfile imc:19.0 &
 cd ../4.ipn.ltp
 bprecvfile ipn:4.1 &
 bprecvfile imc:19.0 4 &
+NODE4_IMC_PID=$!
 
 echo "Before step 1, there should be no testfiles anywhere..."
 #read -p "Step 0: Press any key to continue... " -n1 -s
@@ -105,7 +159,11 @@ cd ../1.ipn.ltp
 echo "Sending 150-byte file from ipn:1.2 to ipn:3.1 (unicast)...."
 bpsendfile ipn:1.2 ipn:3.1 file150
 cd ../3.ipn.ltp
-sleep 4
+# Node 3's unicast and multicast receivers share this directory, so move the
+# unicast file aside only once it has arrived, before any multicast file can
+# be named testfile1.
+waitForPredicate node3GotUnicast 30000 || \
+    echo "WARNING: node 3 did not get file150 within 30s" >&2
 mv testfile1 testfile01
 #read -p "Step 1 done: Press any key to continue... " -n1 -s
 
@@ -129,6 +187,8 @@ bpsendfile ipn:4.2 imc:19.0 file400
 
 sleep 2
 cd ../2.ipn.ltp
+waitForPredicate node2ImcDone 20000 || \
+    echo "WARNING: node 2 still holds imc:19.0 open; unregister may be a no-op" >&2
 echo "Node 2 unregisters from imc:19.0."
 bpadmin unregister.bprc
 mv testfile1 testfile01
@@ -144,6 +204,8 @@ bpsendfile ipn:3.2 imc:19.0 file300
 
 sleep 2
 cd ../4.ipn.ltp
+waitForPredicate node4ImcDone 20000 || \
+    echo "WARNING: node 4 still holds imc:19.0 open; unregister may be a no-op" >&2
 echo "Node 4 unregisters from imc:19.0"
 bpadmin unregister.bprc
 mv testfile1 testfile01
@@ -169,14 +231,17 @@ echo "Node 4 re-registers in imc:19.0"
 bprecvfile imc:19.0 &
 #read -p "Step 9 done: Press any key to continue... " -n1 -s
 
-sleep 2
+# Wait for the rejoin petitions to propagate before the final send, so file320
+# fans out to the rejoined node 4.
+sleep 5
 cd ../3.ipn.ltp
 echo "Sending 320-byte file from ipn:3.2 to imc:19.0 (multicast)...."
 bpsendfile ipn:3.2 imc:19.0 file320
 #read -p "Step 10 done: Press any key to continue... " -n1 -s
 
-# Verify that the correct files were received at all nodes.
-sleep 10
+# Wait for every expected file to arrive, then verify what each node received.
+waitForPredicate allDelivered 60000 || \
+    echo "WARNING: not all expected files arrived within 60s" >&2
 RETVAL=0
 
 echo "Now we check what files are received."

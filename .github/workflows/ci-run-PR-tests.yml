@@ -34,6 +34,11 @@ on:
         required: false
         type: string
         default: ""
+      with_bsl:
+        description: "Compile ION with BSL"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   detect-changes:
@@ -44,9 +49,12 @@ jobs:
       is-duplicate: ${{ steps.final-needs-tests.outputs.is_duplicate }}
       tests-subset: ${{ steps.determine-tests.outputs.tests_to_run }}
       pr-number: ${{ github.event.pull_request.number }}
+      pr-sha: ${{ github.event.pull_request.head.sha }}
       enable_retest_value: ${{ steps.determine-tests.outputs.enable_retest_value }}
+      with-bsl-effective: ${{ steps.determine-tests.outputs.with_bsl_effective }}
+      high_speed_runner: ${{ steps.speed-runner.outputs.runner }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Auto-assign PR labels
         uses: actions/labeler@v7
@@ -55,7 +63,8 @@ jobs:
           repo-token: "${{ secrets.GITHUB_TOKEN }}"
           sync-labels: true
 
-      - uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d
+      - name: Filter on paths that need tests
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
         id: filter
         with:
           filters: |
@@ -64,7 +73,6 @@ jobs:
               - '**/*.h'
               - 'configure.ac'
               - 'Makefile.am'
-              - 'build-bsl-for-ion.sh'
               - '.github/**'
               - 'tests/**'
               - 'demos/**'
@@ -121,38 +129,16 @@ jobs:
         id: determine-tests
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           TESTS_TO_RUN: ${{ inputs.tests_to_run }}
+          PR_LABELS: ${{ steps.pr-labels.outputs.all-labels }}
+          INPUTS_WITH_BSL: ${{ inputs.with_bsl }}
         run: |
-          TESTS=""
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          PADDED_LABELS=" ${LIVE_LABELS//,/ } "
+          python3 .github/scripts/determine_test_subset.py >> $GITHUB_OUTPUT
 
-          [[ "$PADDED_LABELS" == *" retest "* ]] && ENABLE_RETEST_VALUE="ENABLE_RETEST=1" || ENABLE_RETEST_VALUE="ENABLE_RETEST=0"
-          echo "Constructed ENABLE_RETEST: $ENABLE_RETEST_VALUE"
-
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            TESTS="${{ env.TESTS_TO_RUN }}"
-            echo "Manual trigger. Tests: $TESTS"
-
-          elif [[ "$PADDED_LABELS" == *" test-mods "* ]]; then
-            echo "'test-mods' label detected. Analyzing changed files..."
-
-            # Fetch, extract parent directories, deduplicate, and join into a space-separated string in one line
-            CHANGED_FILES=$(gh api repos/${{ github.repository }}/pulls/$PR_NUMBER/files --paginate --jq '.[].filename')
-            TESTS=$(echo "$CHANGED_FILES" | awk -F'/' '/^(tests|demos)\// {print $2}' | sort -u | xargs)
-
-            [ -z "$TESTS" ] && echo "Warning: No valid test/demo files changed." || echo "Dynamically detected tests: $TESTS"
-
-          elif [[ "$PADDED_LABELS" == *" quick-test "* || "$PADDED_LABELS" == *" CI/CD "* ]]; then
-            TESTS="bping cfdpv1 ams-sana ltp-cancel-ack-regression tcpcl-dos bibect conformance_test"
-            echo "Quick-test/CI label detected. Tests: $TESTS"
-
-          else
-            echo "Standard PR push. Running ALL tests."
-          fi
-
-          echo "tests_to_run=$TESTS" >> $GITHUB_OUTPUT
-          echo "enable_retest_value=$ENABLE_RETEST_VALUE" >> $GITHUB_OUTPUT
+      - name: Select Random ARC Runner
+        id: speed-runner
+        uses: ./.github/actions/select-random-arc-runner
 
   run-solaris-tests:
     needs: detect-changes
@@ -163,6 +149,7 @@ jobs:
       env_vars: ${{ needs.detect-changes.outputs.enable_retest_value }} ${{ inputs.env_vars }}
       pr_number: ${{ needs.detect-changes.outputs.pr-number }}
       update_pr_status: false
+      with_bsl: ${{ needs.detect-changes.outputs.with-bsl-effective == 'true' }}
     secrets: inherit
 
   run-arc-tests:
@@ -174,6 +161,7 @@ jobs:
       env_vars: ${{ needs.detect-changes.outputs.enable_retest_value }} ${{ inputs.env_vars }}
       pr_number: ${{ needs.detect-changes.outputs.pr-number }}
       update_pr_status: false
+      with_bsl: ${{ needs.detect-changes.outputs.with-bsl-effective == 'true' }}
       runner_u22: true
       runner_u24: true
       runner_ol8: true
@@ -181,13 +169,31 @@ jobs:
       runner_rhel8: true
       runner_rhel9: true
 
+  run-high-speed-tests:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.needs-tests == 'true' }}
+    uses: ./.github/workflows/ci-workflow-arc.yml
+    with:
+      tests_to_run: ${{ needs.detect-changes.outputs.tests-subset }}
+      env_vars: ${{ needs.detect-changes.outputs.enable_retest_value }} ${{ inputs.env_vars }}
+      pr_number: ${{ needs.detect-changes.outputs.pr-number }}
+      update_pr_status: false
+      enable_high_speed: true
+      status_context_suffix: high-speed
+      runner_u22: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-u22' }}
+      runner_u24: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-u24' }}
+      runner_ol8: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-ol8' }}
+      runner_ol9: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-ol9' }}
+      runner_rhel8: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-rhel8' }}
+      runner_rhel9: ${{ needs.detect-changes.outputs.high_speed_runner == 'arc-runner-set-rhel9' }}
+
   set-final-pr-status:
-    needs: [detect-changes, run-solaris-tests, run-arc-tests]
+    needs: [detect-changes, run-solaris-tests, run-arc-tests, run-high-speed-tests]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # Post failure statuses when detect-changes was cancelled or never produced
       # a needs-tests output (e.g., workflow cancelled before detect-changes
@@ -197,6 +203,8 @@ jobs:
                 (needs.detect-changes.result == 'cancelled' ||
                  (needs.detect-changes.result != 'success' && needs.detect-changes.result != 'skipped' && needs.detect-changes.outputs.needs-tests == '')) }}
         uses: actions/github-script@v7
+        env:
+          PR_SHA: ${{ needs.detect-changes.outputs.pr-sha }}
         with:
           script: |
             const requiredContexts = [
@@ -206,28 +214,23 @@ jobs:
               'ci/arc-runner-set-ol8',
               'ci/arc-runner-set-ol9',
               'ci/arc-runner-set-rhel8',
-              'ci/arc-runner-set-rhel9'
+              'ci/arc-runner-set-rhel9',
+              'ci/high-speed'
             ];
 
-            const prNumber = context.payload.pull_request ? context.payload.pull_request.number : null;
+            const sha = process.env.PR_SHA;
 
-            if (!prNumber) {
+            if (!sha) {
                console.log("No PR detected. Skipping status updates.");
                return;
             }
-
-            const { data: pr } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: prNumber,
-            });
 
             for (const statusContext of requiredContexts) {
               console.log(`Setting ${statusContext} to failure (workflow cancelled during detect-changes)`);
               await github.rest.repos.createCommitStatus({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                sha: pr.head.sha,
+                sha: sha,
                 state: 'failure',
                 context: statusContext,
                 description: 'Tests cancelled (Workflow was cancelled)'
@@ -238,7 +241,7 @@ jobs:
         if: ${{ needs.run-solaris-tests.outputs.status != '' }}
         uses: ./.github/actions/set-pr-status
         with:
-          pr_number: ${{ needs.detect-changes.outputs.pr-number }}
+          sha: ${{ needs.detect-changes.outputs.pr-sha }}
           context: "ci/solaris"
           state: ${{ needs.run-solaris-tests.outputs.status }}
 
@@ -246,8 +249,15 @@ jobs:
         if: ${{ needs.run-arc-tests.outputs.status_payload != '' }}
         uses: ./.github/actions/set-pr-status
         with:
-          pr_number: ${{ needs.detect-changes.outputs.pr-number }}
+          sha: ${{ needs.detect-changes.outputs.pr-sha }}
           status_payload: ${{ needs.run-arc-tests.outputs.status_payload }}
+
+      - name: Set High-Speed PR Status
+        if: ${{ needs.run-high-speed-tests.outputs.status_payload != '' }}
+        uses: ./.github/actions/set-pr-status
+        with:
+          sha: ${{ needs.detect-changes.outputs.pr-sha }}
+          status_payload: ${{ needs.run-high-speed-tests.outputs.status_payload }}
 
   skip-tests:
     needs: detect-changes
@@ -256,6 +266,8 @@ jobs:
     steps:
       - name: Send Bypassed Statuses to GitHub API
         uses: actions/github-script@v7
+        env:
+          PR_SHA: ${{ needs.detect-changes.outputs.pr-sha }}
         with:
           script: |
             const requiredContexts = [
@@ -265,29 +277,24 @@ jobs:
               'ci/arc-runner-set-ol8',
               'ci/arc-runner-set-ol9',
               'ci/arc-runner-set-rhel8',
-              'ci/arc-runner-set-rhel9'
+              'ci/arc-runner-set-rhel9',
+              'ci/high-speed'
             ];
 
-            const prNumber = context.payload.pull_request ? context.payload.pull_request.number : null;
+            const sha = process.env.PR_SHA;
 
             // If triggered manually without a PR, we don't need to post statuses
-            if (!prNumber) {
+            if (!sha) {
                console.log("No PR detected. Skipping status updates.");
                return;
             }
-
-            const { data: pr } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: prNumber,
-            });
 
             for (const statusContext of requiredContexts) {
               console.log(`Bypassing tests: Setting ${statusContext} to success`);
               await github.rest.repos.createCommitStatus({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                sha: pr.head.sha,
+                sha: sha,
                 state: 'success',
                 context: statusContext,
                 description: 'Tests bypassed (Draft PR or no relevant files changed)'

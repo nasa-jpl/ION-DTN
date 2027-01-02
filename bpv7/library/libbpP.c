@@ -18,12 +18,18 @@
  *	09-04-19  SCB	Revision per version 7 of Bundle Protocol spec.
  */
 
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include "bpP.h"
 #include "sdrhash.h"
 #include "smrbt.h"
 #include "bei.h"
 #include "eureka.h"
+#ifdef ENABLE_BIBE
 #include "bibe.h"
+#endif
 #include "cbrP.h"	/* Private CBR header for internal functions */
 #include "cteb.h"	/* For cteb_getCustodyInfo */
 #include "creb.h"	/* For creb_getReportInfo */
@@ -38,6 +44,7 @@
 #endif
 
 #if USING_BSL
+#include "bsl.h"
 /*	State of BPSec library instance.				*/
 static BslAgent			agent;
 static int			bslConfigured = 0;
@@ -1573,6 +1580,8 @@ static BpVdb	*_bpvdb(char **name)
 		newVdb->transitSemaphore = SM_SEM_NONE;
 		newVdb->transitPid = ERROR;
 		newVdb->watching = db->watching;
+		newVdb->disableFragmentation = db->disableFragmentation;
+		newVdb->markSourceNoFragment = db->markSourceNoFragment;
 		if ((newVdb->schemes = sm_list_create(wm)) == 0
 		|| (newVdb->plans = sm_list_create(wm)) == 0
 		|| (newVdb->inducts = sm_list_create(wm)) == 0
@@ -1811,6 +1820,27 @@ int	bpInit(void)
 		 *	'm srmode' command.				*/
 
 		bpdbBuf.statusRptMode = BP_SR_MODE_NONE;
+
+		/*	Administrative-record source authentication starts in
+		 *	the permissive default: the allowlist holds only the
+		 *	"any" sentinel, so every admin record is accepted.
+		 *	Operators tighten this with 'm adminauth' (a specific
+		 *	allowlist, or 'require' for BPSec-authenticated only).	*/
+
+		bpdbBuf.adminAuthRequireBib = 0;
+		bpdbBuf.adminAuthList = sdr_list_create(sdr);
+		if (bpdbBuf.adminAuthList)
+		{
+			SdrObject	anyEid;
+
+			anyEid = sdr_string_create(sdr, BP_ADMIN_AUTH_ANY);
+			if (anyEid)
+			{
+				oK(sdr_list_insert_last(sdr,
+						bpdbBuf.adminAuthList, anyEid));
+			}
+		}
+
 		sdr_write(sdr, bpdbObject, (char *) &bpdbBuf, sizeof(BpDB));
 		sdr_catlg(sdr, _bpdbName(), 0, bpdbObject);
 		if (sdr_end_xn(sdr))
@@ -1965,6 +1995,20 @@ BpVdb	*getBpVdb(void)
 	return _bpvdb(NULL);
 }
 
+int	bpFragmentationDisabled(void)
+{
+	BpVdb	*vdb = getBpVdb();
+
+	return (vdb != NULL && vdb->disableFragmentation) ? 1 : 0;
+}
+
+int	bpSourceNoFragment(void)
+{
+	BpVdb	*vdb = getBpVdb();
+
+	return (vdb != NULL && vdb->markSourceNoFragment) ? 1 : 0;
+}
+
 int	bpStart(void)
 {
 	Sdr		sdr = getIonsdr();
@@ -2074,6 +2118,7 @@ void	bpStop(void)		/*	Reverses bpStart.		*/
 	if (bslConfigured)
 	{
 		bslCleanup(&agent);
+		bslConfigured = 0;
 	}
 #else
 	bpsec_instr_cleanup();
@@ -2337,6 +2382,20 @@ void	bpDetach(void)
 {
 	char	*stop = NULL;
 
+#if USING_BSL
+	/*
+	 * bpAttach() runs bslInitialize(). Release allocated context here so a
+	 * transient BP client does not strand its BSL policy context in ION
+	 * working memory every time it exits. Guard with bslConfigured (zeroed
+	 * by bpStop()) so the daemon path (bpStop then bpDetach) cleans up
+	 * once.
+	 */
+	if (bslConfigured)
+	{
+		bslCleanup(&agent);
+		bslConfigured = 0;
+	}
+#endif
 	oK(_bpvdb(&stop));
 	return;
 }
@@ -2934,6 +2993,67 @@ static void	purgeStationsStack(Bundle *bundle)
 	}
 }
 
+/*
+ * Removes bundleObj from the BundleSet's list of steward copies, destroying
+ * the list once it is empty.
+ */
+static void removeSteward(BundleSet *bset, SdrObject bundleObj)
+{
+	Sdr sdr = getIonsdr();
+	SdrObject elt;
+
+	if (bset->stewards == 0)
+	{
+		return;
+	}
+
+	for (elt = sdr_list_first(sdr, bset->stewards); elt;
+			elt = sdr_list_next(sdr, elt))
+	{
+		if (sdr_list_data(sdr, elt) == bundleObj)
+		{
+			sdr_list_delete(sdr, elt, NULL, NULL);
+			break;
+		}
+	}
+
+	if (sdr_list_length(sdr, bset->stewards) == 0)
+	{
+		sdr_list_destroy(sdr, bset->stewards, NULL, NULL);
+		bset->stewards = 0;
+	}
+}
+
+/*
+ * Ends the convergence-layer stewardship recorded for a bundle whose
+ * bundle-ID key was not unique when it was dequeued.
+ */
+static void releaseSteward(SdrObject bundleObj)
+{
+	Sdr sdr = getIonsdr();
+	Bundle bundle;
+	SdrObject bsetObj;
+	BundleSet bset;
+
+	sdr_stage(sdr, (char *) &bundle, bundleObj, sizeof(Bundle));
+	if (bundle.stewardZco == 0)
+	{
+		return;
+	}
+
+	if (bundle.hashEntry)
+	{
+		bsetObj = sdr_hash_entry_value(sdr, (_bpConstants())->bundles,
+				bundle.hashEntry);
+		sdr_stage(sdr, (char *) &bset, bsetObj, sizeof(BundleSet));
+		removeSteward(&bset, bundleObj);
+		sdr_write(sdr, bsetObj, (char *) &bset, sizeof(BundleSet));
+	}
+
+	bundle.stewardZco = 0;
+	sdr_write(sdr, bundleObj, (char *) &bundle, sizeof(Bundle));
+}
+
 int bpDestroyBundle(SdrObject bundleObj, int unconditional)
 {
 	Sdr		sdr = getIonsdr();
@@ -3137,8 +3257,15 @@ incomplete bundle.", NULL);
 			bset.stewardObj = 0;
 		}
 
+		removeSteward(&bset, bundleObj);
 		if (bset.count == 0)
 		{
+			if (bset.stewards)
+			{
+				sdr_list_destroy(sdr, bset.stewards, NULL,
+						NULL);
+			}
+
 			sdr_hash_delete_entry(sdr, bundle.hashEntry);
 			sdr_free(sdr, bsetObj);
 		}
@@ -3323,13 +3450,16 @@ int	findBundle(char *sourceEid, BpTimestamp *creationTime,
 
 static int	findBundleForSteward(char *sourceEid, BpTimestamp *creationTime,
 			unsigned int fragmentOffset, unsigned int fragmentLength,
-			SdrObject *bundleAddr)
+			SdrObject bundleZco, SdrObject *bundleAddr)
 {
 	Sdr		sdr = getIonsdr();
 	char		key[BUNDLES_HASH_KEY_BUFLEN];
 	SdrAddress	bsetObj;
 	SdrObject	hashElt;
 	BundleSet	bset;
+	SdrObject	elt;
+	SdrObject	copyObj;
+	Bundle		copy;
 
 	/*	Like findBundle(), but when the bundle-ID key is non-unique
 	 *	(count > 1, so bset.bundleObj has been zeroed) this falls
@@ -3364,6 +3494,27 @@ static int	findBundleForSteward(char *sourceEid, BpTimestamp *creationTime,
 	default:
 		sdr_read(sdr, (char *) &bset, bsetObj, sizeof(BundleSet));
 		*bundleAddr = bset.bundleObj;
+
+		/*
+		 * Copies that share a non-unique key at dequeue time are
+		 * told apart by the ZCO each one handed to its CLA.
+		 */
+		if (*bundleAddr == 0 && bset.stewards != 0)
+		{
+			for (elt = sdr_list_first(sdr, bset.stewards); elt;
+					elt = sdr_list_next(sdr, elt))
+			{
+				copyObj = sdr_list_data(sdr, elt);
+				sdr_read(sdr, (char *) &copy, copyObj,
+						sizeof(Bundle));
+				if (copy.stewardZco == bundleZco)
+				{
+					*bundleAddr = copyObj;
+					break;
+				}
+			}
+		}
+
 		if (*bundleAddr == 0 && bset.stewardObj != 0)
 		{
 			*bundleAddr = bset.stewardObj;
@@ -3837,8 +3988,17 @@ static int	addEndpoint_IMC(VScheme *vscheme, char *eid)
 		return 0;
 	}
 
+	/*
+	 * Record the local node's membership directly, then petition the
+	 * other nodes of the region.
+	 */
 	petition.isMember = 1;
-	result = imcSendPetition(&petition, 0);
+	result = imcApplyPetition(&petition, getOwnFqnn(), NULL);
+	if (result == 0)
+	{
+		result = imcSendPetition(&petition, 0);
+	}
+
 	clearMetaEid(&metaEid);
 	return result;
 }
@@ -4036,8 +4196,18 @@ static int	removeEndpoint_IMC(VScheme *vscheme, char *eid)
 
 	CHKERR(parseEidString(eid, &metaEid, &vscheme, &elt));
 	petition.fqgn = metaEid.elementNbr;
+
+	/*
+	 * Record the local node's departure directly, then petition the
+	 * other nodes of the region.
+	 */
 	petition.isMember = 0;
-	result = imcSendPetition(&petition, 0);
+	result = imcApplyPetition(&petition, getOwnFqnn(), NULL);
+	if (result == 0)
+	{
+		result = imcSendPetition(&petition, 0);
+	}
+
 	clearMetaEid(&metaEid);
 	return result;
 }
@@ -5980,6 +6150,7 @@ cannot be retrieved by key", bundleKey);
 		bset.bundleObj = bundleObj;
 		bset.count = 1;
 		bset.stewardObj = 0;
+		bset.stewards = 0;
 		sdr_write(sdr, bsetObj, (char *) &bset, sizeof(BundleSet));
 		if (sdr_hash_insert(sdr, bundles, bundleKey, bsetObj,
 				&(bundle->hashEntry)) < 0)
@@ -6212,6 +6383,7 @@ int bpClone(Bundle *oldBundle, Bundle *newBundle, SdrObject *newBundleObj,
 
 	/*	Detach new bundle from all pointers to old bundle.	*/
 
+	newBundle->stewardZco = 0;
 	newBundle->overdueElt = 0;
 	newBundle->fwdQueueElt = 0;
 	newBundle->fragmentElt = 0;
@@ -6220,6 +6392,7 @@ int bpClone(Bundle *oldBundle, Bundle *newBundle, SdrObject *newBundleObj,
 	newBundle->incompleteElt = 0;
 	newBundle->ductXmitElt = 0;
 	newBundle->planXmitElt = 0;
+	newBundle->transitElt = 0;
 
 	/*	Retain relevant routing information.			*/
 
@@ -6672,6 +6845,11 @@ when asking for status reports.");
 		}
 	}
 
+	if (bpSourceNoFragment())
+	{
+		bundleProcFlags |= BDL_DOES_NOT_FRAGMENT;
+	}
+
 	if (ackRequested)
 	{
 		bundleProcFlags |= BDL_APP_ACK_REQUEST;
@@ -7046,7 +7224,8 @@ when asking for status reports.");
 					if (cbr_trackCustodyBundle(sdr, bundleAddr,
 							destEidString,
 							vscheme->adminEid,
-							seqId, seqNum) != 0)
+							seqId, seqNum,
+							NULL, 0, 0) != 0)
 					{
 						/*	Custody tracked - detain
 						 *	bundle until CCS received. */
@@ -7477,6 +7656,17 @@ failed.", NULL);
 			}
 
 			bundle->insecure = nullWorkArea.bundle.insecure;
+
+			/*	The acceptor-stage bslProcess above verifies
+			 *	the primary/payload security blocks on this
+			 *	throwaway copy; carry the per-block results
+			 *	back so a require-BIB admin-record policy can
+			 *	see them on the delivered bundle.	*/
+
+			bundle->primaryIntegrityVerified =
+					nullWorkArea.bundle.primaryIntegrityVerified;
+			bundle->payloadAuthVerified =
+					nullWorkArea.bundle.payloadAuthVerified;
 			if (bundle->insecure)
 			{
 				return bpAbandon(bundleObj, bundle,
@@ -7983,7 +8173,7 @@ int	bpContinueAcq(AcqWorkArea *work, char *bytes, int length,
 		acqCount++;
 		isprintf(fileName, sizeof fileName, "%s%cbpacq.%u.%u", cwd,
 				ION_PATH_DELIMITER, sm_TaskIdSelf(), acqCount);
-		fd = iopen(fileName, O_WRONLY | O_CREAT, 0666);
+		fd = open(fileName, O_WRONLY | O_CREAT, 0666);
 		if (fd < 0)
 		{
 			putSysErrmsg("Can't create acq file", fileName);
@@ -8008,7 +8198,7 @@ int	bpContinueAcq(AcqWorkArea *work, char *bytes, int length,
 	{
 		oK(zco_file_ref_path(sdr, work->acqFileRef, fileName,
 				sizeof fileName));
-		fd = iopen(fileName, O_WRONLY, 0666);
+		fd = open(fileName, O_WRONLY, 0666);
 		if (fd < 0)
 		{
 			putSysErrmsg("Can't reopen acq file", fileName);
@@ -8565,13 +8755,11 @@ uvast	computeBufferCrc(BpCrcType crcType, unsigned char *buffer,
 			memset(buffer + (bytesToProcess - bytesToMask), 0, 2);
 		}
 
-#ifdef ENABLE_HIGH_SPEED
+		/*	Slice-by-8 CRC16 is endian-independent and identical
+		 *	in value to the byte-at-a-time loop, so it is used
+		 *	unconditionally (no ENABLE_HIGH_SPEED gate).		*/
 		crc16 = ion_CRC16_1021_X25_slice((char *) buffer,
 				bytesToProcess, crc16);
-#else
-		crc16 = ion_CRC16_1021_X25((char *) buffer, bytesToProcess,
-				crc16);
-#endif
 		if (bytesToMask > 0)
 		{
 			insertedCrc16 = htons(crc16);
@@ -8687,7 +8875,7 @@ static int	acquirePrimaryBlock(AcqWorkArea *work)
 	int		nullEidLen;
 	DtnTime		currentDtnTime;
 	int		crcLength;
-	uvast		crcReceived;
+	uvast		crcReceived = 0;
 	uvast		crcComputed = 0;
 	int		bytesParsed;
 
@@ -9055,7 +9243,7 @@ static int	acquireBlock(AcqWorkArea *work)
 	ExtensionDef	*def;
 	unsigned int	lengthOfBlock;
 	int		crcLength;
-	uvast		crcReceived;
+	uvast		crcReceived = 0;
 	uvast		crcComputed = 0;
 	unsigned int	bytesParsed;
 
@@ -9435,7 +9623,7 @@ static int	acqFromWork(AcqWorkArea *work)
 	Bundle		*bundle;
 	int		bytesToSkip;
 	int		crcSize;
-	uvast		crcReceived;
+	uvast		crcReceived = 0;
 	uvast		crcComputed = 0;
 	int		unreceivedPayload;
 	int		bytesRecd;
@@ -11379,13 +11567,10 @@ void	serializePrimaryBlock(Bundle *bundle, unsigned char **cursor,
 		crc16 = 0;
 		oK(cbor_encode_byte_string((unsigned char *) &crc16, 2,
 				cursor));
-#ifdef ENABLE_HIGH_SPEED
+		/*	Slice-by-8 CRC16: endian-independent, identical value;
+		 *	used unconditionally.					*/
 		crc16 = ion_CRC16_1021_X25_slice((char *) startOfPrimaryBlock,
 					*cursor - startOfPrimaryBlock, 0);
-#else
-		crc16 = ion_CRC16_1021_X25((char *) startOfPrimaryBlock,
-					*cursor - startOfPrimaryBlock, 0);
-#endif
 		crc16 = htons(crc16);
 		memcpy((*cursor) - 2, (char *) &crc16, 2);
 	}
@@ -12833,8 +13018,7 @@ bundle.", NULL);
 	 *	accepted stewardship.
 	 *
 	 *	If the bundle isn't in the node's hash table of all
-	 *	bundles -- or if multiple bundles have the same key
-	 *	-- then neither of these stewardship resolution
+	 *	bundles then neither of these stewardship resolution
 	 *	functions can succeed, so stewardship cannot be
 	 *	successfully accepted.  Again, stewardshipAccepted
 	 *	is forced to zero.					*/
@@ -12842,16 +13026,6 @@ bundle.", NULL);
 	if (bundle.hashEntry == 0)
 	{
 		stewardshipAccepted = 0;
-	}
-	else	/*	Does hash entry resolve to only this bundle?	*/
-	{
-		sdr_read(sdr, (char *) &bset, sdr_hash_entry_value(sdr,
-				(_bpConstants())->bundles, bundle.hashEntry),
-				sizeof(BundleSet));
-		if (bset.bundleObj != bundleObj)
-		{
-			stewardshipAccepted = 0;
-		}
 	}
 
 	/*	Last check: if the bundle is anonymous then its key
@@ -12867,14 +13041,13 @@ bundle.", NULL);
 	}
 
 	/*	If stewardship is definitively accepted for this bundle
-	 *	then, at this instant, its bundle-ID key is unique
-	 *	(the checks above declined stewardship for any ambiguous,
-	 *	anonymous or critical bundle).  Record this object as the
-	 *	steward copy of the key so that, should a same-key copy be
-	 *	catalogued later (e.g. the received copy on an LTP loopback)
-	 *	and zero bset.bundleObj, the transmission-success/failure
-	 *	notice can still resolve back to this retained object via
-	 *	findBundleForSteward() rather than leaking it to TTL.	*/
+	 *	and its bundle-ID key is unique at this instant, record
+	 *	this object as the steward copy of the key so that,
+	 *	should a same-key copy be catalogued later (e.g. the
+	 *	received copy on an LTP loopback) and zero bset.bundleObj,
+	 *	the transmission-success/failure notice can still resolve
+	 *	back to this retained object via findBundleForSteward()
+	 *	rather than leaking it to TTL.				*/
 
 	if (stewardshipAccepted && bundle.hashEntry)
 	{
@@ -12887,9 +13060,37 @@ bundle.", NULL);
 		if (bset.bundleObj == bundleObj)
 		{
 			bset.stewardObj = bundleObj;
-			sdr_write(sdr, stewardBsetObj, (char *) &bset,
-					sizeof(BundleSet));
 		}
+		else
+		{
+			/*
+			 * The key is shared with other copies, such as
+			 * the per-gang copies of a multicast bundle, so
+			 * record the ZCO handed to the CLA to tell this
+			 * copy apart when its transmission is resolved.
+			 */
+			if (bset.stewards == 0)
+			{
+				bset.stewards = sdr_list_create(sdr);
+			}
+
+			if (bset.stewards == 0
+			|| (bundle.stewardZco == 0
+			    && sdr_list_insert_last(sdr, bset.stewards,
+					bundleObj) == 0))
+			{
+				putErrmsg("Can't record bundle steward.", NULL);
+				sdr_cancel_xn(sdr);
+				return -1;
+			}
+
+			bundle.stewardZco = *bundleZco;
+			sdr_write(sdr, bundleObj, (char *) &bundle,
+					sizeof(Bundle));
+		}
+
+		sdr_write(sdr, stewardBsetObj, (char *) &bset,
+				sizeof(BundleSet));
 	}
 
 	/*	Note that when stewardship is not accepted, the bundle
@@ -13342,7 +13543,7 @@ int retrieveSerializedBundle(SdrObject bundleZco, SdrObject *bundleObj)
 
 	result = findBundleForSteward(sourceEid, &image.id.creationTime,
 			image.id.fragmentOffset, image.totalAduLength == 0 ? 0
-			: image.payload.length, bundleObj);
+			: image.payload.length, bundleZco, bundleObj);
 	MRELEASE(sourceEid);
 	eraseEid(&image.id.source);
 	eraseEid(&image.destination);
@@ -13379,6 +13580,7 @@ int bpHandleXmitSuccess(SdrObject bundleZco)
 		return 0;	/*	bpDestroyBundle already called.	*/
 	}
 
+	releaseSteward(bundleAddr);
 	sdr_read(sdr, (char *) &bundle, bundleAddr, sizeof(Bundle));
 
 	/*	Send "forwarded" status report if necessary.		*/
@@ -13431,6 +13633,7 @@ int bpHandleXmitFailure(SdrObject bundleZco)
 	Sdr	sdr = getIonsdr();
 	SdrObject bundleAddr;
 	Bundle	bundle;
+	BpEvent event;
 
 	CHKERR(bundleZco);
 	CHKERR(sdr_begin_xn(sdr));
@@ -13454,7 +13657,8 @@ int bpHandleXmitFailure(SdrObject bundleZco)
 		return 0;	/*	No bundle, can't retransmit.	*/
 	}
 
-	sdr_read(sdr, (char *) &bundle, bundleAddr, sizeof(Bundle));
+	releaseSteward(bundleAddr);
+	sdr_stage(sdr, (char *) &bundle, bundleAddr, sizeof(Bundle));
 
 	/*	Note that the "clfail" statistics count failures of
 	 *	convergence-layer transmission of bundles for which
@@ -13477,7 +13681,28 @@ int bpHandleXmitFailure(SdrObject bundleZco)
 	}
 
 	bpDbTally(BP_DB_REQUEUED_FOR_FWD, bundle.payload.length);
-	if (bpReforwardBundle(bundleAddr) < 0)
+	if (bundle.destination.schemeCodeNbr == imc && bundle.overdueElt == 0)
+	{
+		/*
+		 * A multicast copy usually fails because its receiver is
+		 * not ready yet, such as an LTP engine whose BP client has
+		 * not registered, which rejects a retry just as fast; so
+		 * re-forward it from the timeline after a short delay.
+		 */
+		event.type = xmitOverdue;
+		event.time = getCtime() + IMC_REFORWARD_DELAY;
+		event.ref = bundleAddr;
+		bundle.overdueElt = insertBpTimelineEvent(&event);
+		if (bundle.overdueElt == 0)
+		{
+			putErrmsg("Can't schedule re-forwarding.", NULL);
+			sdr_cancel_xn(sdr);
+			return -1;
+		}
+
+		sdr_write(sdr, bundleAddr, (char *) &bundle, sizeof(Bundle));
+	}
+	else if (bpReforwardBundle(bundleAddr) < 0)
 	{
 		putErrmsg("Failed trying to re-forward bundle.", NULL);
 		sdr_cancel_xn(sdr);
@@ -13662,6 +13887,389 @@ static int	defaultSrh(BpDelivery *dlv, unsigned char *cursor,
 	return 0;
 }
 
+/*	*	*	Admin-record source authentication	*	*	*/
+
+int	bp_getAdminAuthRequireBib(Sdr sdr)
+{
+	BpDB	*bpConstants;
+
+	(void) sdr;	/*	Needed for interface consistency.	*/
+	bpConstants = getBpConstants();
+	if (bpConstants == NULL)
+	{
+		return 0;	/*	Can't require what we can't read.	*/
+	}
+
+	return bpConstants->adminAuthRequireBib ? 1 : 0;
+}
+
+int	bp_setAdminAuthRequireBib(Sdr sdr, int requireBib)
+{
+	SdrObject	bpDbObj;
+	BpDB		bpDb;
+
+	bpDbObj = getBpDbObject();
+	if (bpDbObj == 0)
+	{
+		putErrmsg("BP database not available.", NULL);
+		return -1;
+	}
+
+	CHKERR(sdr_begin_xn(sdr));
+	sdr_stage(sdr, (char *) &bpDb, bpDbObj, sizeof(BpDB));
+	bpDb.adminAuthRequireBib = requireBib ? 1 : 0;
+	sdr_write(sdr, bpDbObj, (char *) &bpDb, sizeof(BpDB));
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't set admin-record authentication mode.", NULL);
+		return -1;
+	}
+
+	return 0;
+}
+
+int	bp_addAdminAuthEid(Sdr sdr, char *eid)
+{
+	SdrObject	bpDbObj;
+	BpDB		bpDb;
+	SdrObject	elt;
+	SdrObject	nextElt;
+	SdrObject	strObj;
+	char		buf[SDRSTRING_BUFSZ];
+	int		dropAny;
+	int		present = 0;
+
+	CHKERR(eid);
+	dropAny = (strcmp(eid, BP_ADMIN_AUTH_ANY) != 0);
+	bpDbObj = getBpDbObject();
+	if (bpDbObj == 0)
+	{
+		putErrmsg("BP database not available.", NULL);
+		return -1;
+	}
+
+	CHKERR(sdr_begin_xn(sdr));
+	sdr_stage(sdr, (char *) &bpDb, bpDbObj, sizeof(BpDB));
+	if (bpDb.adminAuthList == 0)
+	{
+		bpDb.adminAuthList = sdr_list_create(sdr);
+		sdr_write(sdr, bpDbObj, (char *) &bpDb, sizeof(BpDB));
+	}
+
+	/*	Adding any specific EID drops the "any" sentinel, switching
+	 *	the node from accept-all to node-state+allowlist.	*/
+
+	for (elt = sdr_list_first(sdr, bpDb.adminAuthList); elt; elt = nextElt)
+	{
+		nextElt = sdr_list_next(sdr, elt);
+		strObj = sdr_list_data(sdr, elt);
+		if (sdr_string_read(sdr, buf, strObj) <= 0)
+		{
+			continue;
+		}
+
+		if (strcmp(buf, eid) == 0)
+		{
+			present = 1;	/*	Already authorized.	*/
+		}
+		else if (dropAny && strcmp(buf, BP_ADMIN_AUTH_ANY) == 0)
+		{
+			sdr_free(sdr, strObj);
+			sdr_list_delete(sdr, elt, NULL, NULL);
+		}
+	}
+
+	if (!present)
+	{
+		strObj = sdr_string_create(sdr, eid);
+		if (strObj == 0 || sdr_list_insert_last(sdr,
+				bpDb.adminAuthList, strObj) == 0)
+		{
+			putErrmsg("Can't authorize admin-record source.", eid);
+			sdr_cancel_xn(sdr);
+			return -1;
+		}
+	}
+
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't authorize admin-record source.", eid);
+		return -1;
+	}
+
+	return 0;
+}
+
+int	bp_removeAdminAuthEid(Sdr sdr, char *eid)
+{
+	SdrObject	bpDbObj;
+	BpDB		bpDb;
+	SdrObject	elt;
+	SdrObject	nextElt;
+	SdrObject	strObj;
+	char		buf[SDRSTRING_BUFSZ];
+
+	CHKERR(eid);
+	bpDbObj = getBpDbObject();
+	if (bpDbObj == 0)
+	{
+		putErrmsg("BP database not available.", NULL);
+		return -1;
+	}
+
+	CHKERR(sdr_begin_xn(sdr));
+	sdr_read(sdr, (char *) &bpDb, bpDbObj, sizeof(BpDB));
+	if (bpDb.adminAuthList == 0)
+	{
+		sdr_exit_xn(sdr);	/*	Nothing to remove.	*/
+		return 0;
+	}
+
+	for (elt = sdr_list_first(sdr, bpDb.adminAuthList); elt; elt = nextElt)
+	{
+		nextElt = sdr_list_next(sdr, elt);
+		strObj = sdr_list_data(sdr, elt);
+		if (sdr_string_read(sdr, buf, strObj) > 0
+				&& strcmp(buf, eid) == 0)
+		{
+			sdr_free(sdr, strObj);
+			sdr_list_delete(sdr, elt, NULL, NULL);
+		}
+	}
+
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't withdraw admin-record source.", eid);
+		return -1;
+	}
+
+	return 0;
+}
+
+/*	Scans the admin-record allowlist once, reporting whether it holds
+ *	the "any" sentinel and whether it holds the given EID (eid may be
+ *	NULL).  Reads live from the SDR; reuses an open transaction when the
+ *	caller already holds one (the custody path), else opens its own.	*/
+
+static void	bpAdminAllowlistScan(const char *eid, int *hasAny, int *hasEid)
+{
+	Sdr		sdr = getIonsdr();
+	BpDB		*bpConstants;
+	SdrObject	elt;
+	SdrObject	strObj;
+	char		buf[SDRSTRING_BUFSZ];
+	int		startedXn = 0;
+
+	*hasAny = 0;
+	*hasEid = 0;
+	bpConstants = getBpConstants();
+	if (bpConstants == NULL || bpConstants->adminAuthList == 0)
+	{
+		return;
+	}
+
+	if (!sdr_in_xn(sdr))
+	{
+		if (!sdr_begin_xn(sdr))
+		{
+			return;		/*	Fail closed (nothing found).	*/
+		}
+
+		startedXn = 1;
+	}
+
+	for (elt = sdr_list_first(sdr, bpConstants->adminAuthList); elt;
+			elt = sdr_list_next(sdr, elt))
+	{
+		strObj = sdr_list_data(sdr, elt);
+		if (sdr_string_read(sdr, buf, strObj) <= 0)
+		{
+			continue;
+		}
+
+		if (strcmp(buf, BP_ADMIN_AUTH_ANY) == 0)
+		{
+			*hasAny = 1;
+		}
+		else if (eid != NULL && strcmp(buf, eid) == 0)
+		{
+			*hasEid = 1;
+		}
+	}
+
+	if (startedXn)
+	{
+		sdr_exit_xn(sdr);
+	}
+}
+
+/*	Canonical EID equality: compares ipn node numbers so that e.g.
+ *	"ipn:2.0" and a 3-element form of the same node match; falls back
+ *	to an exact string compare for other schemes.			*/
+
+static int	bpAdminEidsEqual(const char *a, const char *b)
+{
+	char		abuf[SDRSTRING_BUFSZ];
+	char		bbuf[SDRSTRING_BUFSZ];
+	MetaEid		ma;
+	MetaEid		mb;
+	VScheme		*vscheme;
+	PsmAddress	vschemeElt;
+	int		equal = 0;
+
+	if (a == NULL || b == NULL)
+	{
+		return 0;
+	}
+
+	if (strcmp(a, b) == 0)
+	{
+		return 1;
+	}
+
+	istrcpy(abuf, a, sizeof abuf);
+	istrcpy(bbuf, b, sizeof bbuf);
+	if (parseEidString(abuf, &ma, &vscheme, &vschemeElt))
+	{
+		if (parseEidString(bbuf, &mb, &vscheme, &vschemeElt))
+		{
+			if (ma.schemeCodeNbr == ipn && mb.schemeCodeNbr == ipn
+			&& ma.nullEndpoint == 0 && mb.nullEndpoint == 0
+			&& ma.elementNbr == mb.elementNbr)
+			{
+				equal = 1;
+			}
+
+			clearMetaEid(&mb);
+		}
+
+		clearMetaEid(&ma);
+	}
+
+	return equal;
+}
+
+int	bpVerifyAdminPeer(const char *claimedSourceEid,
+		const char *expectedPeerEid, const char *recordType)
+{
+	char		eidBuf[SDRSTRING_BUFSZ];
+	char		typeBuf[32];
+	MetaEid		metaEid;
+	VScheme		*vscheme;
+	PsmAddress	vschemeElt;
+	VPlan		*vplan;
+	PsmAddress	vplanElt;
+	IonVdb		*ionvdb;
+	PsmAddress	neighborElt;
+	int		hasAny = 0;
+	int		hasEid = 0;
+	int		recognized = 0;
+
+	/*	Require-BIB tier: when on, the BIB check has already been
+	 *	enforced at admin-record dispatch, so accept here.	*/
+
+	if (bp_getAdminAuthRequireBib(NULL))
+	{
+		return 1;
+	}
+
+	istrcpy(typeBuf, (recordType == NULL) ? "admin record" : recordType,
+			sizeof typeBuf);
+
+	/*	A record with no verifiable source can be accepted only by
+	 *	the "any" sentinel.					*/
+
+	if (claimedSourceEid != NULL && (*claimedSourceEid == '\0'
+			|| strcmp(claimedSourceEid, _nullEid()) == 0))
+	{
+		claimedSourceEid = NULL;
+	}
+
+	bpAdminAllowlistScan(claimedSourceEid, &hasAny, &hasEid);
+
+	/*	Default posture: allowlist holds "any" -> accept all.	*/
+
+	if (hasAny)
+	{
+		return 1;
+	}
+
+	if (claimedSourceEid == NULL)
+	{
+		writeMemoNote("[?] Ignored admin record with no verifiable \
+source", typeBuf);
+		return 0;
+	}
+
+	/*	Keep a non-const copy of the source for the reject log and
+	 *	the node-state lookups (parseEidString and findPlan copy
+	 *	their input internally, so eidBuf stays intact).	*/
+
+	istrcpy(eidBuf, claimedSourceEid, sizeof eidBuf);
+
+	if (expectedPeerEid != NULL)
+	{
+		/*	Custody signal: bind to the exact expected next
+		 *	custodian only -- no generic neighbor fallback.	*/
+
+		if (bpAdminEidsEqual(claimedSourceEid, expectedPeerEid))
+		{
+			recognized = 1;
+		}
+	}
+	else
+	{
+		/*	Generic node state: an egress plan for the source
+		 *	(static routing) or a contact-plan neighbor (CGR /
+		 *	saga).							*/
+
+		findPlan(eidBuf, &vplan, &vplanElt);
+		if (vplanElt != 0)
+		{
+			recognized = 1;
+		}
+
+		if (!recognized
+		&& parseEidString(eidBuf, &metaEid, &vscheme, &vschemeElt))
+		{
+			if (metaEid.schemeCodeNbr == ipn
+					&& metaEid.nullEndpoint == 0)
+			{
+				ionvdb = getIonVdb();
+				if (ionvdb != NULL && findNeighbor(ionvdb,
+						metaEid.elementNbr,
+						&neighborElt) != NULL)
+				{
+					recognized = 1;
+				}
+			}
+
+			clearMetaEid(&metaEid);
+		}
+	}
+
+	/*	... or an operator has explicitly allowlisted the source.	*/
+
+	if (!recognized && hasEid)
+	{
+		recognized = 1;
+	}
+
+	if (!recognized)
+	{
+		writeMemoNote("[?] Ignored admin record from unrecognized \
+source", eidBuf);
+		return 0;
+	}
+
+	return 1;
+}
+
+int	bpVerifyAdminSource(const char *claimedSourceEid, const char *recordType)
+{
+	return bpVerifyAdminPeer(claimedSourceEid, NULL, recordType);
+}
+
 int	_handleAdminBundles(char *adminEid, StatusRptCB handleStatusRpt)
 {
 	Sdr		sdr = getIonsdr();
@@ -13785,11 +14393,16 @@ int	_handleAdminBundles(char *adminEid, StatusRptCB handleStatusRpt)
 
 		if (adminRecType == BP_BIBE_PDU)
 		{
+#ifdef ENABLE_BIBE
 			if (bibeHandleBpdu(&dlv) < 0)
 			{
 				putErrmsg("BIBE PDU handler failed.", NULL);
 				running = 0;
 			}
+#else
+			writeMemo("[?] BIBE PDU received but BIBE support is \
+not built in (configure with --enable-bibe); discarding.");
+#endif
 
 			bp_release_delivery(&dlv, 0);
 
@@ -13830,7 +14443,22 @@ int	_handleAdminBundles(char *adminEid, StatusRptCB handleStatusRpt)
 		oK(sdr_end_xn(sdr));
 		cursor = buffer;
 		unparsedBytes = bytesToParse;
-		switch (adminRecType)
+
+		/*	require-BIB tier: accept an administrative record only
+		 *	when its primary block (BIB) and its payload block (BIB
+		 *	or BCB) were both verified during acquisition.  This is a
+		 *	single strict gate over every record type; the
+		 *	node-state/allowlist tier (per handler, below) applies
+		 *	only when require-BIB is off.				*/
+
+		if (bp_getAdminAuthRequireBib(NULL)
+		&& (dlv.primaryIntegrityVerified == 0
+			|| dlv.payloadAuthVerified == 0))
+		{
+			writeMemoNote("[?] Ignored unauthenticated admin record \
+(require-BIB)", itoa(adminRecType));
+		}
+		else switch (adminRecType)
 		{
 		case BP_STATUS_REPORT:
 			if (handleStatusRpt(&dlv, cursor, unparsedBytes) < 0)
@@ -13865,17 +14493,23 @@ int	_handleAdminBundles(char *adminEid, StatusRptCB handleStatusRpt)
 			break;
 
 		case BP_BIBE_SIGNAL:
+#ifdef ENABLE_BIBE
 			if (bibeHandleSignal(&dlv, cursor, unparsedBytes) < 0)
 			{
 				putErrmsg("BIBE custody signal handler failed.",
 						NULL);
 				running = 0;
 			}
+#else
+			writeMemo("[?] BIBE custody signal received but BIBE \
+support is not built in (configure with --enable-bibe); discarding.");
+#endif
 
 			break;
 
 		case CBR_ADMIN_RECORD_CCS:
-			if (cbr_handleCcs(sdr, cursor, unparsedBytes) < 0)
+			if (cbr_handleCcs(sdr, cursor, unparsedBytes,
+					dlv.bundleSourceEid) < 0)
 			{
 				putErrmsg("CBR custody signal (CCS) handler \
 failed.", NULL);

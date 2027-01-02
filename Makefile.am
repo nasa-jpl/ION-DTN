@@ -5,9 +5,6 @@
 
 ACLOCAL_AMFLAGS = -I m4
 
-SUBDIRS= .
-DIST_SUBDIRS= .
-
 AM_CFLAGS += \
 	-include config.h \
 	-I$(srcdir)/ici/include \
@@ -68,10 +65,17 @@ pkgconfig_DATA = ion.pc
 # man page source files.
 EXTRA_DIST =	\
 	$(srcdir)/ion.pc.in \
+	generate-podman-rules.sh \
 	$(srcdir)/sysctl_script.sh \
 	$(srcdir)/README.md \
 	$(srcdir)/release-notes.txt \
 	$(srcdir)/configs/3node-ltp-brs/README.txt \
+	tests/normaltests \
+	tests/runtests \
+	tests/runtestset \
+	tests/test_utils.sh \
+	tests/bping/dotest \
+	tests/bping/cleanup \
 	$(stuff_SCRIPTS) \
 	$(loopbackltp_DATA) \
 	$(loopbackudp_DATA) \
@@ -97,26 +101,7 @@ EXTRA_DIST =	\
 
 # This hook now explicitly depends on the completion of all programs and
 # libraries. It checks for a flag file to ensure it only runs ONCE per build.
-
-if ENABLE_BSL
-# BSL v1.1 builds as a standalone library (no ION dependencies).
-# Build BSL first, then build ION linking against BSL.
-all: all-bsl
-
-all-bsl:
-	@echo "========================================"
-	@echo "Stage 1: Building BSL..."
-	@echo "========================================"
-	@$(srcdir)/build-bsl-for-ion.sh
-	@echo "========================================"
-	@echo "Stage 2: Building ION..."
-	@echo "========================================"
-	$(MAKE) $(AM_MAKEFLAGS) all-am
-
 all-local: $(bin_PROGRAMS) $(lib_LTLIBRARIES) $(man_MANS)
-else
-all-local: $(bin_PROGRAMS) $(lib_LTLIBRARIES) $(man_MANS)
-endif # end ENABLE_BSL
 if ENABLE_INSTALL_MESSAGES
 	@if test -f configure && [ ! -f .build_finished ]; then \
 		echo ""; \
@@ -132,17 +117,6 @@ if ENABLE_INSTALL_MESSAGES
 		echo ""; \
 		touch .build_finished; \
 	fi
-endif
-
-if ENABLE_BSL
-install-exec-hook:
-	@echo "Installing BSL shared libraries to $(DESTDIR)$(libdir)..."
-	@for d in $(BSL_LIB_DIR64) $(BSL_LIB_DIR32); do \
-		test -d "$$d" || continue; \
-		cp -pPR "$$d"/libbsl_*.so* $(DESTDIR)$(libdir)/; \
-		cp -pPR "$$d"/libqcbor.so* $(DESTDIR)$(libdir)/; \
-		break; \
-	done
 endif
 
 # This hook contains the final message after a successful installation.
@@ -206,7 +180,7 @@ cov:
 	@echo "You must use \"configure --with-gcov\" to enable coverage testing features"
 endif # end ENABLE_GCOV
 
-# remove podman.mk, etc rules only if distclean is run (implies autoreconf -fi will be run next)
+# remove podman.mk rules only if distclean is run (implies autoreconf -fi will be run next)
 distclean-local:
 	rm -f $(top_builddir)/ici/doc/podman.mk
 	rm -f $(top_builddir)/ltp/doc/podman.mk
@@ -219,21 +193,10 @@ distclean-local:
 	rm -f $(top_builddir)/bss/doc/podman.mk
 	rm -f $(top_builddir)/dtpc/doc/podman.mk
 	rm -f $(top_builddir)/restart/doc/podman.mk
-	rm -f $(top_builddir)/tests/testrules.mk
-	rm -f $(top_builddir)/pstrules.mk
-	rm -f $(top_builddir)/man-lists.mk
-
 
 # clean-local refers to existing documents.
 CLEAN_LOCAL_DEPS = iciclean-local ltpclean-local bpclean-local amsclean-local \
 	cfdpclean-local restartclean-local bssclean-local nmclean-local
-
-if ENABLE_BSL
-bsl-clean-local:
-	@echo "Cleaning BSL build artifacts..."
-	@cd $(srcdir)/external/BSL && ./build.sh clean || true
-CLEAN_LOCAL_DEPS += bsl-clean-local
-endif
 
 if ENABLE_DGR
 dgrclean-local:
@@ -259,22 +222,13 @@ CLEAN_LOCAL_DEPS += dtpcclean-local
 endif
 
 clean-local: $(CLEAN_LOCAL_DEPS)
-	@rm -f .build_finished
-	@rm -f ion.pc
+.PHONY: $(CLEAN_LOCAL_DEPS)
 
-build-man-directories:
-	mkdir -p $(top_builddir)/ici/doc
-	mkdir -p $(top_builddir)/ltp/doc
-	mkdir -p $(top_builddir)/dgr/doc
-	mkdir -p $(top_builddir)/$(BP_DIR)/doc
-	mkdir -p $(top_builddir)/tc/doc
-	mkdir -p $(top_builddir)/bss/doc
-	mkdir -p $(top_builddir)/dtpc/doc
-	mkdir -p $(top_builddir)/ams/doc
-	mkdir -p $(top_builddir)/cfdp/doc
-	mkdir -p $(top_builddir)/nm/doc
-	mkdir -p $(top_builddir)/restart/doc
+CLEANFILES = \
+	.build_finished \
+	retest
 
+man: $(man_MANS)
 
 bin_PROGRAMS = \
 	$(icibin) \
@@ -285,10 +239,12 @@ bin_PROGRAMS = \
 	$(bssbin) \
 	$(dtpcbin) \
 	$(restartbin) \
-	$(nmbin) \
 	$(amsbin) \
 	$(cfdpbin)
 
+if ENABLE_NM
+bin_PROGRAMS += $(nmbin)
+endif
 
 lib_LTLIBRARIES = \
 	$(icilib) \
@@ -300,16 +256,20 @@ lib_LTLIBRARIES = \
 	$(dtpclib) \
 	$(amslib) \
 	$(cfdplib) \
-	$(nmlib) \
 	$(secryptlib) \
 	$(metadatalib)
+
+if ENABLE_NM
+lib_LTLIBRARIES += $(nmlib)
+endif
+
+noinst_LTLIBRARIES =
 
 # Linenoise: lightweight readline replacement (BSD-2-Clause)
 # Only built when --enable-commandline-history is used
 if ENABLE_CMD_HIST
-noinst_LTLIBRARIES = liblinenoise.la
-liblinenoise_la_SOURCES = ici/linenoise/linenoise.c
-liblinenoise_la_CFLAGS = $(AM_CFLAGS)
+noinst_LTLIBRARIES += liblinenoise.la
+liblinenoise_la_SOURCES = ici/linenoise/linenoise.c ici/linenoise/linenoise.h
 LINENOISE_LDADD = liblinenoise.la
 LINENOISE_CFLAGS = -I$(srcdir)/ici/linenoise
 else
@@ -335,24 +295,37 @@ noinst_HEADERS = \
 	$(bpnoinst) \
 	$(bssnoinst) \
 	$(dtpcnoinst) \
+	$(nmnoinst) \
 	$(amsnoinst) \
 	$(cfdpnoinst)
 
-if ENABLE_MANPAGES
+if ENABLE_MAN_PAGES
 man_MANS = \
-	build-man-directories \
 	$(icimans) \
 	$(ltpmans) \
-	$(dgrmans) \
 	$(bpmans) \
-	$(tcmans) \
 	$(bssmans) \
-	$(dtpcmans) \
 	$(amsmans) \
 	$(cfdpmans) \
-	$(nmmans) \
 	$(restartmans)
-endif # end ENABLE_MANPAGES
+
+if ENABLE_DGR
+man_MANS += $(dgrmans)
+endif
+
+if ENABLE_TC
+man_MANS += $(tcmans)
+endif
+
+if ENABLE_DTPC
+man_MANS += $(dtpcmans)
+endif
+
+if ENABLE_NM
+man_MANS += $(nmmans)
+endif
+
+endif # end ENABLE_MAN_PAGES
 
 #################
 #
@@ -390,17 +363,19 @@ otherstuff_DATA = \
 # folder, otherwise everything gets installed in a flat folder
 loopbackltpdir = $(pkgdatadir)/configs/loopback-ltp
 loopbackltp_DATA = \
+	$(srcdir)/configs/loopback-ltp/loopback.ionconfig \
 	$(srcdir)/configs/loopback-ltp/loopback.ionrc \
+	$(srcdir)/configs/loopback-ltp/loopback.ionsecrc \
 	$(srcdir)/configs/loopback-ltp/loopback.ltprc \
 	$(srcdir)/configs/loopback-ltp/loopback.bprc \
 	$(srcdir)/configs/loopback-ltp/loopback.ipnrc \
-	$(srcdir)/configs/loopback-ltp/loopback.rc
+	$(srcdir)/configs/loopback-ltp/loopback.rc \
+	$(srcdir)/configs/loopback-ltp/loopbackstart.bprc
 # new loopback for ion2, stcp
 loopbackstcpdir = $(pkgdatadir)/configs/loopback-stcp
 loopbackstcp_DATA = \
 	$(srcdir)/configs/loopback-stcp/loopback.ionrc \
 	$(srcdir)/configs/loopback-stcp/loopback.bprc \
-	$(srcdir)/configs/loopback-stcp/loopback.ipnrc \
 	$(srcdir)/configs/loopback-stcp/loopback.rc
 # loopback using the udp convergence layer
 loopbackudpdir = $(pkgdatadir)/configs/loopback-udp
@@ -473,11 +448,6 @@ node10_DATA = \
 #
 #############
 
-# Define pod2man stuff
-iciPODM1 = pod2man -s 1 -c "ICI executables"
-iciPODM3 = pod2man -s 3 -c "ICI library functions"
-iciPODM5 = pod2man -s 5 -c "ICI configuration files"
-
 icicflags = -I$(srcdir)/ici/library -I$(srcdir)/ici/crypto -I$(srcdir)/$(BP_DIR)/library -I$(srcdir)/ltp/library -I$(srcdir)/ici/test -I$(srcdir)/ici/sdr -I$(srcdir)/ici/libbloom-master -I$(srcdir)/ici/libbloom-master/murmur2
 
 icibin = \
@@ -495,6 +465,7 @@ icibin = \
 	rfxclock \
 	sdr2file \
 	reversibility_correctness_test \
+	sdr_logmode_test \
 	robust_lock_recovery_test \
 	psm_robust_recovery_test \
 	ipc_lock_recovery_test \
@@ -547,6 +518,7 @@ iciinclude = \
 
 icinoinst = \
 	ici/library/lystP.h \
+	ici/library/platform_smP.h \
 	ici/library/radixP.h \
 	ici/sdr/sdrP.h \
 	ici/test/file2sdr.h
@@ -654,6 +626,9 @@ iciclean-local:
 
 libici_la_SOURCES =	\
 	ici/bulk/STUB_BULK/bulk.c \
+	ici/crypto/entropy_src.c \
+	ici/crypto/entropy_src.h \
+	ici/crypto/csi_debug.h \
 	ici/library/cbor.c \
 	ici/library/crc.c \
 	ici/library/ion.c \
@@ -680,8 +655,7 @@ libici_la_SOURCES =	\
 	ici/sdr/sdrstring.c \
 	ici/sdr/sdrtable.c \
 	ici/sdr/sdrxn.c \
-	ici/sdr/sdr_perf.c \
-	ici/crypto/entropy_src.c
+	ici/sdr/sdr_perf.c
 
 # Always compile ion_atomic.c.  Its internal #if !ION_HAVE_C11_ATOMICS guard
 # compiles the function bodies to nothing on C11 builds, so this is safe.
@@ -771,6 +745,10 @@ reversibility_correctness_test_SOURCES = ici/test/reversibility_correctness_test
 reversibility_correctness_test_LDADD = libici.la -lm
 reversibility_correctness_test_CFLAGS = $(icicflags) $(AM_CFLAGS)
 
+sdr_logmode_test_SOURCES = ici/test/sdr_logmode_test.c
+sdr_logmode_test_LDADD = libici.la -lm
+sdr_logmode_test_CFLAGS = $(icicflags) $(AM_CFLAGS)
+
 robust_lock_recovery_test_SOURCES = ici/test/robust_lock_recovery_test.c
 robust_lock_recovery_test_LDADD = libici.la -lm
 robust_lock_recovery_test_CFLAGS = $(icicflags) $(AM_CFLAGS)
@@ -814,13 +792,6 @@ rfxclock_CFLAGS = $(icicflags) $(AM_CFLAGS)
 # LTP SECTION
 #
 ##########################
-
-# Define pod2man stuff
-ltpPODM1 = pod2man -s 1 -c "LTP executables"
-ltpPODM3 = pod2man -s 3 -c "LTP library functions"
-ltpPODM5 = pod2man -s 5 -c "LTP configuration files"
-
-ltpmandir = $(top_builddir)/ltp/doc
 
 ltpcflags = -I$(srcdir)/ltp/library -I$(srcdir)/ltp/library/ext
 
@@ -874,6 +845,7 @@ ltpextra = \
 	ltp/doc/pod1/xlso.pod \
 	ltp/doc/pod3/ltp.pod \
 	ltp/doc/pod3/ltp_admin.pod \
+	ltp/doc/pod3/sda.pod \
 	ltp/doc/pod5/ltprc.pod
 
 ltpmans = \
@@ -892,6 +864,7 @@ ltpmans = \
 	ltp/doc/xlso.1 \
 	ltp/doc/ltp.3 \
 	ltp/doc/ltp_admin.3 \
+	ltp/doc/sda.3 \
 	ltp/doc/ltprc.5
 
 ltpclean-local:
@@ -906,8 +879,11 @@ libltp_la_SOURCES = \
 	ltp/library/libltpnm.c \
 	ltp/library/libltpP.c \
 	ltp/library/ltpei.c \
+	ltp/library/ltpei.h \
+	ltp/library/ltpnm.h \
 	ltp/library/ltpsec.c \
 	ltp/sda/libsda.c
+EXTRA_libltp_la_SOURCES = ltp/library/ext/ltpextensions.c
 libltp_la_CPPFLAGS = -I$(srcdir)/ici/library
 libltp_la_CFLAGS = $(ltpcflags) $(AM_CFLAGS)
 libltp_la_LIBADD = libici.la -lm
@@ -936,7 +912,6 @@ ltpstats_CFLAGS = $(ltpcflags) $(AM_CFLAGS)
 
 ltpcancel_SOURCES = ltp/utils/ltpcancel.c
 ltpcancel_LDADD = libici.la
-ltpcancel_CFLAGS = $(AM_CFLAGS)
 
 ltpwatch_SOURCES = ltp/utils/ltpwatch.c
 ltpwatch_LDADD = libltp.la libici.la
@@ -1005,10 +980,6 @@ xlso_CFLAGS = $(ltpcflags) -I$(srcdir)/ltp/xlsa $(AM_CFLAGS)
 ##########################
 
 if ENABLE_DGR
-
-# Define pod2man stuff
-dgrPODM1 = pod2man -s 1 -c "DGR executables"
-dgrPODM3 = pod2man -s 3 -c "DGR library functions"
 
 dgrcflags = -I$(srcdir)/dgr/library -I$(srcdir)/dgr/test
 
@@ -1095,11 +1066,6 @@ AMP_VERSION = @AMP_VERSION@
 
 BP_SRC_DIR = $(srcdir)/bpv7
 
-# Define pod2man stuff
-bpPODM1 = pod2man -s 1 -c "BP executables"
-bpPODM3 = pod2man -s 3 -c "BP library functions"
-bpPODM5 = pod2man -s 5 -c "BP configuration files"
-
 bpcflags = \
 	-I$(BP_SRC_DIR)/bpsec/instr \
 	-I$(BP_SRC_DIR)/bpsec/policy \
@@ -1121,7 +1087,6 @@ bpcflags = \
 	-I$(srcdir)/ici/include \
 	-I$(srcdir)/ici/library \
 	-I$(BP_SRC_DIR)/library/ext/snw \
-	-I$(BP_SRC_DIR)/bibe \
 	-I$(BP_SRC_DIR)/imc \
 	-DBP_EXTENDED \
 	-I$(BP_SRC_DIR)/saga \
@@ -1138,9 +1103,11 @@ if ENABLE_IMC
 bpcflags += -I$(BP_SRC_DIR)/imc -I$(BP_SRC_DIR)/library/ext/imc
 endif # end ENABLE_IMC
 
+if ENABLE_BIBE
+bpcflags += -I$(BP_SRC_DIR)/bibe
+endif # end ENABLE_BIBE
+
 bpbin = \
-	bibeadmin \
-	bibeclo \
 	bpadmin \
 	bpcancel \
 	bpclm \
@@ -1213,6 +1180,17 @@ bpbin += \
 	dgrclo
 endif # end ENABLE_DGR
 
+if ENABLE_BIBE
+bpbin += \
+	bibeadmin \
+	bibeclo
+endif # end ENABLE_BIBE
+
+
+if ENABLE_TCPCLV4
+bpbin += tcpclv4
+endif
+
 bplib = \
 	libbp.la \
 	libcgr.la \
@@ -1264,7 +1242,6 @@ bpextra = \
 	bpv7/doc/pod1/bpnmtest.pod \
 	bpv7/doc/pod1/bprecvfile.pod \
 	bpv7/doc/pod1/bprecvtest.pod \
-	bpv7/doc/pod1/bpsecadmin.pod \
 	bpv7/doc/pod1/bpsendfile.pod \
 	bpv7/doc/pod1/bprecvmeta.pod \
 	bpv7/doc/pod1/bpsendmeta.pod \
@@ -1307,6 +1284,7 @@ bpextra = \
 	bpv7/doc/pod1/stcpclo.pod \
 	bpv7/doc/pod1/tcpcli.pod \
 	bpv7/doc/pod1/tcpclo.pod \
+	bpv7/doc/pod1/tcpclv4.pod \
 	bpv7/doc/pod1/udpcli.pod \
 	bpv7/doc/pod1/udpclo.pod \
 	bpv7/doc/pod3/bp.pod \
@@ -1337,9 +1315,11 @@ bpextra += \
 	bpv7/doc/pod1/imcfw.pod
 endif # end ENABLE_IMC
 
+if !USING_BSL
+bpextra += bpv7/doc/pod1/bpsecadmin.pod
+endif
+
 bpmans = \
-	bpv7/doc/bibeadmin.1 \
-	bpv7/doc/bibeclo.1 \
 	bpv7/doc/bpadmin.1 \
 	bpv7/doc/bpcancel.1 \
 	bpv7/doc/bpchat.1 \
@@ -1355,7 +1335,6 @@ bpmans = \
 	bpv7/doc/bpnmtest.1 \
 	bpv7/doc/bprecvfile.1 \
 	bpv7/doc/bprecvtest.1 \
-	bpv7/doc/bpsecadmin.1 \
 	bpv7/doc/bpsendfile.1 \
 	bpv7/doc/bprecvmeta.1 \
 	bpv7/doc/bpsendmeta.1 \
@@ -1405,7 +1384,6 @@ bpmans = \
 	bpv7/doc/bpextensions.3 \
 	bpv7/doc/cbr.3 \
 	bpv7/doc/metadata.3 \
-	bpv7/doc/biberc.5 \
 	bpv7/doc/bprc.5 \
 	bpv7/doc/bpsecrc.5 \
 	bpv7/doc/dtn2rc.5 \
@@ -1419,6 +1397,20 @@ bpmans += \
 	bpv7/doc/imcfw.1
 endif # end ENABLE_IMC
 
+if ENABLE_BIBE
+bpmans += \
+	bpv7/doc/bibeadmin.1 \
+	bpv7/doc/bibeclo.1 \
+	bpv7/doc/biberc.5
+endif # end ENABLE_BIBE
+
+if !USING_BSL
+bpmans += bpv7/doc/bpsecadmin.1
+
+if ENABLE_TCPCLV4
+bpmans += bpv7/doc/tcpclv4.1
+endif
+endif
 
 bpclean-local:
 	rm -f $(top_builddir)/bpv7/doc/*.1
@@ -1439,40 +1431,51 @@ libbp_la_SOURCES = \
 	bpv7/bpsec/sci/rfc9173_utils.c \
 	bpv7/bpsec/sci/rfc9173_utils.h \
 	bpv7/bpsec/sci/sc_util.c \
+	bpv7/bpsec/sci/sc_util.h \
 	bpv7/bpsec/sci/sc_value.c \
+	bpv7/bpsec/sci/sc_value.h \
 	bpv7/bpsec/sci/sci.c \
 	bpv7/bpsec/sci/sci.h \
+	bpv7/bpsec/sci/sci_structs.h \
 	bpv7/bpsec/sci/sci_valmap.c \
+	bpv7/bpsec/sci/sci_valmap.h \
 	bpv7/bpsec/utils/bpsec_asb.c \
 	bpv7/bpsec/utils/bpsec_asb.h \
 	bpv7/bpsec/utils/bpsec_util.c \
 	bpv7/bpsec/utils/bpsec_util.h \
-	bpv7/bibe/bibe.c \
 	bpv7/dtn2/libdtn2fw.c \
-	bpv7/library/libbp.c \
-	bpv7/library/libbpP.c \
-	bpv7/library/libbpnm.c \
-	bpv7/library/eureka.c \
 	bpv7/library/bei.c \
+	bpv7/library/bei.h \
+	bpv7/library/bpnm.h \
 	bpv7/library/cbr.c \
+	bpv7/library/cbr.h \
+	bpv7/library/cbrP.h \
+	bpv7/library/eureka.c \
 	bpv7/library/ext/bae/bae.c \
 	bpv7/library/ext/bpq/bpq.c \
-	bpv7/library/ext/hcb/hcb.c \
-	bpv7/library/ext/meb/meb.c \
+	bpv7/library/ext/bpq/bpq.h \
 	bpv7/library/ext/creb/creb.c \
 	bpv7/library/ext/cteb/cteb.c \
+	bpv7/library/ext/hcb/hcb.c \
+	bpv7/library/ext/meb/meb.c \
 	bpv7/library/ext/pnb/pnb.c \
 	bpv7/library/ext/pnb/pnb.h \
 	bpv7/library/ext/snw/snw.c \
+	bpv7/library/ext/snw/snw.h \
+	bpv7/library/libbp.c \
+	bpv7/library/libbpP.c \
+	bpv7/library/libbpnm.c \
 	bpv7/ipn/libipnfw.c \
 	bpv7/saga/saga.c \
 	bpv7/utils/jsmn.c \
+	bpv7/utils/jsmn.h \
 	ici/libbloom-master/bloom.h \
 	ici/libbloom-master/bloom.c \
-	ici/libbloom-master/murmur2/MurmurHash2.c
+	ici/libbloom-master/murmur2/MurmurHash2.c \
+	ici/libbloom-master/murmur2/murmurhash2.h
 
 # Native BPSec sources - only when BSL is NOT enabled
-if !ENABLE_BSL
+if !USING_BSL
 libbp_la_SOURCES += \
 	bpv7/bpsec/policy/bpsec_policy.c \
 	bpv7/bpsec/policy/bpsec_policy_eventset.c \
@@ -1480,7 +1483,8 @@ libbp_la_SOURCES += \
 	bpv7/bpsec/policy/bpsec_policy_rule.c \
 	bpv7/library/ext/bpsec/bcb.c \
 	bpv7/library/ext/bpsec/bib.c \
-	bpv7/utils/bpsecadmin_config.c
+	bpv7/utils/bpsecadmin_config.c \
+	bpv7/utils/bpsecadmin_config.h
 endif
 
 
@@ -1493,8 +1497,11 @@ libici_la_SOURCES += \
 	ici/crypto/MBEDTLS_SUITES/crypto.c \
 	ici/crypto/MBEDTLS_SUITES/csi.c \
 	ici/crypto/MBEDTLS_SUITES/csi_ecdsa.c \
+	ici/crypto/MBEDTLS_SUITES/csi_ecdsa.h \
 	ici/crypto/MBEDTLS_SUITES/csi_gcm.c \
-	ici/crypto/MBEDTLS_SUITES/csi_hsha.c
+	ici/crypto/MBEDTLS_SUITES/csi_gcm.h \
+	ici/crypto/MBEDTLS_SUITES/csi_hsha.c \
+	ici/crypto/MBEDTLS_SUITES/csi_hsha.h
 else
 AM_CFLAGS+= \
 	-I$(srcdir)/ici/crypto/NULL_SUITES \
@@ -1516,18 +1523,25 @@ libbp_la_SOURCES += \
 	bpv7/library/ext/imc/imc.c
 endif # end ENABLE_IMC
 
-# BSL Integration - add BSL wrapper when enabled
-if ENABLE_BSL
+if ENABLE_BIBE
+libbp_la_SOURCES += \
+	bpv7/bibe/bibe.c \
+	bpv7/bibe/bibeP.h
+endif # end ENABLE_BIBE
+
+if USING_BSL
 libbp_la_SOURCES += \
 	bpv7/bsl/bsl.c \
-	bpv7/bsl/ionpatch.c
+	bpv7/bsl/bsl.h \
+	bpv7/bsl/ionpatch.c \
+	bpv7/bsl/ionpatch.h
+libbp_la_CPPFLAGS += -I$(srcdir)/bpv7/bsl $(BSL_CFLAGS)
+libbp_la_LIBADD += $(BSL_LIBS) -lbsl_mock_bpa
+endif
 
-libbp_la_LIBADD += $(BSL_LIBS)
-libbp_la_LDFLAGS = $(AM_LDFLAGS) -Wl,-rpath,$(BSL_LIB_DIR64) -Wl,-rpath,$(BSL_LIB_DIR32)
-endif # end ENABLE_BSL
-
-
-libcgr_la_SOURCES = bpv7/cgr/libcgr.c
+libcgr_la_SOURCES = \
+	bpv7/cgr/libcgr.c \
+	bpv7/library/cgr.h
 
 libcgr_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 libcgr_la_LIBADD = libbp.la libici.la
@@ -1551,7 +1565,7 @@ libeppcla_la_LIBADD = libbp.la libici.la
 # --- libmetadata --- #
 
 metadatalib = libmetadata.la
-libmetadata_la_SOURCES = bpv7/metadata/metadata.c
+libmetadata_la_SOURCES = bpv7/metadata/metadata.c bpv7/metadata/metadata.h
 libmetadata_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 libmetadata_la_LIBADD = libbp.la libici.la
 
@@ -1560,9 +1574,13 @@ libmetadata_la_LIBADD = libbp.la libici.la
 secryptlib = libsecrypt.la
 
 if CRYPTO_MBEDTLS
-    libsecrypt_la_SOURCES = ici/crypto/MBEDTLS_SUITES/secrypt.c
+libsecrypt_la_SOURCES = \
+	ici/crypto/MBEDTLS_SUITES/secrypt.c \
+	ici/crypto/MBEDTLS_SUITES/secrypt.h
 else
-    libsecrypt_la_SOURCES = ici/crypto/NULL_SUITES/secrypt.c
+libsecrypt_la_SOURCES = \
+	ici/crypto/NULL_SUITES/secrypt.c \
+	ici/crypto/NULL_SUITES/secrypt.h
 endif
 
 libsecrypt_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
@@ -1582,11 +1600,18 @@ bplist_SOURCES = bpv7/utils/bplist.c
 bplist_LDADD = libici.la $(bplib)
 bplist_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
-bpinspect_SOURCES = bpv7/utils/bpinspect.c bpv7/utils/bpinspect_data.c bpv7/utils/bpinspect_filter.c bpv7/utils/bpinspect_ops.c
+bpinspect_SOURCES = \
+	bpv7/utils/bpinspect.c \
+	bpv7/utils/bpinspect_data.c \
+	bpv7/utils/bpinspect_data.h \
+	bpv7/utils/bpinspect_filter.c \
+	bpv7/utils/bpinspect_filter.h \
+	bpv7/utils/bpinspect_ops.c \
+	bpv7/utils/bpinspect_ops.h
 bpinspect_LDADD = libici.la $(bplib)
 bpinspect_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
-if !ENABLE_BSL
+if !USING_BSL
 bin_PROGRAMS += bpsecadmin
 bpsecadmin_SOURCES = bpv7/utils/bpsecadmin.c
 bpsecadmin_LDADD = libici.la $(bplib) $(LINENOISE_LDADD)
@@ -1618,7 +1643,7 @@ imcadminep_SOURCES = bpv7/imc/imcadminep.c
 imcadminep_LDADD = libici.la $(bplib)
 imcadminep_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
-imcfw_SOURCES = bpv7/imc/imcfw.c
+imcfw_SOURCES = bpv7/imc/imcfw.c bpv7/imc/imcfw.h
 imcfw_LDADD = libici.la $(bplib)
 imcfw_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 endif # end ENABLE_IMC
@@ -1659,8 +1684,11 @@ ipnfw_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
 ipnd_SOURCES = \
 	bpv7/ipnd/beacon.c \
+	bpv7/ipnd/beacon.h \
 	bpv7/ipnd/bpa.c \
+	bpv7/ipnd/bpa.h \
 	bpv7/ipnd/helper.c \
+	bpv7/ipnd/helper.h \
 	bpv7/ipnd/ipnd.c
 ipnd_LDADD = libici.la $(bplib)
 ipnd_CFLAGS = $(bpcflags) $(AM_CFLAGS)
@@ -1725,18 +1753,58 @@ eppclo_SOURCES = bpv7/epp/eppclo.c
 eppclo_LDADD = libici.la $(bplib) $(LIBS)
 eppclo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
+# --- tcpclv4: TCPCLv4 CLA daemon (RFC 9174, TLS 1.3) --- #
+#
+# libtcpclv4.la holds the units that depend on neither ION nor a TLS
+# library - the message codec, node ID handling, and the certificate
+# decoding the OpenSSL backend uses - so that the unit tests link the
+# same code.
+
+if ENABLE_TCPCLV4
+noinst_LTLIBRARIES += libtcpclv4.la
+libtcpclv4_la_SOURCES = \
+	bpv7/tcpclv4/tcpclv4msg.c \
+	bpv7/tcpclv4/tcpclv4msg.h \
+	bpv7/tcpclv4/tcpclv4nodeid.c \
+	bpv7/tcpclv4/tcpclv4nodeid.h \
+	bpv7/tcpclv4/tcpclv4x509.c \
+	bpv7/tcpclv4/tcpclv4x509.h
+
+tcpclv4_SOURCES = \
+	bpv7/tcpclv4/tcpclv4.c \
+	bpv7/tcpclv4/tcpclv4.h \
+	bpv7/tcpclv4/tcpclv4cfg.c \
+	bpv7/tcpclv4/tcpclv4session.c \
+	bpv7/tcpclv4/tcpclv4session.h \
+	bpv7/tcpclv4/tcpclv4sessint.h \
+	bpv7/tcpclv4/tcpclv4io.c \
+	bpv7/tcpclv4/tcpclv4negotiate.c \
+	bpv7/tcpclv4/tcpclv4rx.c \
+	bpv7/tcpclv4/tcpclv4tx.c \
+	bpv7/tcpclv4/tcpclv4tls.h
+tcpclv4_SOURCES += \
+	bpv7/tcpclv4/tcpclv4tls_openssl.c \
+	bpv7/tcpclv4/tcpclv4tlslock.c \
+	bpv7/tcpclv4/tcpclv4tlslock.h
+tcpclv4_CPPFLAGS = $(AM_CPPFLAGS) $(bpcflags) $(OPENSSL_CFLAGS)
+tcpclv4_LDADD = libtcpclv4.la libici.la $(bplib) $(OPENSSL_LIBS) \
+	$(PTHREAD_LIBS) $(LIBS)
+endif # ENABLE_TCPCLV4
+
+
 # --- File CLA Executables --- #
 
-filecli_SOURCES = bpv7/file/filecli.c bpv7/file/libfilecla.c
+filecli_SOURCES = bpv7/file/filecli.c bpv7/file/filecla.h bpv7/file/libfilecla.c
 filecli_LDADD = libici.la $(bplib) $(PTHREAD_LIBS) $(LIBS)
 filecli_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
-fileclo_SOURCES = bpv7/file/fileclo.c bpv7/file/libfilecla.c
+fileclo_SOURCES = bpv7/file/fileclo.c bpv7/file/filecla.h bpv7/file/libfilecla.c
 fileclo_LDADD = libici.la $(bplib) $(LIBS)
 fileclo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
 
 # --- BIBE Executables --- #
 
+if ENABLE_BIBE
 bibeadmin_SOURCES = bpv7/bibe/bibeadmin.c
 bibeadmin_LDADD = libici.la $(bplib) $(LINENOISE_LDADD)
 bibeadmin_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(LINENOISE_CFLAGS)
@@ -1744,6 +1812,7 @@ bibeadmin_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(LINENOISE_CFLAGS)
 bibeclo_SOURCES = bpv7/bibe/bibeclo.c
 bibeclo_LDADD = libici.la $(bplib)
 bibeclo_CFLAGS = $(bpcflags) $(AM_CFLAGS)
+endif # end ENABLE_BIBE
 
 # --- DGR Executables --- #
 
@@ -1885,11 +1954,6 @@ endif
 
 if ENABLE_TC
 
-# Define pod2man stuff
-tcPODM1 = pod2man -s 1 -c "TC executables"
-tcPODM3 = pod2man -s 3 -c "TC library functions"
-tcPODM5 = pod2man -s 5 -c "TC configuration files"
-
 tccflags = -I$(srcdir)/tc/authority -I$(srcdir)/tc/client -I$(srcdir)/tc/include -I$(srcdir)/tc/jerasure/include -I$(srcdir)/tc/gf-complete/include -I$(BP_SRC_DIR)/library -I$(BP_SRC_DIR)/include
 
 tcbin = \
@@ -1908,9 +1972,12 @@ tclib = \
 	libtc.la \
 	libtcaP.la \
 	libtcc.la \
-	libgfcomplete.la \
-	libjerasure.la \
 	libionfec.la
+
+# Absorbed into libionfec; see tc/*/VERSION.txt.
+noinst_LTLIBRARIES += \
+	libgfcomplete.la \
+	libjerasure.la
 
 tcinclude = \
 	tc/dtka/dtka.h \
@@ -1971,34 +2038,41 @@ libtcc_la_LIBADD = libici.la libbp.la
 # GF-Complete library (Galois Field arithmetic)
 # Note: This is vendored third-party code; suppress warnings that are treated as errors
 libgfcomplete_la_SOURCES = \
+	tc/gf-complete/include/gf_complete.h \
+	tc/gf-complete/include/gf_cpu.h \
+	tc/gf-complete/include/gf_int.h \
+	tc/gf-complete/include/gf_w4.h \
+	tc/gf-complete/include/gf_w8.h \
+	tc/gf-complete/include/gf_w16.h \
+	tc/gf-complete/include/gf_w32.h \
 	tc/gf-complete/src/gf.c \
 	tc/gf-complete/src/gf_w4.c \
 	tc/gf-complete/src/gf_w8.c \
 	tc/gf-complete/src/gf_w16.c \
 	tc/gf-complete/src/gf_w32.c \
-	tc/gf-complete/src/gf_w64.c \
-	tc/gf-complete/src/gf_w128.c \
 	tc/gf-complete/src/gf_wgen.c \
-	tc/gf-complete/src/gf_general.c \
-	tc/gf-complete/src/gf_rand.c \
-	tc/gf-complete/src/gf_method.c \
 	tc/gf-complete/src/gf_cpu.c
-libgfcomplete_la_CFLAGS = -I$(srcdir)/tc/gf-complete/include -w
+libgfcomplete_la_CFLAGS = -I$(srcdir)/tc/gf-complete/include -w \
+	$(VISIBILITY_HIDDEN_CFLAGS) $(GC_SECTIONS_CFLAGS)
 
 # Jerasure library (Reed-Solomon erasure coding)
 # Note: This is vendored third-party code; suppress warnings that are treated as errors
 libjerasure_la_SOURCES = \
+	tc/jerasure/include/galois.h \
+	tc/jerasure/include/jerasure.h \
+	tc/jerasure/include/reed_sol.h \
 	tc/jerasure/src/jerasure.c \
 	tc/jerasure/src/reed_sol.c \
-	tc/jerasure/src/galois.c \
-	tc/jerasure/src/cauchy.c \
-	tc/jerasure/src/liberation.c
-libjerasure_la_CFLAGS = -I$(srcdir)/tc/jerasure/include -I$(srcdir)/tc/gf-complete/include -w
-libjerasure_la_LIBADD = libgfcomplete.la
+	tc/jerasure/src/galois.c
+libjerasure_la_CFLAGS = -I$(srcdir)/tc/jerasure/include -I$(srcdir)/tc/gf-complete/include -w \
+	$(VISIBILITY_HIDDEN_CFLAGS) $(GC_SECTIONS_CFLAGS)
+# No LIBADD: libionfec links both, so absorbing one into the other would
+# define every gf-complete symbol twice.
 
 # ION FEC wrapper library
 libionfec_la_SOURCES = tc/library/ion_fec.c
 libionfec_la_CFLAGS = $(AM_CFLAGS) -I$(srcdir)/tc/include -I$(srcdir)/tc/jerasure/include -I$(srcdir)/tc/gf-complete/include
+libionfec_la_LDFLAGS = $(GC_SECTIONS_LDFLAGS)
 libionfec_la_LIBADD = libjerasure.la libgfcomplete.la
 
 
@@ -2057,90 +2131,93 @@ endif # ENABLE_TC
 nmbin= nm_agent nm_mgr
 nmlib= libamp.la libampAgentADM.la
 
-nmPODM1 = pod2man -s 1 -c "NM executables"
-nmPODM3 = pod2man -s 1 -c "NM libraries"
+nmnoinst = \
+	bpv7/adm/adm_bp_agent.h \
+	bpv7/adm/adm_bpsec.h \
+	bpv7/adm/adm_ion_bp_admin.h \
+	nm/shared/adm/adm_amp_agent.h \
+	nm/shared/adm/adm_ion_admin.h \
+	nm/shared/adm/adm_ion_ipn_admin.h \
+	nm/shared/adm/adm_ion_ltp_admin.h \
+	nm/shared/adm/adm_ionsec_admin.h \
+	nm/shared/adm/adm_ltp_agent.h \
+	nm/shared/msg/ion_if.h \
+	nm/shared/msg/msg.h \
+	nm/shared/nm.h \
+	nm/shared/primitives/ari.h \
+	nm/shared/primitives/blob.h \
+	nm/shared/primitives/ctrl.h \
+	nm/shared/primitives/expr.h \
+	nm/shared/primitives/report.h \
+	nm/shared/primitives/rules.h \
+	nm/shared/primitives/table.h \
+	nm/shared/primitives/tnv.h \
+	nm/shared/utils/db.h \
+	nm/shared/utils/debug.h \
+	nm/shared/utils/nm_types.h \
+	nm/shared/utils/utils.h \
+	nm/shared/utils/vector.h
 
-# CBOR Library Sources
-nm_cbor_src = \
-	nm/contrib/QCBOR/src/UsefulBuf.c \
-	nm/contrib/QCBOR/src/qcbor_encode.c \
-	nm/contrib/QCBOR/src/qcbor_decode.c \
-	nm/contrib/QCBOR/src/ieee754.c
-
-NM_CBOR_CFLAGS = -I $(srcdir)/nm/contrib/QCBOR/inc -DAMP_VERSION=${AMP_VERSION}
+nm_cbor_cppflags = -I $(srcdir)/nm/contrib/QCBOR/inc -DAMP_VERSION=${AMP_VERSION}
 
 # NM Shared library
 #  This library is standalone (no dependencies on other ION components)
-nm_shared_src = \
+libamp_la_SOURCES = \
+	nm/contrib/QCBOR/inc/qcbor.h \
+	nm/contrib/QCBOR/inc/UsefulBuf.h \
+	nm/contrib/QCBOR/src/UsefulBuf.c \
+	nm/contrib/QCBOR/src/ieee754.c \
+	nm/contrib/QCBOR/src/ieee754.h \
+	nm/contrib/QCBOR/src/qcbor_decode.c \
+	nm/contrib/QCBOR/src/qcbor_encode.c \
 	nm/shared/adm/adm.c \
 	nm/shared/msg/msg.c \
 	nm/shared/primitives/ari.c \
 	nm/shared/primitives/blob.c \
 	nm/shared/primitives/ctrl.c \
 	nm/shared/primitives/edd_var.c \
+	nm/shared/primitives/edd_var.h \
 	nm/shared/primitives/expr.c \
 	nm/shared/primitives/report.c \
 	nm/shared/primitives/rules.c \
 	nm/shared/primitives/table.c \
 	nm/shared/primitives/tnv.c \
 	nm/shared/utils/cbor_utils.c \
+	nm/shared/utils/cbor_utils.h \
 	nm/shared/utils/db.c \
 	nm/shared/utils/nm_types.c \
 	nm/shared/utils/rhht.c \
+	nm/shared/utils/rhht.h \
 	nm/shared/utils/utils.c \
-	nm/shared/utils/vector.c \
-	$(nm_cbor_src)
-
-libamp_la_SOURCES = $(nm_shared_src)
+	nm/shared/utils/vector.c
 libamp_la_CFLAGS = -I$(srcdir)/ici/library -I$(srcdir)/bpv7/library -I$(srcdir)/bpv7/bpsec/utils -I$(srcdir)/bpv7/sci -I$(srcdir)/ltp/library -I$(srcdir)/nm \
                   -I$(srcdir)/nm/agent $(AM_CFLAGS) $(NO_UNUSED_VARIABLE) \
-                  $(NM_CBOR_CFLAGS)
+                  $(nm_cbor_cppflags)
 # Note: ici reference is used here only for memory management.  If -DUSE_MALLOC is used for NM (not recommended), this dependency would be unneeded.
 libamp_la_LIBADD = libici.la
 
 # Note: AMP Agent ADM must be built directly with the agent, whereas all other ADMs can be modularized as needed.
 nm_agent_SOURCES = \
 	nm/agent/ingest.c \
+	nm/agent/ingest.h \
 	nm/agent/instr.c \
+	nm/agent/instr.h \
 	nm/agent/lcc.c \
+	nm/agent/lcc.h \
 	nm/agent/nmagent.c \
+	nm/agent/nmagent.h \
 	nm/agent/ldc.c \
+	nm/agent/ldc.h \
 	nm/agent/rda.c \
+	nm/agent/rda.h \
 	nm/shared/msg/ion_if.c \
 	nm/agent/adm_amp_agent_impl.c \
+	nm/agent/adm_amp_agent_impl.h \
 	nm/agent/adm_amp_agent_agent.c \
+	nm/shared/adm/adm.h \
 	nm/shared/adm/adm_init.c
 
 NM_ADM_INCLUDES = -I$(srcdir)/nm/shared/adm -I$(BP_SRC_DIR)/adm -I$(BP_SRC_DIR) -I$(srcdir)/bpv7/bpsec/utils -I$(srcdir)/bpv7/sci
-
-nm_agent_ADM_SOURCES = \
-	bpv7/adm/adm_bp_agent_impl.c \
-	bpv7/adm/adm_bp_agent_agent.c \
-	bpv7/adm/adm_bpsec_impl.c \
-	bpv7/adm/adm_bpsec_agent.c \
-	bpv7/adm/adm_ion_bp_admin_impl.c \
-	bpv7/adm/adm_ion_bp_admin_agent.c \
-	nm/agent/adm_ion_admin_agent.c \
-	nm/agent/adm_ion_admin_impl.c \
-	nm/agent/adm_ionsec_admin_impl.c \
-	nm/agent/adm_ionsec_admin_agent.c \
-	nm/agent/adm_ion_ipn_admin_impl.c \
-	nm/agent/adm_ion_ipn_admin_agent.c \
-	nm/agent/adm_ion_ltp_admin_impl.c \
-	nm/agent/adm_ion_ltp_admin_agent.c \
-	nm/agent/adm_ltp_agent_impl.c \
-	nm/agent/adm_ltp_agent_agent.c
-
-nm_mgr_ADM_SOURCES = \
-	bpv7/adm/adm_bp_agent_mgr.c \
-	bpv7/adm/adm_bpsec_mgr.c \
-	bpv7/adm/adm_ion_bp_admin_mgr.c \
-	nm/mgr/adm_amp_agent_mgr.c \
-	nm/mgr/adm_ion_admin_mgr.c \
-	nm/mgr/adm_ionsec_admin_mgr.c \
-	nm/mgr/adm_ion_ipn_admin_mgr.c \
-	nm/mgr/adm_ion_ltp_admin_mgr.c \
-	nm/mgr/adm_ltp_agent_mgr.c
 
 nmextra = \
 	nm/doc/pod1/nm_agent.pod \
@@ -2153,49 +2230,120 @@ nmmans = \
 nmclean-local:
 	rm -f $(top_builddir)/nm/doc/*.1
 
-libampAgentADM_la_SOURCES = $(nm_agent_ADM_SOURCES)
-libampAgentADM_la_CFLAGS = -I$(srcdir)/nm -I$(srcdir)/nm/shared/adm -I$(BP_SRC_DIR) -I$(BP_SRC_DIR)/library/ext/bpsec -I$(BP_SRC_DIR)/library -I$(srcdir)/ltp/library $(NM_CBOR_CFLAGS) $(AM_CFLAGS) $(NO_UNUSED_VARIABLE)
+libampAgentADM_la_SOURCES = \
+	bpv7/adm/adm_bp_agent_impl.c \
+	bpv7/adm/adm_bp_agent_impl.h \
+	bpv7/adm/adm_bp_agent_agent.c \
+	bpv7/adm/adm_bpsec_impl.c \
+	bpv7/adm/adm_bpsec_impl.h \
+	bpv7/adm/adm_bpsec_agent.c \
+	bpv7/adm/adm_ion_bp_admin_impl.c \
+	bpv7/adm/adm_ion_bp_admin_impl.h \
+	bpv7/adm/adm_ion_bp_admin_agent.c \
+	nm/agent/adm_ion_admin_agent.c \
+	nm/agent/adm_ion_admin_impl.c \
+	nm/agent/adm_ion_admin_impl.h \
+	nm/agent/adm_ionsec_admin_impl.c \
+	nm/agent/adm_ionsec_admin_impl.h \
+	nm/agent/adm_ionsec_admin_agent.c \
+	nm/agent/adm_ion_ipn_admin_impl.c \
+	nm/agent/adm_ion_ipn_admin_impl.h \
+	nm/agent/adm_ion_ipn_admin_agent.c \
+	nm/agent/adm_ion_ltp_admin_impl.c \
+	nm/agent/adm_ion_ltp_admin_impl.h \
+	nm/agent/adm_ion_ltp_admin_agent.c \
+	nm/agent/adm_ltp_agent_impl.c \
+	nm/agent/adm_ltp_agent_impl.h \
+	nm/agent/adm_ltp_agent_agent.c
+libampAgentADM_la_CFLAGS = \
+	-I$(srcdir)/nm \
+	-I$(srcdir)/nm/shared/adm \
+	-I$(BP_SRC_DIR) \
+	-I$(BP_SRC_DIR)/library/ext/bpsec \
+	-I$(BP_SRC_DIR)/library \
+	-I$(srcdir)/ltp/library \
+	$(nm_cbor_cppflags) \
+	$(AM_CFLAGS) \
+	$(NO_UNUSED_VARIABLE)
 libampAgentADM_la_LIBADD = libamp.la libici.la $(bplib) libltp.la
 
 
 nm_agent_LDADD = libici.la $(bplib) libltp.la libamp.la libampAgentADM.la $(PTHREAD_LIBS)
 nm_agent_LDFLAGS = $(AM_LDFLAGS) -L/usr/local/lib -lm -lpthread
 
-nm_agent_CFLAGS = -I$(srcdir)/ici/library -I$(srcdir)/bpv7/library -I$(srcdir)/nm \
-                  -I$(srcdir)/nm/agent -I$(srcdir)/nm/shared/adm $(AM_CFLAGS) $(NO_UNUSED_VARIABLE) \
-                  -DAGENT_ROLE $(NM_CBOR_CFLAGS) $(NM_ADM_INCLUDES)
-
+nm_agent_CFLAGS = \
+	-I$(srcdir)/ici/library \
+	-I$(srcdir)/bpv7/library \
+	-I$(srcdir)/nm \
+        -I$(srcdir)/nm/agent \
+	-I$(srcdir)/nm/shared/adm \
+	$(AM_CFLAGS) \
+	$(NO_UNUSED_VARIABLE) \
+        -DAGENT_ROLE \
+	$(nm_cbor_cppflags) \
+	$(NM_ADM_INCLUDES)
 
 nm_mgr_SOURCES = \
+	bpv7/adm/adm_bp_agent_mgr.c \
+	bpv7/adm/adm_bpsec_mgr.c \
+	bpv7/adm/adm_ion_bp_admin_mgr.c \
+	nm/mgr/adm_amp_agent_mgr.c \
+	nm/mgr/adm_ion_admin_mgr.c \
+	nm/mgr/adm_ion_ipn_admin_mgr.c \
+	nm/mgr/adm_ion_ltp_admin_mgr.c \
+	nm/mgr/adm_ionsec_admin_mgr.c \
+	nm/mgr/adm_ltp_agent_mgr.c \
 	nm/mgr/agents.c \
+	nm/mgr/agents.h \
 	nm/mgr/metadata.c \
+	nm/mgr/metadata.h \
 	nm/mgr/nm_mgr_print.c \
+	nm/mgr/nm_mgr_print.h \
 	nm/mgr/nm_mgr_rx.c \
-	nm/mgr/nm_mgr_sql.c \
 	nm/mgr/nm_mgr_ui.c \
+	nm/mgr/nm_mgr_ui.h \
 	nm/mgr/nm_mgr.c \
+	nm/mgr/nm_mgr.h \
 	nm/mgr/ui_input.c \
-	$(nm_mgr_ADM_SOURCES) \
+	nm/mgr/ui_input.h \
 	nm/shared/msg/ion_if.c \
 	nm/shared/adm/adm_init.c
 
-nm_mgr_LDADD = libamp.la libici.la $(bplib) libltp.la $(PTHREAD_LIBS)
+nm_mgr_LDADD = \
+	libamp.la \
+	libici.la \
+	$(bplib) \
+	libltp.la \
+	$(PTHREAD_LIBS)
 
 # Note: NCURSES and MySql support are optional and controlled at configure time with --with-mysql or --with-ncurses
 nm_mgr_LDFLAGS = $(AM_LDFLAGS) -lpthread
-nm_mgr_CFLAGS = -I$(srcdir)/ici/library -I$(srcdir)/bpv7/library -I$(srcdir)/ltp/library -I$(srcdir)/nm -I$(srcdir)/nm/mgr $(AM_CFLAGS) $(NO_UNUSED_VARIABLE) $(NM_CBOR_CFLAGS) $(NM_ADM_INCLUDES)
+nm_mgr_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/library \
+	-I$(srcdir)/bpv7/library \
+	-I$(srcdir)/ltp/library \
+	-I$(srcdir)/nm \
+	-I$(srcdir)/nm/mgr \
+	$(NM_ADM_INCLUDES) \
+	$(nm_cbor_cppflags)
+nm_mgr_CFLAGS = \
+	$(AM_CFLAGS) \
+	$(NO_UNUSED_VARIABLE)
+
+if ENABLE_MYSQL
+nm_mgr_SOURCES += \
+	nm/mgr/nm_mgr_sql.c \
+	nm/mgr/nm_mgr_sql.h
+nm_mgr_CPPFLAGS += $(MYSQL_CFLAGS)
+nm_mgr_LDADD += $(MYSQL_LIBS)
+endif
 
 ##########################
 #
 # AMS SECTION
 #
 ##########################
-
-# Define pod2man stuff
-amsPODM1 = pod2man -s 1 -c "AMS executables"
-amsPODM3 = pod2man -s 3 -c "AMS library functions"
-amsPODM5 = pod2man -s 5 -c "AMS configuration files"
-#amsPODH = pod2html --noindex
 
 if CRYPTO_MBEDTLS
     amscflags = -I$(srcdir)/ams/library -I$(srcdir)/ams/include -I$(srcdir)/ams/rams -I$(srcdir)/ici/crypto/MBEDTLS_SUITES -DUDPTS -DTCPTS
@@ -2238,6 +2386,22 @@ amsnoinst = \
 
 amsextra = \
 	ams/README.txt \
+	ams/doc/pod1/amsbenchr.pod \
+	ams/doc/pod1/amsbenchs.pod \
+	ams/doc/pod1/amsd.pod \
+	ams/doc/pod1/amshello.pod \
+	ams/doc/pod1/amslog.pod \
+	ams/doc/pod1/amslogprt.pod \
+	ams/doc/pod1/amsmib.pod \
+	ams/doc/pod1/amspub.pod \
+	ams/doc/pod1/amsshell.pod \
+	ams/doc/pod1/amsstop.pod \
+	ams/doc/pod1/amssub.pod \
+	ams/doc/pod1/ramsgate.pod \
+	ams/doc/pod3/ams.pod \
+	ams/doc/pod5/amsrc.pod \
+	ams/doc/pod5/amsxml.pod \
+	ams/doc/pod5/petition_log.pod \
 	ams/library/vmqts.c \
 	ams/test/amspubsub.c
 
@@ -2360,21 +2524,17 @@ ramsgate_CFLAGS = $(amscflags) $(AM_CFLAGS)
 #
 ##############
 
-# Define pod2man stuff
-cfdpPODM1 = pod2man -s 1 -c "CFDP executables"
-cfdpPODM3 = pod2man -s 3 -c "CFDP library functions"
-cfdpPODM5 = pod2man -s 5 -c "CFDP configuration files"
-
 cfdpcflags = -I$(srcdir)/cfdp/library -I$(srcdir)/cfdp/include
 
 cfdpbin = \
+	bpcp \
+	bpcpd \
 	bputa \
 	cfdpadmin \
 	cfdpclock \
+	cfdpctl \
 	cfdptest \
-	tcputa \
-	bpcp \
-	bpcpd
+	tcputa
 
 cfdplib = \
 	libcfdp.la
@@ -2395,6 +2555,7 @@ cfdpextra = \
 	cfdp/doc/pod1/bputa.pod \
 	cfdp/doc/pod1/cfdpadmin.pod \
 	cfdp/doc/pod1/cfdpclock.pod \
+	cfdp/doc/pod1/cfdpctl.pod \
 	cfdp/doc/pod1/cfdptest.pod \
 	cfdp/doc/pod3/cfdp.pod \
 	cfdp/doc/pod5/cfdprc.pod
@@ -2405,6 +2566,7 @@ cfdpmans = \
 	cfdp/doc/bputa.1 \
 	cfdp/doc/cfdpadmin.1 \
 	cfdp/doc/cfdpclock.1 \
+	cfdp/doc/cfdpctl.1 \
 	cfdp/doc/cfdptest.1 \
 	cfdp/doc/cfdp.3 \
 	cfdp/doc/cfdprc.5
@@ -2438,6 +2600,14 @@ cfdpadmin_SOURCES = cfdp/utils/cfdpadmin.c
 cfdpadmin_LDADD = libcfdp.la libici.la -lm $(bplib) $(LINENOISE_LDADD)
 cfdpadmin_CFLAGS = $(cfdpcflags) $(AM_CFLAGS) $(LINENOISE_CFLAGS)
 
+cfdpctl_SOURCES = cfdp/utils/cfdpctl.c
+cfdpctl_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	-I$(srcdir)/cfdp/include
+cfdpctl_LDADD = libcfdp.la libbp.la libici.la $(PTHREAD_LIBS)
+
 # --- BP Programs --- #
 
 bputa_SOURCES = cfdp/bp/bputa.c
@@ -2468,10 +2638,6 @@ tcputa_CFLAGS = $(cfdpcflags) $(AM_CFLAGS)
 #
 ##############
 
-# Define pod2man stuff
-bssPODM1 = pod2man -s 1 -c "BSS executables"
-bssPODM3 = pod2man -s 3 -c "BSS library functions"
-
 bsscflags = -I$(srcdir)/bss/library -I$(srcdir)/bss/include
 
 bssbin = \
@@ -2487,7 +2653,8 @@ bssinclude = \
 	bss/include/bss.h
 
 bssnoinst = \
-	bss/library/bssP.h
+	bss/library/bssP.h \
+	bss/test/bsstest.h
 
 bssextra = \
 	bss/README.txt \
@@ -2537,11 +2704,6 @@ bssStreamingApp_CFLAGS = $(bsscflags) $(AM_CFLAGS)
 ##############
 
 if ENABLE_DTPC
-
-# Define pod2man stuff
-dtpcPODM1 = pod2man -s 1 -c "DTPC executables"
-dtpcPODM3 = pod2man -s 3 -c "DTPC library functions"
-dtpcPODM5 = pod2man -s 5 -c "DTPC configuration files"
 
 dtpccflags = -I$(srcdir)/dtpc/library -I$(srcdir)/dtpc/include
 
@@ -2658,7 +2820,7 @@ restartclean-local:
 # TESTS SECTION
 #
 ##########################
-.PHONY:	test check buildcheck test-all test-% retest bsl-clean-local all-bsl
+.PHONY:	test check buildcheck test-all test-% retest
 
 # "make buildcheck" will compile any of the compiled tests, but won't run
 # any of them. Also builds check_LTLIBRARIES (e.g., stub provider libraries).
@@ -2694,27 +2856,27 @@ test-all: buildcheck
 retest: buildcheck
 	cd $(srcdir)/tests && ./runtestset retest
 
-# "make check" is the same as "make test"
-check: test
-
 # This library contains utility code that's helpful for tests in C.
-TESTUTILOBJS = tests/library/libtestutil.la
-TESTUTILCFLAGS = -I$(srcdir)/tests/library
-check_LTLIBRARIES = $(TESTUTILOBJS)
-tests_library_libtestutil_la_SOURCES = \
+check_LTLIBRARIES = libtestutil.la
+testutil_cppflags = -I$(srcdir)/tests/library
+libtestutil_la_SOURCES = \
 	tests/library/check.c \
+	tests/library/check.h \
 	tests/library/paths.c \
 	tests/library/ionstart.c \
-	tests/library/ionstop.c
-tests_library_libtestutil_la_CFLAGS = $(bpcflags) $(AM_CFLAGS)
+	tests/library/ionstop.c \
+	tests/library/testutil.h
+libtestutil_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/ici/include
+libtestutil_la_LIBADD = libici.la
 
 # Unity Test Framework (http://throwtheswitch.org/unity) Utility
-TESTUNITYOBJS = tests/library/libtestunity.la
-TEST_UNITY_DIR = contrib/c-unity-harness/tests/unity
-TESTUNITYCFLAGS = -I$(srcdir)/contrib/Unity/src
-check_LTLIBRARIES += $(TESTUNITYOBJS)
-tests_library_libtestunity_la_SOURCES = contrib/Unity/src/unity.c
-tests_library_libtestunity_la_CFLAGS = $(TESTUNITYCFLAGS) $(AM_CFLAGS)
+check_LTLIBRARIES += libtestunity.la
+testunity_cppflags = -I$(srcdir)/contrib/Unity/src
+libtestunity_la_SOURCES = \
+	contrib/Unity/src/unity.c \
+	contrib/Unity/src/unity.h \
+	contrib/Unity/src/unity_internals.h
+libtestunity_la_LIBADD = -lm
 
 # SPP, EPP, and File loopback provider libraries for testing
 # These are separate shared libraries that can be loaded by sppcli/sppclo, eppcli/eppclo, and filecli/fileclo
@@ -2724,25 +2886,50 @@ FILESTUBLIB = bpv7/file/stub/libfile_simple_provider.la
 check_LTLIBRARIES += $(SPPSTUBLIB) $(EPPSTUBLIB) $(FILESTUBLIB)
 
 bpv7_spp_stub_libspp_loopback_provider_la_SOURCES = bpv7/spp/stub/spp_loopback_provider.c
-bpv7_spp_stub_libspp_loopback_provider_la_CFLAGS = $(AM_CFLAGS)
 bpv7_spp_stub_libspp_loopback_provider_la_LDFLAGS = -module -avoid-version -rpath '$(libdir)'
 
 bpv7_epp_stub_libepp_loopback_provider_la_SOURCES = bpv7/epp/stub/epp_loopback_provider.c
-bpv7_epp_stub_libepp_loopback_provider_la_CFLAGS = $(AM_CFLAGS)
 bpv7_epp_stub_libepp_loopback_provider_la_LDFLAGS = -module -avoid-version -rpath '$(libdir)'
 
 bpv7_file_stub_libfile_simple_provider_la_SOURCES = bpv7/file/stub/file_simple_provider.c
-bpv7_file_stub_libfile_simple_provider_la_CFLAGS = $(AM_CFLAGS)
 bpv7_file_stub_libfile_simple_provider_la_LDFLAGS = -module -avoid-version -rpath '$(libdir)'
+
+TESTS_ENVIRONMENT = \
+	PATH="$(abs_builddir):$(abs_srcdir):$$PATH" \
+	ENABLE_RETEST=0 \
+	'$(srcdir)/tests/runtests'
+
+# Only list tests that pass distcheck.
+# Do not expect to be able to put many tests here. ION's tests were not
+# designed to work with Automake's test suites.
+TESTS = \
+	tests/1000.loopback/dotest \
+	tests/1300.loopback-tcp/dotest \
+	tests/1400.loopback-stcp/dotest \
+	tests/1500.loopback-brs/dotest \
+	tests/bp_receive_concurrent_timer/dotest \
+	tests/bp_sap_thread_ownership/dotest \
+	tests/eid-format-preservation/dotest \
+	tests/issue-188-common-cos-syntax/dotest \
+	tests/ltp-budget-unit/dotest
+
+if ENABLE_NM
+TESTS += \
+	tests/nm-unit/utils/radix_pt/dotest \
+	tests/nm-unit/utils/rhht/dotest \
+	tests/nm-unit/utils/vector/dotest
+endif
 
 # TEST AUTHORS: README
 # If a test does not require compilation, it should not be listed here. Just make a
 #  script named "dotest" that is executable.
 # If a test does require compilation, it should be listed here and have
-#  the required _SOURCES, _LDADD, and _CFLAGS entries.
-# If a test uses the testutil helpers, include $(TESTUTILOBJS) in _LDADD,
-#  and $(TESTUTILCFLAGS) in _CFLAGS.
+#  the required per-target variables.
+# If a test uses the testutil helpers, include libtestutil.la in _LDADD,
+#  and $(testutil_cppflags) in _CPPFLAGS.
 check_PROGRAMS = tests/1000.loopback/dotest \
+	tests/1300.loopback-tcp/dotest \
+	tests/1400.loopback-stcp/dotest \
 	tests/1500.loopback-brs/dotest \
 	tests/ionexit_test/checksemaphores \
 	tests/issue-260-teach-valgrind-mtake/domtake \
@@ -2750,12 +2937,6 @@ check_PROGRAMS = tests/1000.loopback/dotest \
 	tests/bug-0015-tcpclo-bpcp-sig-handling/test \
 	tests/issue-330-cfdpclock-FDU-removal/cfdplisten \
 	tests/issue-334-cfdp-transaction-id/dotest \
-	tests/nm-unit/dotest \
-	tests/nm-unit/utils/vector/dotest \
-	tests/nm-unit/utils/rhht/dotest \
-	tests/nm-unit/utils/radix_pt/dotest \
-	tests/nm-unit/utils/radix_ut/dotest \
-	tests/nm-unit-ipn2/dotest \
 	tests/sm_subsystem/dotest \
 	tests/admin_public_api/ltp_loopback/dotest \
 	tests/admin_public_api/ltp_span_management/dotest \
@@ -2767,158 +2948,397 @@ check_PROGRAMS = tests/1000.loopback/dotest \
 	tests/bp_sap_thread_ownership/dotest \
 	tests/eid-format-preservation/dotest \
 	tests/ltp-budget-unit/dotest
-#	tests/nm-unit/primitives/ari/dotest
-# Note: SPP/EPP loopback tests use shell scripts, not C programs
 
 # Only build semaphore deferred deletion test if using POSIX Named Semaphores
 if USING_POSIX_NAMED_SEMAPHORES
 check_PROGRAMS += tests/semaphore-deferred-deletion/dotest
 endif
 
-# Note: Built without shared nm libraries to allow compilation with USE_MALLOC flag.
-tests_nm_unit_dotest_SOURCES = tests/nm-unit/dotest.c $(nm_agent_SOURCES) $(nm_shared_src) $(nm_agent_ADM_SOURCES)
-tests_nm_unit_dotest_LDADD = libici.la $(bplib) libltp.la -lm $(TESTUTILOBJS) $(TESTUNITYOBJS)
-tests_nm_unit_dotest_CFLAGS = $(nm_agent_CFLAGS) $(TESTUTILCFLAGS) $(TESTUNITYCFLAGS) -DTEST_MAIN -DUSE_MALLOC \
-	 -I$(srcdir)/nm -I$(BP_SRC_DIR) -I$(srcdir)/$(BP_DIR)/library/ext/bpsec -I$(srcdir)/$(BP_DIR)/library -I$(srcdir)/ltp/library -I$(srcdir)/nm/shared
+check_PROGRAMS += tests/crc-hwaccel/dotest
 
-tests_nm_unit_ipn2_dotest_SOURCES = tests/nm-unit-ipn2/dotest.c $(nm_agent_SOURCES) $(nm_shared_src) $(nm_agent_ADM_SOURCES)
-tests_nm_unit_ipn2_dotest_LDADD = libici.la $(bplib) libltp.la -lm $(TESTUTILOBJS) $(TESTUNITYOBJS)
-tests_nm_unit_ipn2_dotest_CFLAGS = $(nm_agent_CFLAGS) $(TESTUTILCFLAGS) $(TESTUNITYCFLAGS) -DTEST_MAIN -DUSE_MALLOC \
-	 -I$(srcdir)/nm -I$(BP_SRC_DIR) -I$(srcdir)/$(BP_DIR)/library/ext/bpsec -I$(srcdir)/$(BP_DIR)/library -I$(srcdir)/ltp/library -I$(srcdir)/nm/shared
+if USING_BSL
+check_PROGRAMS += tests/bpsec/bsl-reattach.bsl/dotest
+endif
 
-tests_nm_unit_utils_vector_dotest_SOURCES = tests/nm-unit/utils/vector.c $(nm_shared_src)
-tests_nm_unit_utils_vector_dotest_LDADD = -lm $(TESTUNITYOBJS) libici.la
-tests_nm_unit_utils_vector_dotest_CFLAGS = $(libamp_la_CFLAGS) $(TESTUNITYCFLAGS) -DUSE_MALLOC
+if ENABLE_NM
+check_PROGRAMS += \
+	tests/nm-unit/dotest \
+	tests/nm-unit/utils/vector/dotest \
+	tests/nm-unit/utils/rhht/dotest \
+	tests/nm-unit/utils/radix_pt/dotest \
+	tests/nm-unit/utils/radix_ut/dotest
+endif
 
-tests_nm_unit_utils_rhht_dotest_SOURCES = tests/nm-unit/utils/rhht.c $(nm_shared_src)
-tests_nm_unit_utils_rhht_dotest_LDADD = -lm $(TESTUTILOBJS) $(TESTUNITYOBJS) libici.la $(bplib) libltp.la
-tests_nm_unit_utils_rhht_dotest_CFLAGS = $(libamp_la_CFLAGS) $(TESTUTILCFLAGS) $(TESTUNITYCFLAGS) -DUSE_MALLOC -I$(srcdir)/nm/shared
+# HACK: The motivation for -DUSE_MALLOC here is unknown, consider removing.
+if ENABLE_NM
+check_LTLIBRARIES += libamp_malloc.la
+endif
+libamp_malloc_la_SOURCES = $(libamp_la_SOURCES)
+libamp_malloc_la_CPPFLAGS = $(AM_CPPFLAGS) $(libamp_la_CPPFLAGS) -DUSE_MALLOC
+libamp_malloc_la_CFLAGS = $(AM_CFLAGS) $(libamp_la_CFLAGS)
+libamp_malloc_la_LIBADD = $(libamp_la_LIBADD)
 
-tests_nm_unit_utils_radix_pt_dotest_SOURCES = tests/nm-unit/utils/radix_pt.c tests/nm-unit/utils/radix_gen.c ici/library/radix.c
-tests_nm_unit_utils_radix_pt_dotest_LDADD = -lm $(TESTUTILOBJS) $(TESTUNITYOBJS) libici.la $(bplib) libltp.la
-tests_nm_unit_utils_radix_pt_dotest_CFLAGS = $(libamp_la_CFLAGS) $(TESTUTILCFLAGS) $(TESTUNITYCFLAGS) -DUSE_MALLOC -I$(srcdir)/nm/shared -I$(srcdir)/ici/include
+nm_unit_cppflags = \
+	$(nm_cbor_cppflags) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/nm \
+	-I$(srcdir)/nm/shared
 
-tests_nm_unit_utils_radix_ut_dotest_SOURCES = tests/nm-unit/utils/radix_ut.c tests/nm-unit/utils/radix_gen.c ici/library/radix.c
-tests_nm_unit_utils_radix_ut_dotest_LDADD = -lm $(TESTUTILOBJS) $(TESTUNITYOBJS) libici.la $(bplib) libltp.la
-tests_nm_unit_utils_radix_ut_dotest_CFLAGS = $(libamp_la_CFLAGS) $(TESTUTILCFLAGS) $(TESTUNITYCFLAGS) -DUSE_MALLOC -I$(srcdir)/nm/shared -I$(srcdir)/ici/include
+tests_nm_unit_dotest_SOURCES = tests/nm-unit/dotest.c
+tests_nm_unit_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	$(nm_unit_cppflags) \
+	-I$(srcdir)/$(BP_DIR)/library/ext/bpsec \
+	-I$(srcdir)/$(BP_DIR)/library \
+	$(testutil_cppflags)
+tests_nm_unit_dotest_LDADD = libamp_malloc.la libtestutil.la libici.la
 
-#tests_nm_unit_primitives_ari_dotest_SOURCES = tests/nm-unit/primitives/ari.c $(nm_agent_SOURCES)
-#tests_nm_unit_primitives_ari_dotest_LDADD = $(nm_agent_LDADD) -lm $(TESTUTILOBJS) $(TESTUNITYOBJS)
-#tests_nm_unit_primitives_ari_dotest_CFLAGS = $(nm_agent_CFLAGS) $(TESTUTILCFLAGS) $(TESTUNITYCFLAGS)
+tests_nm_unit_utils_vector_dotest_SOURCES = tests/nm-unit/utils/vector.c
+tests_nm_unit_utils_vector_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	$(nm_unit_cppflags) \
+	$(testunity_cppflags)
+tests_nm_unit_utils_vector_dotest_LDADD = \
+	libamp_malloc.la \
+	libici.la \
+	libtestunity.la
+
+tests_nm_unit_utils_rhht_dotest_SOURCES = tests/nm-unit/utils/rhht.c
+tests_nm_unit_utils_rhht_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	$(nm_unit_cppflags) \
+	$(testutil_cppflags) \
+	$(testunity_cppflags)
+tests_nm_unit_utils_rhht_dotest_LDADD = \
+	libamp_malloc.la \
+	libtestutil.la \
+	libici.la \
+	libtestunity.la
+
+noinst_HEADERS += tests/nm-unit/utils/radix_gen.h
+
+tests_nm_unit_utils_radix_pt_dotest_SOURCES = \
+	tests/nm-unit/utils/radix_gen.c \
+	tests/nm-unit/utils/radix_pt.c \
+	tests/nm-unit/utils/radix_pt.h
+tests_nm_unit_utils_radix_pt_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	$(nm_unit_cppflags) \
+	-I$(srcdir)/ici/library \
+	$(testutil_cppflags)
+tests_nm_unit_utils_radix_pt_dotest_LDADD = libtestutil.la libici.la
+
+tests_nm_unit_utils_radix_ut_dotest_SOURCES = \
+	tests/nm-unit/utils/radix_gen.c \
+	tests/nm-unit/utils/radix_ut.c
+tests_nm_unit_utils_radix_ut_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	$(nm_unit_cppflags) \
+	-I$(srcdir)/ici/library \
+	$(testutil_cppflags) \
+	$(testunity_cppflags)
+tests_nm_unit_utils_radix_ut_dotest_LDADD = \
+	libtestutil.la \
+	libici.la \
+	libtestunity.la
 
 tests_1000_loopback_dotest_SOURCES = tests/1000.loopback/dotest.c
-tests_1000_loopback_dotest_LDADD = libici.la -lm $(bplib) $(ltplib) $(TESTUTILOBJS)
-tests_1000_loopback_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_1000_loopback_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_1000_loopback_dotest_LDADD = libtestutil.la libbp.la libici.la
 
-tests_eid_format_preservation_dotest_SOURCES = tests/eid-format-preservation/dotest.c
-tests_eid_format_preservation_dotest_LDADD = libici.la -lm $(bplib) $(ltplib) $(TESTUTILOBJS)
-tests_eid_format_preservation_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_eid_format_preservation_dotest_SOURCES = \
+	tests/eid-format-preservation/dotest.c
+tests_eid_format_preservation_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	-I$(srcdir)/bpv7/library \
+	$(testutil_cppflags)
+tests_eid_format_preservation_dotest_LDADD = libtestutil.la libbp.la libici.la
 
-tests_bp_receive_concurrent_timer_dotest_SOURCES = tests/bp_receive_concurrent_timer/dotest.c
-tests_bp_receive_concurrent_timer_dotest_LDADD = libici.la -lm $(bplib) $(ltplib) $(TESTUTILOBJS) -lpthread
-tests_bp_receive_concurrent_timer_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_bp_receive_concurrent_timer_dotest_SOURCES = \
+	tests/bp_receive_concurrent_timer/dotest.c
+tests_bp_receive_concurrent_timer_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_bp_receive_concurrent_timer_dotest_LDADD = libtestutil.la libbp.la libici.la
 
 tests_ltp_budget_unit_dotest_SOURCES = tests/ltp-budget-unit/dotest.c
-tests_ltp_budget_unit_dotest_LDADD = libici.la -lm $(ltplib) $(TESTUTILOBJS)
-tests_ltp_budget_unit_dotest_CFLAGS = $(AM_CFLAGS) $(TESTUTILCFLAGS) \
-	 -I$(srcdir)/ltp/library -I$(srcdir)/ltp/include
+tests_ltp_budget_unit_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ltp/library \
+	$(testutil_cppflags)
+tests_ltp_budget_unit_dotest_LDADD = libtestutil.la libltp.la -lm
 
-tests_bp_sap_thread_ownership_dotest_SOURCES = tests/bp_sap_thread_ownership/dotest.c
-tests_bp_sap_thread_ownership_dotest_LDADD = libici.la -lm $(bplib) $(ltplib) $(TESTUTILOBJS) -lpthread
-tests_bp_sap_thread_ownership_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_bp_sap_thread_ownership_dotest_SOURCES = \
+	tests/bp_sap_thread_ownership/dotest.c
+tests_bp_sap_thread_ownership_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_bp_sap_thread_ownership_dotest_LDADD = \
+	libtestutil.la \
+	libbp.la \
+	libici.la \
+	$(PTHREAD_LIBS)
 
-#Disabled this test in ION 3.6.0 because tcpcl does not support loopback
-#tests_1300_loopback_tcp_dotest_SOURCES = tests/1300.loopback-tcp/dotest.c
-#tests_1300_loopback_tcp_dotest_LDADD = libici.la -lm $(bplib) $(ltplib) $(TESTUTILOBJS)
-#tests_1300_loopback_tcp_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_bpsec_bsl_reattach_bsl_dotest_SOURCES = \
+	tests/bpsec/bsl-reattach.bsl/dotest.c
+tests_bpsec_bsl_reattach_bsl_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_bpsec_bsl_reattach_bsl_dotest_LDADD = \
+	libtestutil.la \
+	libbp.la \
+	libici.la \
+	$(PTHREAD_LIBS)
 
-# Disabled this test in ION 3.2.2 due to crashes. Restore after fixing crashes.
-# tests_1400_loopback_stcp_dotest_SOURCES = tests/1400.loopback-stcp/dotest.c
-# tests_1400_loopback_stcp_dotest_LDADD = $(bplib) libici.la $(ltplib) $(TESTUTILOBJS)
-# tests_1400_loopback_stcp_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_1300_loopback_tcp_dotest_SOURCES = tests/1300.loopback-tcp/dotest.c
+tests_1300_loopback_tcp_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_1300_loopback_tcp_dotest_LDADD = libtestutil.la libbp.la libici.la
+EXTRA_DIST += \
+	configs/loopback-tcp/loopback.bprc \
+	configs/loopback-tcp/loopback.ionrc
+
+tests_1400_loopback_stcp_dotest_SOURCES = tests/1400.loopback-stcp/dotest.c
+tests_1400_loopback_stcp_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_1400_loopback_stcp_dotest_LDADD = libtestutil.la libbp.la libici.la
 
 tests_1500_loopback_brs_dotest_SOURCES = tests/1500.loopback-brs/dotest.c
-tests_1500_loopback_brs_dotest_LDADD = libici.la -lm $(bplib) $(ltplib) $(TESTUTILOBJS)
-tests_1500_loopback_brs_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
-
-# Note: SPP/EPP loopback tests (tests/loopback-spp, tests/loopback-epp) use
-# shell scripts instead of C programs because they need to pass the provider
-# library path to the CLI/CLO daemons.
+tests_1500_loopback_brs_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	-I$(srcdir)/bpv7/library \
+	$(testutil_cppflags)
+tests_1500_loopback_brs_dotest_LDADD = libtestutil.la libbp.la libici.la
+EXTRA_DIST += \
+	configs/loopback-brs/1.brs \
+	configs/loopback-brs/loopback.bprc \
+	configs/loopback-brs/loopbackstart.bprc \
+	configs/loopback-brs/loopback.ionrc \
+	configs/loopback-brs/loopback.ionsecrc \
+	configs/loopback-brs/loopback.ipnrc \
+	configs/loopback-brs/restart-brsc.bprc
 
 tests_ionexit_test_checksemaphores_SOURCES = tests/ionexit_test/checksemaphores.c
-tests_ionexit_test_checksemaphores_LDADD = -lpthread
-tests_ionexit_test_checksemaphores_CFLAGS = $(AM_CFLAGS)
+tests_ionexit_test_checksemaphores_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/ici/include
 
-tests_issue_188_common_cos_syntax_dotest_SOURCES = tests/issue-188-common-cos-syntax/dotest.c
-tests_issue_188_common_cos_syntax_dotest_LDADD = libici.la -lm $(bplib) $(ltplib) $(TESTUTILOBJS)
-tests_issue_188_common_cos_syntax_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_issue_188_common_cos_syntax_dotest_SOURCES = \
+	tests/issue-188-common-cos-syntax/dotest.c
+tests_issue_188_common_cos_syntax_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_issue_188_common_cos_syntax_dotest_LDADD = libtestutil.la libbp.la
 
-tests_issue_260_teach_valgrind_mtake_domtake_SOURCES = tests/issue-260-teach-valgrind-mtake/domtake.c
-tests_issue_260_teach_valgrind_mtake_domtake_LDADD = libici.la -lm $(TESTUTILOBJS)
-tests_issue_260_teach_valgrind_mtake_domtake_CFLAGS = $(icicflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_issue_260_teach_valgrind_mtake_domtake_SOURCES = \
+	tests/issue-260-teach-valgrind-mtake/domtake.c
+tests_issue_260_teach_valgrind_mtake_domtake_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_issue_260_teach_valgrind_mtake_domtake_LDADD = libtestutil.la libici.la
 
-tests_bug_0015_tcpclo_bpcp_sig_handling_test_SOURCES=tests/bug-0015-tcpclo-bpcp-sig-handling/test.c
-tests_bug_0015_tcpclo_bpcp_sig_handling_test_LDADD= libici.la -lm $(bplib)
-tests_bug_0015_tcpclo_bpcp_sig_handling_test_CFLAGS=$(bpcflags) $(icicflags) $(AM_CFLAGS)
+tests_bug_0015_tcpclo_bpcp_sig_handling_test_SOURCES = \
+	tests/bug-0015-tcpclo-bpcp-sig-handling/test.c
+tests_bug_0015_tcpclo_bpcp_sig_handling_test_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include
+tests_bug_0015_tcpclo_bpcp_sig_handling_test_LDADD= libbp.la libici.la
 
-tests_issue_330_cfdpclock_FDU_removal_cfdplisten_SOURCES = tests/issue-330-cfdpclock-FDU-removal/cfdplisten.c
-tests_issue_330_cfdpclock_FDU_removal_cfdplisten_LDADD = libcfdp.la libici.la -lm $(bplib)
-tests_issue_330_cfdpclock_FDU_removal_cfdplisten_CFLAGS = $(bpcflags) $(icicflags) $(cfdpcflags) $(AM_CFLAGS)
+tests_issue_330_cfdpclock_FDU_removal_cfdplisten_SOURCES = \
+	tests/issue-330-cfdpclock-FDU-removal/cfdplisten.c
+tests_issue_330_cfdpclock_FDU_removal_cfdplisten_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/cfdp/include
+tests_issue_330_cfdpclock_FDU_removal_cfdplisten_LDADD = libcfdp.la libici.la
 
-tests_issue_334_cfdp_transaction_id_dotest_SOURCES = tests/issue-334-cfdp-transaction-id/dotest.c
-tests_issue_334_cfdp_transaction_id_dotest_LDADD = libcfdp.la libici.la -lm $(TESTUTILOBJS)
-tests_issue_334_cfdp_transaction_id_dotest_CFLAGS = $(icicflags) $(cfdpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS)
+tests_issue_334_cfdp_transaction_id_dotest_SOURCES = \
+	tests/issue-334-cfdp-transaction-id/dotest.c
+tests_issue_334_cfdp_transaction_id_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include \
+	-I$(srcdir)/cfdp/include \
+	$(testutil_cppflags)
+tests_issue_334_cfdp_transaction_id_dotest_LDADD = \
+	libtestutil.la \
+	libcfdp.la \
+	libbp.la \
+	libici.la
+EXTRA_DIST += \
+	tests/issue-334-cfdp-transaction-id/cfdp.ipn.bp.ltp.udp/config.bprc \
+	tests/issue-334-cfdp-transaction-id/cfdp.ipn.bp.ltp.udp/config.cfdprc \
+	tests/issue-334-cfdp-transaction-id/cfdp.ipn.bp.ltp.udp/config.ionrc \
+	tests/issue-334-cfdp-transaction-id/cfdp.ipn.bp.ltp.udp/config.ipnrc \
+	tests/issue-334-cfdp-transaction-id/cfdp.ipn.bp.ltp.udp/config.ltprc \
+	tests/issue-334-cfdp-transaction-id/cfdp.ipn.bp.ltp.udp/loopbackstart.bprc
 
 tests_sm_subsystem_dotest_SOURCES = tests/sm_subsystem/dotest.c
-tests_sm_subsystem_dotest_LDADD = libici.la -lm $(bplib) $(TESTUTILOBJS)
-tests_sm_subsystem_dotest_CFLAGS = $(bpcflags) $(AM_CFLAGS) $(TESTUTILCFLAGS) $(icicflags)
+tests_sm_subsystem_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	$(testutil_cppflags)
+tests_sm_subsystem_dotest_LDADD = libtestutil.la libici.la $(PTHREAD_LIBS)
 
-tests_admin_public_api_ltp_loopback_dotest_SOURCES = tests/admin_public_api/ltp_loopback/ltp_admin_api_test.c tests/admin_public_api/ltp_loopback/ion_test_utils.c
-tests_admin_public_api_ltp_loopback_dotest_LDADD = libici.la -lm $(bplib) $(ltplib)
-tests_admin_public_api_ltp_loopback_dotest_CFLAGS = $(icicflags) $(bpcflags) $(ltpcflags) $(AM_CFLAGS)
+check_LTLIBRARIES += libadmin_api_testutils.la
+libadmin_api_testutils_la_SOURCES = \
+	tests/admin_public_api/ltp_loopback/ion_test_utils.c \
+	tests/admin_public_api/ltp_loopback/ion_test_utils.h
+libadmin_api_testutils_la_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/ltp/include \
+	-I$(srcdir)/bpv7/include
+libadmin_api_testutils_la_LIBADD = libbp.la libltp.la libici.la
 
-tests_admin_public_api_ltp_span_management_dotest_SOURCES = tests/admin_public_api/ltp_span_management/ltp_span_management_test.c tests/admin_public_api/ltp_loopback/ion_test_utils.c
-tests_admin_public_api_ltp_span_management_dotest_LDADD = libici.la -lm $(bplib) $(ltplib)
-tests_admin_public_api_ltp_span_management_dotest_CFLAGS = $(icicflags) $(bpcflags) $(ltpcflags) $(AM_CFLAGS)
+tests_admin_public_api_ltp_loopback_dotest_SOURCES = \
+	tests/admin_public_api/ltp_loopback/ltp_admin_api_test.c
+tests_admin_public_api_ltp_loopback_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/ltp/include \
+	-I$(srcdir)/bpv7/include
+tests_admin_public_api_ltp_loopback_dotest_LDADD = \
+	libadmin_api_testutils.la \
+	libbp.la \
+	libltp.la \
+	libici.la
 
-tests_admin_public_api_bp_plan_crash_recovery_dotest_SOURCES = tests/admin_public_api/bp_plan_crash_recovery/bp_plan_crash_recovery_test.c tests/admin_public_api/ltp_loopback/ion_test_utils.c
-tests_admin_public_api_bp_plan_crash_recovery_dotest_LDADD = libici.la -lm $(bplib) $(ltplib)
-tests_admin_public_api_bp_plan_crash_recovery_dotest_CFLAGS = $(icicflags) $(bpcflags) $(ltpcflags) $(AM_CFLAGS)
+tests_admin_public_api_ltp_span_management_dotest_SOURCES = \
+	tests/admin_public_api/ltp_span_management/ltp_span_management_test.c
+tests_admin_public_api_ltp_span_management_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/ltp/include \
+	-I$(srcdir)/bpv7/include
+tests_admin_public_api_ltp_span_management_dotest_LDADD = \
+	libadmin_api_testutils.la \
+	libbp.la \
+	libltp.la \
+	libici.la
 
-tests_admin_public_api_ltp_span_crash_recovery_dotest_SOURCES = tests/admin_public_api/ltp_span_crash_recovery/ltp_span_crash_recovery_test.c tests/admin_public_api/ltp_loopback/ion_test_utils.c
-tests_admin_public_api_ltp_span_crash_recovery_dotest_LDADD = libici.la -lm $(bplib) $(ltplib)
-tests_admin_public_api_ltp_span_crash_recovery_dotest_CFLAGS = $(icicflags) $(bpcflags) $(ltpcflags) $(AM_CFLAGS)
+tests_admin_public_api_bp_plan_crash_recovery_dotest_SOURCES = \
+	tests/admin_public_api/bp_plan_crash_recovery/bp_plan_crash_recovery_test.c
+tests_admin_public_api_bp_plan_crash_recovery_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include
+tests_admin_public_api_bp_plan_crash_recovery_dotest_LDADD = \
+	libadmin_api_testutils.la \
+	libbp.la \
+	libici.la
+
+tests_admin_public_api_ltp_span_crash_recovery_dotest_SOURCES = \
+	tests/admin_public_api/ltp_span_crash_recovery/ltp_span_crash_recovery_test.c
+tests_admin_public_api_ltp_span_crash_recovery_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/ltp/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_admin_public_api_ltp_span_crash_recovery_dotest_LDADD = \
+	libadmin_api_testutils.la \
+	libtestutil.la \
+	libbp.la \
+	libltp.la \
+	libici.la
+
+if ENABLE_TCPCLV4
+# tcpclv4 unit tests.  The codec, node ID and certificate-decoding units
+# depend on neither ION nor a TLS library, so the tests link libtcpclv4.la
+# alone.
+tcpclv4unittests = \
+	tests/tcpclv4-unit-msg/dotest \
+	tests/tcpclv4-unit-nodeid/dotest \
+	tests/tcpclv4-unit-x509/dotest
+check_PROGRAMS += $(tcpclv4unittests)
+TESTS += $(tcpclv4unittests)
+
+tcpclv4testcppflags = $(AM_CPPFLAGS) -I$(srcdir)/bpv7/tcpclv4
+
+tests_tcpclv4_unit_msg_dotest_SOURCES = tests/tcpclv4-unit-msg/dotest.c
+tests_tcpclv4_unit_msg_dotest_CPPFLAGS = $(tcpclv4testcppflags)
+tests_tcpclv4_unit_msg_dotest_LDADD = libtcpclv4.la
+
+tests_tcpclv4_unit_nodeid_dotest_SOURCES = tests/tcpclv4-unit-nodeid/dotest.c
+tests_tcpclv4_unit_nodeid_dotest_CPPFLAGS = $(tcpclv4testcppflags)
+tests_tcpclv4_unit_nodeid_dotest_LDADD = libtcpclv4.la
+
+tests_tcpclv4_unit_x509_dotest_SOURCES = tests/tcpclv4-unit-x509/dotest.c
+tests_tcpclv4_unit_x509_dotest_CPPFLAGS = $(tcpclv4testcppflags)
+tests_tcpclv4_unit_x509_dotest_LDADD = libtcpclv4.la
+endif # ENABLE_TCPCLV4
+
 
 # Helper program tcp_single_node for tcp_2nodes test.
 # Must be noinst_PROGRAMS (not check_PROGRAMS) so it's built by default
 # `make`; otherwise the launcher dotest cannot find it at runtime.
 noinst_PROGRAMS = tests/admin_public_api/tcp_2nodes/tcp_single_node
-tests_admin_public_api_tcp_2nodes_tcp_single_node_SOURCES = tests/admin_public_api/tcp_2nodes/tcp_single_node.c
-tests_admin_public_api_tcp_2nodes_tcp_single_node_LDADD = libici.la -lm $(bplib)
-tests_admin_public_api_tcp_2nodes_tcp_single_node_CFLAGS = $(icicflags) $(bpcflags) $(AM_CFLAGS)
+tests_admin_public_api_tcp_2nodes_tcp_single_node_SOURCES = \
+	tests/admin_public_api/tcp_2nodes/tcp_single_node.c
+tests_admin_public_api_tcp_2nodes_tcp_single_node_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/bpv7/include
+tests_admin_public_api_tcp_2nodes_tcp_single_node_LDADD = libbp.la libici.la
 
-tests_admin_public_api_tcp_2nodes_dotest_SOURCES = tests/admin_public_api/tcp_2nodes/tcp_2nodes_launcher.c
-tests_admin_public_api_tcp_2nodes_dotest_LDADD = libici.la -lm $(bplib)
-tests_admin_public_api_tcp_2nodes_dotest_CFLAGS = $(icicflags) $(bpcflags) $(AM_CFLAGS)
+tests_admin_public_api_tcp_2nodes_dotest_SOURCES = \
+	tests/admin_public_api/tcp_2nodes/tcp_2nodes_launcher.c
+tests_admin_public_api_tcp_2nodes_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include
+tests_admin_public_api_tcp_2nodes_dotest_LDADD = libici.la
 
-tests_admin_public_api_bulk_removal_dotest_SOURCES = tests/admin_public_api/bulk_removal/bulk_removal_test.c tests/admin_public_api/ltp_loopback/ion_test_utils.c
-tests_admin_public_api_bulk_removal_dotest_LDADD = libici.la -lm $(bplib) $(ltplib)
-tests_admin_public_api_bulk_removal_dotest_CFLAGS = $(icicflags) $(bpcflags) $(ltpcflags) $(AM_CFLAGS)
+tests_admin_public_api_bulk_removal_dotest_SOURCES = \
+	tests/admin_public_api/bulk_removal/bulk_removal_test.c
+tests_admin_public_api_bulk_removal_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include \
+	-I$(srcdir)/ltp/include \
+	-I$(srcdir)/bpv7/include \
+	$(testutil_cppflags)
+tests_admin_public_api_bulk_removal_dotest_LDADD = \
+	libadmin_api_testutils.la \
+	libtestutil.la \
+	libbp.la \
+	libltp.la \
+	libici.la
 
 # Build rules for semaphore deferred deletion test (POSIX Named Semaphores only)
 if USING_POSIX_NAMED_SEMAPHORES
-tests_semaphore_deferred_deletion_dotest_SOURCES = tests/semaphore-deferred-deletion/test_deferred_deletion.c
-tests_semaphore_deferred_deletion_dotest_LDADD = libici.la -lpthread
-tests_semaphore_deferred_deletion_dotest_CFLAGS = $(icicflags) $(AM_CFLAGS)
+tests_semaphore_deferred_deletion_dotest_SOURCES = \
+	tests/semaphore-deferred-deletion/test_deferred_deletion.c
+tests_semaphore_deferred_deletion_dotest_CPPFLAGS = \
+	$(AM_CPPFLAGS) \
+	-I$(srcdir)/ici/include
+tests_semaphore_deferred_deletion_dotest_LDADD = libici.la $(PTHREAD_LIBS)
 endif
 
-
-# ---- generated test rules (added by configure) ------------------
-include $(top_builddir)/tests/testrules.mk
-
-# ----  PS conversion & static lists-------------------------------
-include $(top_builddir)/pstrules.mk    # am--include-marker
-include $(top_builddir)/man-lists.mk   # am--include-marker
+tests_crc_hwaccel_dotest_SOURCES = tests/crc-hwaccel/dotest.c
+tests_crc_hwaccel_dotest_CPPFLAGS = $(AM_CPPFLAGS) -I$(srcdir)/ici/include
+tests_crc_hwaccel_dotest_LDADD = libici.la
 
 # ---- generated man‑page rules (added by configure) --------------
 include $(top_builddir)/ici/doc/podman.mk      # am--include-marker

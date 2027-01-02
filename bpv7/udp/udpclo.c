@@ -333,7 +333,7 @@ int main(int argc, char *argv[])
 	/* Clean up */
 	if (ductSocket != -1)
 	{
-		closesocket(ductSocket);
+		close(ductSocket);
 	}
 
 	writeErrmsgMemos();

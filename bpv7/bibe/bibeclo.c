@@ -456,11 +456,26 @@ int	main(int argc, char *argv[])
 		return -1;
 	}
 
+	/*	Wait for the bcla, which bibeadmin may still be adding,
+	 *	until the outduct is stopped.				*/
+
 	bibeFind(peerEid, &bclaAddr, &bclaElt);
 	if (bclaElt == 0)
 	{
-		writeMemoNote("[?] No such bcla", peerEid);
-		return -1;
+		writeMemoNote("[i] bibeclo is waiting for bcla", peerEid);
+		do
+		{
+			if (sm_SemEnded(vduct->semaphore))
+			{
+				writeMemoNote("[i] bibeclo stopped with no bcla",
+						peerEid);
+				ionDetach();
+				return 0;
+			}
+
+			snooze(1);
+			bibeFind(peerEid, &bclaAddr, &bclaElt);
+		} while (bclaElt == 0);
 	}
 
 	stp.bclaAddr = bclaAddr;

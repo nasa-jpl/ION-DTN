@@ -1437,7 +1437,7 @@ static void vacateRegion(IonDB *iondb, SdrObject iondbObj, int regionIdx,
 	SdrObject	elt;
 	SdrObject	nextElt;
 	SdrObject	obj;
-	IonContact	contact;
+	IonContact	contact = {0};
 	IonCXref	arg;
 	PsmAddress	cxelt;
 	PsmAddress	cxaddr;
@@ -2209,9 +2209,9 @@ char	*rfx_print_contact(PsmAddress cxaddr, char *buffer)
 			fromTimeBuffer);
 	writeTimestampUTCMs(contact->toTime, contact->toTimeMs,
 			toTimeBuffer);
-	isprintf(buffer, RFX_NOTE_LEN, "From %20s to %20s the xmit rate from \
-			node " UVAST_FIELDSPEC " to node " UVAST_FIELDSPEC " \
-			is %10zu bytes/sec, confidence %f.", fromTimeBuffer,
+	isprintf(buffer, RFX_NOTE_LEN, "From %20s to %20s the xmit rate from "
+			"node " UVAST_FIELDSPEC " to node " UVAST_FIELDSPEC " "
+			"is %10zu bytes/sec, confidence %f.", fromTimeBuffer,
 			toTimeBuffer, contact->fromFqnn, contact->toFqnn,
 			contact->xmitRate, contact->confidence);
 	return buffer;
@@ -2674,7 +2674,7 @@ void	rfx_brief_contacts(uint32_t regionNbr)
 
 	isprintf(fileName, sizeof fileName,
 			"contacts." UVAST_FIELDSPEC ".ionrc", (uvast) regionNbr);
-	briefingFile = iopen(fileName, O_WRONLY | O_CREAT, 0666);
+	briefingFile = open(fileName, O_WRONLY | O_CREAT, 0666);
 	if (briefingFile == -1)
 	{
 		putSysErrmsg("Can't create briefing file", fileName);
@@ -3555,7 +3555,7 @@ void	rfx_brief_ranges(void)
 	char		buffer[256];
 	int		textLen;
 
-	briefingFile = iopen("ranges.ionrc", O_WRONLY | O_CREAT, 0666);
+	briefingFile = open("ranges.ionrc", O_WRONLY | O_CREAT, 0666);
 	if (briefingFile == -1)
 	{
 		putSysErrmsg("Can't create ranges.ionrc file", NULL);

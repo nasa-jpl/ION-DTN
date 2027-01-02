@@ -322,7 +322,7 @@ static int resolveInFamily(const IonEndpointSpec *spec,
 			continue; /* Family unsupported. */
 		}
 
-		closesocket(test_sock);
+		close(test_sock);
 		memcpy(&result->addr, rp->ai_addr, rp->ai_addrlen);
 		result->addr_len = rp->ai_addrlen;
 		result->family = rp->ai_family;
@@ -617,7 +617,7 @@ int createNetworkSocketEx(int socket_type, const IonNetworkAddress *local_addr,
 	/* Set socket options */
 	if (reUseAddress(sock) < 0)
 	{
-		closesocket(sock);
+		close(sock);
 		return -1;
 	}
 
@@ -669,7 +669,7 @@ will accept IPv6 only",
 	if (bind(sock, (const struct sockaddr *) &local_addr->addr, local_addr->addr_len)
 			< 0)
 	{
-		closesocket(sock);
+		close(sock);
 		putSysErrmsg("Can't bind network socket", NULL);
 		return -1;
 	}

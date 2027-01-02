@@ -285,10 +285,8 @@ tcpcli
 lt-tcpcli
 tcpclo
 lt-tcpclo
-tcp4cli
-lt-tcp4cli
-tcp4clo
-lt-tcp4clo
+tcpclv4
+lt-tcpclv4
 tcputa
 lt-tcputa
 udp2file

@@ -20,6 +20,11 @@
 	06-27-19  SB	   Extracted LTP and BP functions.
 
 									*/
+
+#ifdef HAVE_CONFIG_H
+#include "config.h"
+#endif
+
 #include "ionsec.h"
 #include "ion.h"
 #include "platform.h"
@@ -239,9 +244,7 @@ static SecVdb	*_secvdb(char **name)
 		}
 
 		vdb = (SecVdb *) psp(wm, vdbAddress);
-#if !USING_BSL
-		vdb->bpsecPolicyRules = 0;
-#endif
+		memset(vdb, 0, sizeof(*vdb));
 		vdb->publicKeys = sm_rbt_create(wm);
 		if (vdb->publicKeys == 0)
 		{
@@ -306,6 +309,9 @@ int	secInitialize(void)
 #if !USING_BSL
 		secdbBuf.bpSecPolicyRules = sdr_list_create(ionsdr);
 		secdbBuf.bpSecEventSets   = sdr_list_create(ionsdr);
+#else
+		secdbBuf.bpSecPolicyRules = 0;
+		secdbBuf.bpSecEventSets = 0;
 #endif
 
 		secdbObject = sdr_malloc(ionsdr, sizeof(SecDB));
@@ -1138,7 +1144,7 @@ static int	loadKeyValue(SecKey *key, char *fileName)
 	int	bytesRead;
 	int	keyfd;
 
-	keyfd = iopen(fileName, O_RDONLY, 0);
+	keyfd = open(fileName, O_RDONLY, 0);
 	if (keyfd < 0)
 	{
 		putSysErrmsg("Can't open key value file", fileName);

@@ -84,7 +84,7 @@ static int	writeAddPubKeyCmd(time_t effectiveTime, unsigned short
 	unsigned char	*keyCursor;
 	int		val;
 
-	fd = iopen("dtka.ionsecrc", O_WRONLY | O_CREAT | O_APPEND, 0777);
+	fd = open("dtka.ionsecrc", O_WRONLY | O_CREAT | O_APPEND, 0777);
 	if (fd < 0)
 	{
 		putSysErrmsg("Can't open cmd file", "dtka.ionsecrc");
@@ -443,9 +443,9 @@ static int	generateKeyPair(BpSAP sap, DtkaDB *db, char *keyType,
 		}
 	}
 
-	/* * SINGLE EXIT POINT
-	 * Strict Flight Rule: Cryptographic material MUST be explicitly zeroized
-	 * before releasing memory to the heap. Size is tracked dynamically.
+	/*
+	 * Cryptographic material MUST be explicitly zeroized
+	 * before releasing memory to the heap.
 	 */
 	if (pubKeyBuf != NULL)
 	{

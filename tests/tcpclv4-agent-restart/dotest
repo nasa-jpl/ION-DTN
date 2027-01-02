@@ -1,0 +1,165 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# TCPCLv4 (tcpclv4) CLA Crash-Recovery Test
+#
+# SIGKILLs the sending node's tcpclv4 in the middle of a bundle burst, then
+# restarts BP on that node (bpadmin stop/start, which respawns the induct's
+# tcpclv4).  Verifies the crash-recovery design:
+#   - the session breaks and the daemon dies mid-transfer
+#   - after the restart the session re-establishes and traffic resumes
+#   - no bundle is lost: everything bpdriver sent is eventually delivered (BP
+#     re-forwards the transfers the dead daemon had not acknowledged; duplicates
+#     are acceptable DTN semantics, loss is not)
+#   - the source SDR drains to zero
+#
+#   Node 2 (ipn:2)  --tcpclv4-->  Node 3 (ipn:3)
+#
+# NOTE: recovery goes through a full BP restart (bpadmin stop/start), which
+# respawns tcpclv4 and lets stewardship re-forward the unacked transfers.  The
+# finer-grained case -- restarting a sender when only its outduct is stopped and
+# started, without restarting BP -- is not exercised here.
+
+count=100
+bundle_size=2000
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: kill the sender's tcpclv4 mid-burst, restart it, and lose"
+echo "    no bundle (${count} x ${bundle_size}B)."
+echo
+echo "########################################"
+
+fail=0
+
+if ! command -v tcpclv4 >/dev/null 2>&1
+then
+    echo "tcpclv4 not found. Build ION with --enable-tcpclv4. Skipping."
+    exit 2
+fi
+
+. ../test_utils.sh
+
+bundle_count()
+{
+    bplist count 2>/dev/null | grep "Report count" \
+        | awk '{gsub(/[^0-9]/,"",$NF); print $NF}'
+}
+
+echo "Killing old ION..."
+killm
+./cleanup
+sleep 2
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+echo "Starting node 3 (receiver)..."
+cd 3.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 3 not started: aborting"; exit 1; }
+
+echo "Starting node 2 (sender)..."
+cd ../2.ipn.tcpclv4 || exit 1
+./ionstart
+../../../system_up -i "p 30" -b "p 30"
+[ "$?" -eq 2 ] || { echo "Node 2 not started: aborting"; exit 1; }
+
+cd ../2.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+cd ../3.ipn.tcpclv4 || exit 1
+ionadmin ../global.ionrc
+sleep 1
+
+echo "Waiting for tcpclv4 on both nodes..."
+if waitForLog "tcpclv4 is running" ../3.ipn.tcpclv4/ion.log 15000 \
+&& waitForLog "tcpclv4 is running" ../2.ipn.tcpclv4/ion.log 15000
+then
+    echo "tcpclv4 running on both nodes."
+else
+    echo "ERROR: tcpclv4 did not start on both nodes."
+    tail -20 ../2.ipn.tcpclv4/ion.log 2>/dev/null
+    tail -20 ../3.ipn.tcpclv4/ion.log 2>/dev/null
+    exit 1
+fi
+sleep 1
+
+cd .. || exit 1
+
+# Receiver counts COUNT bundles (it exits on its own when it has them).
+cd 3.ipn.tcpclv4 || exit 1
+bpcounter ipn:3.2 $count > counter.out 2>&1 &
+bpcounter_pid=$!
+cd .. || exit 1
+sleep 1
+
+# Start the burst from node 2.
+cd 2.ipn.tcpclv4 || exit 1
+bpdriver $count ipn:2.1 ipn:3.2 -$bundle_size t300 > driver.out 2>&1 &
+cd .. || exit 1
+
+# Kill the sender's tcpclv4 (bound to :4552) mid-burst.
+sleep 1
+n2pid=$(pgrep -f "tcpclv4 -T none 127.0.0.1:4552")
+echo "SIGKILL node 2 tcpclv4 (pid ${n2pid})..."
+kill -9 "$n2pid" 2>/dev/null
+sleep 2
+if pgrep -f "tcpclv4 -T none 127.0.0.1:4552" >/dev/null
+then
+    echo "WARNING: node 2 tcpclv4 still present after kill."
+fi
+
+# Restart BP on node 2 (respawns the induct's tcpclv4).
+echo "Restarting BP on node 2..."
+cd 2.ipn.tcpclv4 || exit 1
+echo "x" | bpadmin 2>/dev/null
+sleep 2
+echo "s" | bpadmin 2>/dev/null
+cd .. || exit 1
+# Wait for node 2's tcpclv4 to be up again (a second "is running" line).
+for _ in $(seq 1 30)
+do
+    [ "$(grep -c 'tcpclv4 is running' 2.ipn.tcpclv4/ion.log)" -ge 2 ] && break
+    sleep 1
+done
+echo "Node 2 tcpclv4 restarted."
+
+# All COUNT bundles must eventually arrive (bpcounter exits on the last one).
+# shellcheck disable=SC2329  # invoked indirectly via waitForPredicate
+bpcounterDone() { ! kill -0 "$bpcounter_pid" 2>/dev/null; }
+waitForPredicate bpcounterDone 120000 2000
+
+if kill -0 $bpcounter_pid 2>/dev/null
+then
+    recv=$(grep -c "bundle" 3.ipn.tcpclv4/counter.out 2>/dev/null)
+    echo "ERROR: receiver got ${recv} of ${count} bundles after restart."
+    echo "  counter.out tail:"; tail -3 3.ipn.tcpclv4/counter.out
+    kill $bpcounter_pid 2>/dev/null
+    fail=1
+else
+    echo "SUCCESS: all ${count} bundles delivered across the CLA restart."
+fi
+wait $bpcounter_pid 2>/dev/null
+
+if [ $fail -eq 0 ]
+then
+    sleep 3
+    cd 2.ipn.tcpclv4 || exit 1
+    c=$(bundle_count)
+    cd .. || exit 1
+    if [ "$c" -eq 0 ] 2>/dev/null
+    then
+        echo "SUCCESS: source SDR drained after recovery."
+    else
+        echo "ERROR: source SDR still holds ${c} bundle(s) after recovery."
+        fail=1
+    fi
+fi
+
+echo
+echo "tcpclv4 agent-restart test completed (FAIL=$fail)."
+exit $fail

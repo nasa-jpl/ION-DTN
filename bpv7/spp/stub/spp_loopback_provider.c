@@ -13,6 +13,14 @@
 	packet_request is written to a FIFO and can be read back via
 	packet_indication.
 
+	The provider also offers a bit-bucket (sink) mode, enabled at run time
+	with spp_provider_sink_enable.  In sink mode packet_request counts the
+	packet and discards it instead of writing it to the FIFO, modeling a
+	one-way transmit link where the data leaves the node.  This lets a
+	throughput test measure ION's egress rate alone, without a local
+	receiver competing for the CPU.  The sink short-circuits before the
+	FIFO, so it needs no transport.
+
 									*/
 /* Enable POSIX.1-2001 for sigaction() */
 #ifndef _POSIX_C_SOURCE
@@ -28,6 +36,8 @@
 #include <pthread.h>
 #include <poll.h>
 #include <signal.h>
+#include <time.h>
+#include <stdatomic.h>
 
 #define LOOPBACK_FIFO_PATH "/tmp/spp_loopback_fifo"
 #define MAX_PACKET_SIZE (65536)
@@ -40,6 +50,65 @@ static volatile sig_atomic_t shutdown_requested = 0;
 static int write_fd = -1;
 static int read_fd = -1;
 static pthread_mutex_t write_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/*	*	*	Bit-bucket (sink) mode		*	*	*	*/
+
+/*	packet_request discards the packet and tallies it; the elapsed interval
+ *	from the last reset is measured here so a reader is free of poll-
+ *	granularity error.  One writer (the CLO thread) and one reader (the
+ *	test), so the tallies are atomics and sink_start is set only at reset,
+ *	before any send.						*/
+static volatile int sink_mode;
+static _Atomic unsigned long sink_packets;
+static _Atomic unsigned long sink_bytes;
+static _Atomic unsigned long sink_elapsed_us;
+static struct timespec sink_start;
+
+static unsigned long sink_delta_us(const struct timespec *now)
+{
+	return (unsigned long) ((now->tv_sec - sink_start.tv_sec) * 1000000L
+			+ (now->tv_nsec - sink_start.tv_nsec) / 1000L);
+}
+
+void spp_provider_sink_enable(void)
+{
+	sink_mode = 1;
+}
+
+void spp_provider_sink_reset(void)
+{
+	atomic_store(&sink_packets, 0);
+	atomic_store(&sink_bytes, 0);
+	atomic_store(&sink_elapsed_us, 0);
+	clock_gettime(CLOCK_MONOTONIC, &sink_start);
+}
+
+unsigned long spp_provider_sink_packets(void)
+{
+	return atomic_load(&sink_packets);
+}
+
+unsigned long spp_provider_sink_bytes(void)
+{
+	return atomic_load(&sink_bytes);
+}
+
+unsigned long spp_provider_sink_elapsed_us(void)
+{
+	return atomic_load(&sink_elapsed_us);
+}
+
+/*	Tally one discarded packet; return its length as "sent".	*/
+static int sink_consume(size_t length)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	atomic_fetch_add(&sink_packets, 1);
+	atomic_fetch_add(&sink_bytes, (unsigned long) length);
+	atomic_store(&sink_elapsed_us, sink_delta_us(&now));
+	return (int) length;
+}
 
 /*
  * init_space_packet_sender - Initialize the SPP sender.
@@ -115,15 +184,23 @@ int packet_request(unsigned char *buffer, int apid, int seq_count,
 	size_t bundle_length;
 	int data_field_length;
 
-	if (write_fd < 0)
-	{
-		fprintf(stderr, "spp_loopback: FIFO not open for writing.\n");
-		return -1;
-	}
-
 	if (total_length > MAX_PACKET_SIZE)
 	{
 		fprintf(stderr, "spp_loopback: Packet too large: %zu\n", total_length);
+		return -1;
+	}
+
+	if (sink_mode)
+	{
+		/* Return the full packet size, matching the normal provider's
+		 * contract: sendBundleBySPP subtracts the 6-byte SPP header to
+		 * recover the bundle length and rejects a short write. */
+		return sink_consume(total_length);
+	}
+
+	if (write_fd < 0)
+	{
+		fprintf(stderr, "spp_loopback: FIFO not open for writing.\n");
 		return -1;
 	}
 
@@ -245,6 +322,49 @@ static void init_receiver(void)
  */
 static ssize_t read_with_timeout(int fd, void *buf, size_t count)
 {
+#if defined(__rtems__)
+	/*	The RPU BSP has no libbsd, so poll() does not link.  Read
+	 *	non-blocking and sleep between tries.  Only the SPP receiver
+	 *	(sppcli) uses this path; the egress build does not run it.	*/
+	int	flags = fcntl(fd, F_GETFL, 0);
+
+	if (flags >= 0)
+	{
+		(void) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+	}
+
+	while (!shutdown_requested)
+	{
+		ssize_t		n = read(fd, buf, count);
+		struct timespec	nap;
+
+		if (n > 0)
+		{
+			return n;
+		}
+
+		if (n == 0)
+		{
+			return 0;		/* EOF / hangup			*/
+		}
+
+		if (errno != EAGAIN && errno != EINTR)
+		{
+			return -1;
+		}
+
+		/*	20 ms poll interval: a per-read latency floor and an
+		 *	idle wakeup every 20 ms.  Accepted RTEMS test-harness
+		 *	debt -- a blocking wait needs libbsd poll(), which this
+		 *	BSP lacks (see the function header).  sppcli is not on
+		 *	the egress path, so this does not affect the benchmark.	*/
+		nap.tv_sec = 0;
+		nap.tv_nsec = 20 * 1000 * 1000;		/* 20 ms		*/
+		nanosleep(&nap, NULL);
+	}
+
+	return 0;			/* Shutdown requested			*/
+#else
 	struct pollfd pfd;
 	int poll_result;
 
@@ -277,6 +397,7 @@ static ssize_t read_with_timeout(int fd, void *buf, size_t count)
 	}
 
 	return 0;  /* Shutdown requested */
+#endif
 }
 
 /*

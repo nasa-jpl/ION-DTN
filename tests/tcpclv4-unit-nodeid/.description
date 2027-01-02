@@ -1,0 +1,1 @@
+Unit tests for the TCPCLv4 node ID handling in bpv7/tcpclv4, which keys sessions on the peer's node ID (RFC 9174 4.6): ipn parsing and matching, other EID schemes, the unset ID and well-formedness checks.

@@ -76,7 +76,7 @@ int	main(void)
 
 	outputFile = openFile();
 	if (outputFile == NULL) exit(0);
-	signal(SIGINT, handleQuit);
+	isignal(SIGINT, handleQuit);
 	while (1)
 	{
 		if (stopped)

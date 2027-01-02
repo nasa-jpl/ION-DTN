@@ -44,6 +44,17 @@
    Revision 1.0 - 2007: James S. Plank
  */
 
+/*
+ * -------------------------------------------------------------------------
+ * ION-DTN MODIFICATION NOTICE
+ *
+ * This 3rd-party file has been modified in-place to address ION-specific
+ * requirements and static analysis warnings.
+ *
+ * See VERSION.txt
+ * -------------------------------------------------------------------------
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +63,7 @@
 #include "galois.h"
 #include "jerasure.h"
 
-#define talloc(type, num) (type *) malloc(sizeof(type)*(num))
+#define talloc(type, num) (type *) calloc(sizeof(type),(num))
 
 static double jerasure_total_xor_bytes = 0;
 static double jerasure_total_gf_bytes = 0;
@@ -789,11 +800,18 @@ static char **set_up_ptrs_for_scheduled_decoding(int k, int m, int *erasures, ch
   return ptrs;
 }
 
-static int set_up_ids_for_scheduled_decoding(int k, int m, int *erasures, int *row_ids, int *ind_to_row)
+static int set_up_ids_for_scheduled_decoding(int k, int m, int *erasures,
+                                             int *row_ids, int *ind_to_row)
 {
   int ddf, cdf;
   int *erased;
   int i, j, x;
+
+  /* Explicit guard against invalid parameters and negative dimensions */
+  if (k <= 0 || m < 0 || erasures == NULL || row_ids == NULL ||
+      ind_to_row == NULL) {
+    return -1;
+  }
 
   ddf = 0;
   cdf = 0;
@@ -851,6 +869,19 @@ static int **jerasure_generate_decoding_schedule(int k, int m, int w, int *bitma
   cdf = 0;
   for (i = 0; erasures[i] != -1; i++) {
     if (erasures[i] < k) ddf++; else cdf++;
+  }
+
+  /* Explicit guard: No erasures means an empty schedule */
+  if ((ddf + cdf) == 0) {
+    schedule = (int **) calloc(1, sizeof(int *));
+    if (schedule == NULL) return NULL;
+    schedule[0] = (int *) calloc(5, sizeof(int));
+    if (schedule[0] == NULL) {
+      free(schedule);
+      return NULL;
+    }
+    schedule[0][0] = -1;
+    return schedule;
   }
 
   row_ids = talloc(int, k+m);
@@ -1176,17 +1207,32 @@ int jerasure_invertible_bitmatrix(int *mat, int rows)
 }
 
 
-int *jerasure_matrix_multiply(int *m1, int *m2, int r1, int c1, int r2, int c2, int w)
+int *jerasure_matrix_multiply(int *m1, int *m2, int r1, int c1, int r2,
+                              int c2, int w)
 {
   int *product, i, j, k;
+  size_t product_elems;
 
-  product = (int *) malloc(sizeof(int)*r1*c2);
-  for (i = 0; i < r1*c2; i++) product[i] = 0;
+  /* Explicit guard against invalid dimensions and NULL inputs */
+  if (m1 == NULL || m2 == NULL || r1 <= 0 || c1 <= 0 || r2 <= 0 ||
+      c2 <= 0 || c1 != r2 || w <= 0) {
+    return NULL;
+  }
+
+  /* Guard against overflow in element count before allocation */
+  if ((size_t) r1 > ((size_t) -1) / (size_t) c2) return NULL;
+  product_elems = (size_t) r1 * (size_t) c2;
+
+  /* Utilize calloc for native zero-initialization semantics */
+  product = (int *) calloc(product_elems, sizeof(int));
+  if (product == NULL) return NULL;
 
   for (i = 0; i < r1; i++) {
     for (j = 0; j < c2; j++) {
       for (k = 0; k < r2; k++) {
-        product[i*c2+j] ^= galois_single_multiply(m1[i*c1+k], m2[k*c2+j], w);
+        product[i * c2 + j] ^= galois_single_multiply(
+                                 m1[i * c1 + k],
+                                 m2[k * c2 + j], w);
       }
     }
   }
@@ -1229,17 +1275,31 @@ void jerasure_do_scheduled_operations(char **ptrs, int **operations, int packets
 }
 
 void jerasure_schedule_encode(int k, int m, int w, int **schedule,
-                                   char **data_ptrs, char **coding_ptrs, int size, int packetsize)
+                              char **data_ptrs, char **coding_ptrs,
+                              int size, int packetsize)
 {
   char **ptr_copy;
   int i, tdone;
 
-  ptr_copy = talloc(char *, (k+m));
+  /* Explicit guard against invalid parameters and negative dimensions */
+  if (k <= 0 || m < 0 || w <= 0 || packetsize <= 0 || size <= 0 ||
+      data_ptrs == NULL || (m > 0 && coding_ptrs == NULL)) {
+    return;
+  }
+
+  ptr_copy = talloc(char *, (k + m));
+  if (ptr_copy == NULL) {
+    return;
+  }
+
   for (i = 0; i < k; i++) ptr_copy[i] = data_ptrs[i];
-  for (i = 0; i < m; i++) ptr_copy[i+k] = coding_ptrs[i];
-  for (tdone = 0; tdone < size; tdone += packetsize*w) {
+  for (i = 0; i < m; i++) ptr_copy[i + k] = coding_ptrs[i];
+
+  for (tdone = 0; tdone < size; tdone += packetsize * w) {
     jerasure_do_scheduled_operations(ptr_copy, schedule, packetsize);
-    for (i = 0; i < k+m; i++) ptr_copy[i] += (packetsize*w);
+    for (i = 0; i < k + m; i++) {
+      ptr_copy[i] += (packetsize * w);
+    }
   }
   free(ptr_copy);
 }
@@ -1249,6 +1309,19 @@ int **jerasure_dumb_bitmatrix_to_schedule(int k, int m, int w, int *bitmatrix)
   int **operations;
   int op;
   int index, optodo, i, j;
+
+  /* Explicit boundary guard to prevent initialization bypass */
+  if (k <= 0 || m <= 0 || w <= 0 || bitmatrix == NULL) {
+    operations = (int **) calloc(1, sizeof(int *));
+    if (operations == NULL) return NULL;
+    operations[0] = (int *) calloc(5, sizeof(int));
+    if (operations[0] == NULL) {
+      free(operations);
+      return NULL;
+    }
+    operations[0][0] = -1;
+    return operations;
+  }
 
   operations = talloc(int *, k*m*w*w+1);
   if (!operations) return NULL;
@@ -1304,6 +1377,19 @@ int **jerasure_smart_bitmatrix_to_schedule(int k, int m, int w, int *bitmatrix)
 
 /*   printf("Scheduling:\n\n");
   jerasure_print_bitmatrix(bitmatrix, m*w, k*w, w); */
+
+  /* Explicit boundary guard to prevent initialization bypass */
+  if (k <= 0 || m <= 0 || w <= 0 || bitmatrix == NULL) {
+    operations = (int **) calloc(1, sizeof(int *));
+    if (operations == NULL) return NULL;
+    operations[0] = (int *) calloc(5, sizeof(int));
+    if (operations[0] == NULL) {
+      free(operations);
+      return NULL;
+    }
+    operations[0][0] = -1;
+    return operations;
+  }
 
   operations = talloc(int *, k*m*w*w+1);
   if (!operations) return NULL;

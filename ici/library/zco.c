@@ -672,7 +672,7 @@ SdrObject zco_create_file_ref(Sdr sdr, char *pathName, char *cleanupScript,
 		return 0;
 	}
 
-	sourceFd = iopen(pathName, O_RDONLY, 0);
+	sourceFd = open(pathName, O_RDONLY, 0);
 	if (sourceFd == -1)
 	{
 		putSysErrmsg("Can't open source file", pathName);
@@ -757,7 +757,7 @@ int zco_revise_file_ref(Sdr sdr, SdrObject fileRefObj, char *pathName,
 		return -1;
 	}
 
-	sourceFd = iopen(pathName, O_RDONLY, 0);
+	sourceFd = open(pathName, O_RDONLY, 0);
 	if (sourceFd == -1)
 	{
 		putSysErrmsg("Can't open source file", pathName);
@@ -2302,7 +2302,7 @@ static int	reviseSource(Sdr sdr, SourceExtent *extent, vast bytesToSkip,
 	sdr_read(sdr, (char *) &fileLien, extent->location,
 			sizeof(ZcoFileLien));
 	sdr_read(sdr, (char *) &fileRef, fileLien.location, sizeof(FileRef));
-	fd = iopen(fileRef.pathName, O_WRONLY, 0);
+	fd = open(fileRef.pathName, O_WRONLY, 0);
 	if (fd < 0)
 	{
 		return -1;
@@ -2893,7 +2893,7 @@ static int	copyFromSource(Sdr sdr, char *buffer, SourceExtent *extent,
 				sizeof(ZcoFileLien));
 		sdr_stage(sdr, (char *) &fileRef, fileLien.location,
 				sizeof(FileRef));
-		fd = iopen(fileRef.pathName, O_RDONLY, 0);
+		fd = open(fileRef.pathName, O_RDONLY, 0);
 		if (fd < 0)
 		{
 			putSysErrmsg("ZCO can't open source file",

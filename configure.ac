@@ -6,19 +6,23 @@
 
 AC_PREREQ([2.69])
 
-AC_INIT([ION], [4.2.1-a.1], [https://github.com/nasa-jpl/ION-DTN/issues], [],
+AC_INIT([ION], [4.2.1-a.2], [https://github.com/nasa-jpl/ION-DTN/issues], [],
         [https://github.com/nasa-jpl/ION-DTN])
 
-AM_INIT_AUTOMAKE([1.16 subdir-objects -Wall foreign])
+AM_INIT_AUTOMAKE([1.16 subdir-objects -Wall foreign serial-tests])
 AM_SILENT_RULES([yes])
 AM_MAINTAINER_MODE([enable])
 
 # some source file that will ensure that you are in the right directory.
 AC_CONFIG_SRCDIR([ici/include/ion.h])
 AC_CONFIG_HEADERS([config.h])
-AC_CONFIG_MACRO_DIR([m4])
+AC_CONFIG_MACRO_DIRS([m4])
 
 m4_pattern_forbid([^PKG_])
+PKG_PROG_PKG_CONFIG
+
+BP_PKG_REQUIRES_PRIVATE=
+BP_PKG_LIBS_PRIVATE=
 
 ## -----checking wsl type------------------------------------------------------------------- ##
 virtual_device_name=`uname -r`;
@@ -302,7 +306,7 @@ AM_CONDITIONAL([ENABLE_INSTALL_MESSAGES],
 # ION will build BPv7 only
 #
 
-VER="4.2.1-a.1"
+VER="4.2.1-a.2"
 VER="-DVNAME=ION-OPEN-SOURCE-$VER"
 AM_CFLAGS="$AM_CFLAGS $VER -DBUILD_BPv7"
 PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS $VER -DBUILD_BPv7"
@@ -376,6 +380,37 @@ AS_IF([test "x$enable_dtpc" != xno],
 AM_CONDITIONAL([ENABLE_DTPC], [test "x$enable_dtpc" != xno])
 
 #
+# allow the user running configure to enable BIBE (opt-in; deprecated)
+#
+# The in-tree Bundle-in-Bundle Encapsulation convergence layer is DISABLED
+# by default as of ION 4.2.1 and is slated for removal in 4.2.2.  Build it
+# with --enable-bibe only where an existing deployment still requires it.
+#
+AC_ARG_ENABLE([bibe],
+  [AS_HELP_STRING([--enable-bibe],
+     [build the deprecated Bundle-in-Bundle Encapsulation CL (slated for removal in 4.2.2)])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-bibe])])],
+  [enable_bibe=no])
+AS_IF([test "x$enable_bibe" = xyes],
+  [AC_MSG_WARN([BIBE is deprecated and is slated for removal in ION 4.2.2.])
+   AM_CFLAGS="$AM_CFLAGS -DENABLE_BIBE"
+   PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DENABLE_BIBE"])
+AM_CONDITIONAL([ENABLE_BIBE], [test "x$enable_bibe" = xyes])
+
+AC_ARG_ENABLE([nm],
+  [AS_HELP_STRING([--disable-nm], [disable network management])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-nm])])],
+  [enable_nm=yes])
+AS_IF([test "x$enable_nm" != xno],
+  [AC_MSG_WARN([Building deprecated in-tree NM (use --disable-nm to disable). \
+Use DTNMA instead: https://github.com/JHUAPL-DTNMA/dtnma-tools])])
+AM_CONDITIONAL([ENABLE_NM], [test "x$enable_nm" != xno])
+
+#
 # allow the user running configure to enable AMS_INDUSTRIAL
 #
 AC_ARG_ENABLE([ams-industrial],
@@ -386,6 +421,38 @@ AC_ARG_ENABLE([ams-industrial],
   [enable_ams_industrial=no])
 AS_IF([test "x$enable_ams_industrial" = xyes],
   [AM_CFLAGS="$AM_CFLAGS -DAMS_INDUSTRIAL"])
+
+#
+# allow the user running configure to enable the debug SDR free-list sweep:
+# validate the large-pool free list at every transaction commit so that a
+# corrupt link is caught in -- and attributed to -- the writing transaction.
+# Off by default; adds one free-list walk per modifying commit (cheap on a
+# DRAM/PMEM SDR, a syscall per fetch on a file-backed SDR).
+#
+AC_ARG_ENABLE([sdr-freelist-sweep],
+  [AS_HELP_STRING([--enable-sdr-freelist-sweep], [debug: validate the SDR large-pool free list at every transaction commit])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-sdr-freelist-sweep])])],
+  [enable_sdr_freelist_sweep=no])
+AS_IF([test "x$enable_sdr_freelist_sweep" = xyes],
+  [AM_CFLAGS="$AM_CFLAGS -DSDR_FREELIST_SWEEP"])
+
+#
+# allow the user running configure to enable CGR route-computation cost
+# instrumentation.  cgrfetch(1) then prints a per-computation cost breakdown
+# line splitting one CGR route computation into its enumeration (Dijkstra +
+# Yen) and selection phases.  Off by default; a developer/profiling aid with
+# no effect otherwise.
+#
+AC_ARG_ENABLE([cgr-bench],
+  [AS_HELP_STRING([--enable-cgr-bench], [instrument CGR route-computation cost (cgrfetch prints a cost breakdown)])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-cgr-bench])])],
+  [enable_cgr_bench=no])
+AS_IF([test "x$enable_cgr_bench" = xyes],
+  [AM_CFLAGS="$AM_CFLAGS -DENABLE_CGR_BENCH"])
 
 #
 # allow the user running configure to enable the enhanced watch character option
@@ -578,17 +645,17 @@ AS_IF([test "x$enable_unibo_cgr" = xyes],
 AM_CONDITIONAL([UNIBO_CGR], [test "x$enable_unibo_cgr" = xyes])
 
 #
-# allow the user running configure to disable manpage creation
+# allow the user running configure to disable man page creation
 #
-AC_ARG_ENABLE([manpages],
-  [AS_HELP_STRING([--disable-manpages],[disable manpage creation])],
+AC_ARG_ENABLE([man-pages],
+  [AS_HELP_STRING([--disable-man-pages],[disable man page creation])],
   [AS_CASE(["$enableval"],
      [yes|no], [],
-     [AC_MSG_ERROR([bad value ${enableval} for --enable-manpages])])],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-man-pages])])],
   [enable_man_pages=yes])
 AS_IF([test "x$enable_man_pages" != xno],
-      [AM_CFLAGS="$AM_CFLAGS -DENABLE_MANPAGES"])
-AM_CONDITIONAL([ENABLE_MANPAGES], [test "x$enable_man_pages" != xno])
+      [AM_CFLAGS="$AM_CFLAGS -DENABLE_MAN_PAGES"])
+AM_CONDITIONAL([ENABLE_MAN_PAGES], [test "x$enable_man_pages" != xno])
 
 #
 # Allow user to enable crypto
@@ -641,18 +708,18 @@ else
 fi
 
 #
-# Allow user to enable BSL (Bundle Protocol Security Library)
+# Allow user to build with BSL (Bundle Protocol Security Library)
 #
-# To Enable BSL, use "./configure --enable-bsl"
-AC_ARG_ENABLE([bsl],
-  [AS_HELP_STRING([--enable-bsl],[Turn on BPSec using external BSL library])],
-  [AS_CASE(["$enableval"],
+# To build with BSL, use "./configure --with-bsl"
+AC_ARG_WITH([bsl],
+  [AS_HELP_STRING([--with-bsl], [use BPSec Library @<:@default=no@:>@])],
+  [AS_CASE(["$withval"],
      [yes|no], [],
-     [AC_MSG_ERROR([bad value ${enableval} for --enable-bsl])])],
-  [enable_bsl=no])
+     [AC_MSG_ERROR([bad value ${withval} for --with-bsl])])],
+  [with_bsl=no])
 
 # Test-only: use the fixed RFC 9173 Appendix A content-encryption key and
-# IV vectors instead of a CSPRNG.  Requires --enable-bsl.  NOT for
+# IV vectors instead of a CSPRNG.  Requires --with-bsl.  NOT for
 # operational use (see ION_BSL_TEST_VECTORS handling below).
 AC_ARG_ENABLE([bsl-test-vectors],
   [AS_HELP_STRING([--enable-bsl-test-vectors],
@@ -663,160 +730,22 @@ AC_ARG_ENABLE([bsl-test-vectors],
      [AC_MSG_ERROR([bad value ${enableval} for --enable-bsl-test-vectors])])],
   [enable_bsl_test_vectors=no])
 
-AS_IF([test "x$enable_bsl_test_vectors" = xyes && test "x$enable_bsl" != xyes],
-  [AC_MSG_ERROR([--enable-bsl-test-vectors requires --enable-bsl])])
+AS_IF([test "x$enable_bsl_test_vectors" = xyes && test "x$with_bsl" != xyes],
+  [AC_MSG_ERROR([--enable-bsl-test-vectors requires --with-bsl])])
 
-AS_IF([test "x$enable_bsl" = xyes],
-  [
-    # Check if external/BSL directory exists
-    AC_MSG_CHECKING([for BSL submodule at external/BSL])
-    if test -d "$srcdir/external/BSL" && ls "$srcdir/external/BSL"/* >/dev/null 2>&1; then
-      AC_MSG_RESULT([yes])
-      ENABLE_BSL=yes
-
-      # BSL carries its own submodules under deps/.  A non-recursive
-      # "git submodule update --init external/BSL" registers them without
-      # populating them, and the resulting CMake failure ("deps/QCBOR does
-      # not appear to contain CMakeLists.txt") does not identify the cause.
-      AC_MSG_CHECKING([for BSL bundled dependencies])
-      bsl_missing_deps=
-      for bsl_dep in QCBOR mlib unity; do
-        if ! ls "$srcdir/external/BSL/deps/$bsl_dep"/* >/dev/null 2>&1; then
-          bsl_missing_deps="$bsl_missing_deps deps/$bsl_dep"
-        fi
-      done
-      if test -n "$bsl_missing_deps"; then
-        AC_MSG_RESULT([no])
-        AC_MSG_ERROR([BSL dependencies not initialized:$bsl_missing_deps
-  Initialize them with:
-    git submodule update --init --recursive external/BSL])
-      fi
-      AC_MSG_RESULT([yes])
-
-      # Set BSL_HOME to default location
-      if test -z "${BSL_HOME}";
-      then
-        BSL_HOME="${srcdir}/external/BSL/testroot/usr"
-      fi
-
-      # Force BSL_HOME to be an absolute path to satisfy libtool.  It must
-      # not be required to exist yet: "make" builds BSL as part of "all"
-      # (see the all-bsl rule in Makefile.am) and "make clean" removes it
-      # again, so configure legitimately runs both before and after BSL
-      # exists.  Resolving this with `cd "$BSL_HOME" && pwd` assigned the
-      # empty result of a failed cd, silently degrading every flag below to
-      # -I/include/... and -L/lib and failing much later on a missing
-      # header, so build the absolute path textually instead.
-      case "$BSL_HOME" in
-        /*) ;;
-        *)  BSL_HOME="`pwd`/$BSL_HOME" ;;
-      esac
-      # Collapse the "/./" that a srcdir of "." would otherwise leave in
-      # every -I, -L and -rpath built from this path.
-      BSL_HOME=`echo "$BSL_HOME" | sed -e 's|/\./|/|g'`
-
-      # BSL installs its libraries into lib64 on some platforms (RHEL
-      # family) and lib on others, and which one it will use is not known
-      # until BSL has been built.  Reference both; a -L or -rpath naming a
-      # directory that does not exist is ignored.
-      BSL_LIB_DIR64="${BSL_HOME}/lib64"
-      BSL_LIB_DIR32="${BSL_HOME}/lib"
-
-      # Add preprocessor flag for conditional compilation
-      AM_CFLAGS="$AM_CFLAGS -DUSING_BSL=1"
-      PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -DUSING_BSL=1"
-
-      # BSL test vectors: replace the CSPRNG-backed content-encryption key
-      # and IV generator with the fixed RFC 9173 Appendix A test vectors.
-      # For interop/regression reproduction of the Appendix A byte-exact
-      # vectors ONLY.  A build with this flag reuses a fixed key and IV,
-      # which defeats confidentiality, so it must never be used
-      # operationally; it is off unless explicitly requested.
-      AS_IF([test "x$enable_bsl_test_vectors" = xyes],
-        [AC_DEFINE([ION_BSL_TEST_VECTORS], [1],
-           [(BSL, test only) use fixed RFC 9173 Appendix A key/IV vectors
-            instead of a CSPRNG.  NOT for operational use.])
-         AC_MSG_WARN([ION_BSL_TEST_VECTORS enabled: content-encryption keys \
+# BSL test vectors: replace the CSPRNG-backed content-encryption key
+# and IV generator with the fixed RFC 9173 Appendix A test vectors.
+# For interop/regression reproduction of the Appendix A byte-exact
+# vectors ONLY.  A build with this flag reuses a fixed key and IV,
+# which defeats confidentiality, so it must never be used
+# operationally; it is off unless explicitly requested.
+AS_IF([test "x$enable_bsl_test_vectors" = xyes && test "x$with_bsl" = xyes],
+  [AC_DEFINE([ION_BSL_TEST_VECTORS], [1],
+    [(BSL, test only) use fixed RFC 9173 Appendix A key/IV vectors
+     instead of a CSPRNG.  NOT for operational use.])
+   AC_MSG_WARN([ION_BSL_TEST_VECTORS enabled: content-encryption keys \
 and IVs are FIXED RFC 9173 test vectors, not random. \
 Do not use this build operationally.])])
-
-      # Add BSL include paths (including bpv7/bsl for ION's BSL wrapper headers)
-      AM_CFLAGS="$AM_CFLAGS -I${srcdir}/bpv7/bsl -I${BSL_HOME}/include/m-lib -I${srcdir}/external/BSL/src -I${srcdir}/external/BSL/build/default/src -I${BSL_HOME}/include/bsl -I${BSL_HOME}/include/bsl/policy_provider -I${BSL_HOME}/include/bsl/security_context -I${BSL_HOME}/include/bsl/ION_integration"
-      PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -I${BSL_HOME}/include/bsl"
-
-      # Add jansson include path for platforms where it's in a subdirectory (e.g., Solaris)
-      # Try common locations
-      for jansson_inc_dir in /usr/include/jansson /usr/local/include/jansson; do
-        if test -f "${jansson_inc_dir}/jansson.h"; then
-          AM_CFLAGS="$AM_CFLAGS -I${jansson_inc_dir}"
-          PKG_CONFIG_CFLAGS="$PKG_CONFIG_CFLAGS -I${jansson_inc_dir}"
-          AC_MSG_NOTICE([Found jansson headers in ${jansson_inc_dir}])
-          break
-        fi
-      done
-
-      # Expose Solaris extensions
-      if test "x$PLATFORM" = "xsolaris"; then
-        CFLAGS="$CFLAGS -D__EXTENSIONS__"
-      fi
-
-      # Set BSL library flags.  -L must precede the -l options it applies to.
-      BSL_LIBS="-L${BSL_LIB_DIR64} -L${BSL_LIB_DIR32} -lbsl_crypto -lbsl_default_sc -lbsl_dynamic -lbsl_front -lbsl_mock_bpa -lbsl_sample_pp -lqcbor -ljansson"
-
-      # Executables linking against libbp need rpath-link to resolve
-      # BSL's transitive dependencies (e.g. libqcbor) at link time
-      # Use platform-specific linker flags
-      case $host_os in
-        solaris*)
-          # Solaris linker uses -R for runtime library path
-          AM_LDFLAGS="$AM_LDFLAGS -R${BSL_LIB_DIR64} -R${BSL_LIB_DIR32}"
-          ;;
-        *)
-          # GNU ld (Linux, BSD, etc.) uses -rpath-link
-          AM_LDFLAGS="$AM_LDFLAGS -Wl,-rpath-link,${BSL_LIB_DIR64} -Wl,-rpath-link,${BSL_LIB_DIR32}"
-          ;;
-      esac
-
-      AC_MSG_NOTICE([BSL will be built with ION integration])
-      AC_MSG_NOTICE([BSL_HOME: ${BSL_HOME}])
-    else
-      AC_MSG_RESULT([no])
-      AC_MSG_ERROR([BSL submodule not found. Initialize with:
-    git submodule update --init --recursive external/BSL])
-    fi
-  ],
-  [echo "BSL disabled (using ION native BPSec)"
-   ENABLE_BSL=no])
-
-AM_CONDITIONAL([ENABLE_BSL], [test "x$ENABLE_BSL" = "xyes"])
-
-if test "x$ENABLE_BSL" = "xyes"; then
-  # Apply AM_CFLAGS to CFLAGS for header checks
-  ORIGCFLAGS_BSL="$CFLAGS"
-  CFLAGS="$AM_CFLAGS $CFLAGS"
-
-  # Check for required BSL dependencies
-  AC_CHECK_HEADER([jansson.h],
-    [],
-    [AC_MSG_ERROR([jansson development headers not found. Install libjansson-dev (Debian/Ubuntu) or jansson-devel (RHEL/Fedora)])])
-
-  AC_CHECK_LIB([jansson], [json_object],
-    [],
-    [AC_MSG_ERROR([jansson library not found. Install libjansson-dev (Debian/Ubuntu) or jansson-devel (RHEL/Fedora)])])
-
-  # Restore original CFLAGS
-  CFLAGS="$ORIGCFLAGS_BSL"
-
-  AC_SUBST([BSL_LIBS], ["$BSL_LIBS"])
-  AC_SUBST([BSL_HOME], ["$BSL_HOME"])
-  AC_SUBST([BSL_LIB_DIR64], ["$BSL_LIB_DIR64"])
-  AC_SUBST([BSL_LIB_DIR32], ["$BSL_LIB_DIR32"])
-else
-  AC_SUBST([BSL_LIBS], [""])
-  AC_SUBST([BSL_HOME], [""])
-  AC_SUBST([BSL_LIB_DIR64], [""])
-  AC_SUBST([BSL_LIB_DIR32], [""])
-fi
 
 #
 # Control whether AMS debugging info is printed.
@@ -975,16 +904,14 @@ AC_ARG_ENABLE([sysctl-check],
      [AC_MSG_ERROR([bad value ${enableval} for --enable-sysctl-check])])],
   [enable_sysctl_check=yes])
 
-if test "x$enable_sysctl_check" = xyes; then
-  echo "checking sysctl configuration..."
-  echo
-
-  if ! ${ac_confdir}/sysctl_script.sh; then
-    echo "Reconfigure with --disable-sysctl-check to bypass this check."
-    echo "Update sysctl configuration by running ./install_macos_sysctl.sh"
-    exit 1
-  fi
-fi
+AS_IF([test "x$enable_sysctl_check" != xno],
+  [AC_MSG_NOTICE([checking sysctl configuration...])
+   AS_IF(["$srcdir/sysctl_script.sh"], [],
+     [AC_MSG_NOTICE(
+        [Reconfigure with --disable-sysctl-check to bypass this check.])
+      AC_MSG_NOTICE(
+        [Update sysctl configuration by running ./install_macos_sysctl.sh])
+      AC_MSG_ERROR([sysctl check failed])])])
 
 # AMP default (user can specify version N using this command: "AMP_VERSION=N ./configure")
 # This addition resolves the prior GNU "AMP_VERSION ?= 8" lines in Makefile.am
@@ -995,17 +922,10 @@ AC_SUBST([AMP_VERSION])
 AC_ARG_WITH([mysql],
   [AS_HELP_STRING([--with-mysql], [Enable MySQL support for NM MGR])],
   [AS_CASE(["$withval"],
-     [yes|no], [mysql="${withval}"],
+     [yes|no], [],
      [AC_MSG_ERROR([bad value ${withval} for --with-mysql])])],
-  [mysql=no])
-if test "x$mysql" = "xyes" ; then
-  echo "Build against libmysql... yes"
-  CFLAGS="$CFLAGS -DHAVE_MYSQL"
-else
-  echo "Build against libmysql... no"
-fi
-AM_CONDITIONAL([ENABLE_MYSQL], [test "x$mysql" = "xyes"])
-
+  [with_mysql=no])
+AM_CONDITIONAL([ENABLE_MYSQL], [test "x$with_mysql" = "xyes"])
 
 AC_ARG_WITH([ncurses],
   [AS_HELP_STRING([--with-ncurses], [Enable NCURSES support for NM MGR])],
@@ -1065,9 +985,84 @@ AS_IF([test "x$enable_tcpcl_low_cycle" = xyes],
    AC_MSG_NOTICE([Enabling TCPCL_LOW_CYCLE... yes])]
 )
 
+#
+# Allow user to enable TCPCLv4 convergence layer daemon
+#
+AC_ARG_ENABLE([tcpclv4],
+  [AS_HELP_STRING([--enable-tcpclv4],
+    [Build the tcpclv4 TCPCLv4 (RFC 9174) convergence-layer daemon;
+     requires OpenSSL >= 3.0 for TLS 1.3])],
+  [AS_CASE(["$enableval"],
+     [yes|no], [],
+     [AC_MSG_ERROR([bad value ${enableval} for --enable-tcpclv4])])],
+  [enable_tcpclv4=no])
+AM_CONDITIONAL([ENABLE_TCPCLV4], [test "x$enable_tcpclv4" = xyes])
+
+# Check for programs to build documentation
+AS_IF([test "x$enable_man_pages" != xno],
+  [AC_CHECK_PROGS([POD2MAN], [pod2man])
+   AS_IF([test "x$POD2MAN" = "x"], [AC_MSG_ERROR([could not find pod2man])])])
+
 # Check for libraries.
 ORIGCFLAGS="$CFLAGS"
 CFLAGS="$AM_CFLAGS $CFLAGS"
+
+using_bsl=no
+AS_IF([test "x$with_bsl" = "xyes"],
+  [PKG_CHECK_MODULES([BSL], [bsl >= 2.0.1 bsl < 3 bsl-sample-pp bsl-default-sc])
+   PKG_CHECK_VAR([bsl_libdir], [bsl], [libdir], [],
+     [AC_MSG_ERROR([bsl.pc is missing libdir variable])])
+   saved_LDFLAGS="$LDFLAGS"
+   saved_LIBS="$LIBS"
+   LDFLAGS="-L$bsl_libdir $LDFLAGS"
+   AC_SEARCH_LIBS([MockBPA_KeyStore_Init], [bsl_mock_bpa],
+     [saved_CPPFLAGS="$CPPFLAGS"
+      CPPFLAGS="$BSL_CFLAGS $CPPFLAGS"
+      AC_CHECK_HEADER([bsl/mock_bpa/KeyStore.h], [],
+        [AC_MSG_ERROR([cannot find bsl/mock_bpa/KeyStore.h])])
+      CPPFLAGS="$saved_CPPFLAGS"],
+     [AC_MSG_ERROR([bsl_mock_bpa library is required but not found])])
+   LDFLAGS="$saved_LDFLAGS"
+   LIBS="$saved_LIBS"
+   _bsl_requires_private="bsl bsl-sample-pp bsl-default-sc"
+   _bsl_libs_private="-lbsl_mock_bpa"
+
+   AC_DEFINE([USING_BSL], [1], [Define to 1 if you have BSL.])
+
+   AS_IF([test "x$BP_PKG_REQUIRES_PRIVATE" = "x"],
+     [BP_PKG_REQUIRES_PRIVATE="$_bsl_requires_private"],
+     [BP_PKG_REQUIRES_PRIVATE="$BP_PKG_REQUIRES_PRIVATE $_bsl_requires_private"])
+   AS_IF([test "x$BP_PKG_LIBS_PRIVATE" = "x"],
+     [BP_PKG_LIBS_PRIVATE="$_bsl_libs_private"],
+     [BP_PKG_LIBS_PRIVATE="$BP_PKG_LIBS_PRIVATE $_bsl_libs_private"])
+
+   using_bsl=yes])
+AM_CONDITIONAL([USING_BSL], [test "x$using_bsl" = "xyes"])
+
+# tcpclv4 (RFC 9174) mandates TLS 1.3, which OpenSSL >= 3.0 provides.
+AS_IF([test "x$enable_tcpclv4" = xyes],
+  [PKG_CHECK_MODULES([OPENSSL], [openssl >= 3.0])
+   AC_MSG_CHECKING([that OpenSSL provides TLS 1.3])
+   tcpclv4_save_CPPFLAGS="$CPPFLAGS"
+   tcpclv4_save_LIBS="$LIBS"
+   CPPFLAGS="$OPENSSL_CFLAGS $CPPFLAGS"
+   LIBS="$OPENSSL_LIBS $LIBS"
+   AC_LINK_IFELSE(
+     [AC_LANG_PROGRAM([[#include <openssl/ssl.h>
+#if defined(LIBRESSL_VERSION_NUMBER)
+#error "LibreSSL does not provide the OpenSSL 3.0 API tcpclv4 needs"
+#endif
+#ifndef TLS1_3_VERSION
+#error "OpenSSL was built without TLS 1.3"
+#endif
+]], [[SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+      SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256");
+      SSL_CTX_free(ctx);]])],
+     [AC_MSG_RESULT([yes])],
+     [AC_MSG_RESULT([no])
+      AC_MSG_ERROR([OpenSSL does not provide TLS 1.3, required by tcpclv4])])
+   CPPFLAGS="$tcpclv4_save_CPPFLAGS"
+   LIBS="$tcpclv4_save_LIBS"])
 
 AS_IF([test "x$with_expat" != "xno"],
   [PKG_CHECK_MODULES([EXPAT], [expat],
@@ -1108,6 +1103,49 @@ AC_ARG_ENABLE([robust-sdr-lock],
      [yes|no], [],
      [AC_MSG_ERROR([bad value ${enableval} for --enable-robust-sdr-lock])])],
   [enable_robust_sdr_lock="yes"])
+
+# Used for the vendored FEC sources; see tc/*/VERSION.txt.  Optional:
+# Solaris Studio spells this -xldscope, so fall back to nothing.
+AC_CACHE_CHECK([whether $CC supports -fvisibility=hidden],
+  [ac_cv_visibility_hidden],
+  [save_CFLAGS="$CFLAGS"
+   CFLAGS="$CFLAGS -fvisibility=hidden -Werror"
+   AC_COMPILE_IFELSE(
+     [AC_LANG_SOURCE([[int fn(void); int fn(void) { return 0; }]])],
+     [ac_cv_visibility_hidden=yes],
+     [ac_cv_visibility_hidden=no])
+   CFLAGS="$save_CFLAGS"])
+
+AS_IF([test "x$ac_cv_visibility_hidden" = xyes],
+  [VISIBILITY_HIDDEN_CFLAGS="-fvisibility=hidden"],
+  [VISIBILITY_HIDDEN_CFLAGS=""
+   AC_MSG_NOTICE([no -fvisibility=hidden; FEC symbols stay visible])])
+AC_SUBST([VISIBILITY_HIDDEN_CFLAGS])
+
+# With the flag above, drops unreachable vendored FEC code from the
+# binary.  Optional: not every linker has it, so fall back to nothing.
+AC_CACHE_CHECK([whether $CC and the linker support --gc-sections],
+  [ac_cv_gc_sections],
+  [save_CFLAGS="$CFLAGS"
+   save_LDFLAGS="$LDFLAGS"
+   CFLAGS="$CFLAGS -ffunction-sections -fdata-sections"
+   LDFLAGS="$LDFLAGS -Wl,--gc-sections"
+   AC_LINK_IFELSE(
+     [AC_LANG_SOURCE([[int unused_fn(void) { return 1; }
+int main(void) { return 0; }]])],
+     [ac_cv_gc_sections=yes],
+     [ac_cv_gc_sections=no])
+   CFLAGS="$save_CFLAGS"
+   LDFLAGS="$save_LDFLAGS"])
+
+AS_IF([test "x$ac_cv_gc_sections" = xyes],
+  [GC_SECTIONS_CFLAGS="-ffunction-sections -fdata-sections"
+   GC_SECTIONS_LDFLAGS="-Wl,--gc-sections"],
+  [GC_SECTIONS_CFLAGS=""
+   GC_SECTIONS_LDFLAGS=""
+   AC_MSG_NOTICE([no --gc-sections; unreachable FEC code stays in binary])])
+AC_SUBST([GC_SECTIONS_CFLAGS])
+AC_SUBST([GC_SECTIONS_LDFLAGS])
 
 AC_CACHE_CHECK([whether $CC supports robust process-shared mutexes],
   [ac_cv_robust_mutex],
@@ -1175,12 +1213,9 @@ AC_SEARCH_LIBS([dlopen], [dl], [], [
 
 CFLAGS="$ORIGCFLAGS"
 
-AC_CHECK_LIB(
-  [mysqlclient],
-  [mysql_real_connect],
-  [AC_SUBST([MYSQL_LIBS], ["-lmysqlclient"])],
-  [AM_COND_IF([ENABLE_MYSQL], AC_MSG_ERROR([You need to install the mysqlclient library to build with MySQL.  Run configure with --with-mysql to turn on this feature.]), AC_MSG_WARN([If you wish to use MySQL for NM you will need to install the libmysqlclient.]))]
-)
+AS_IF([test "x$with_mysql" = xyes],
+  [PKG_CHECK_MODULES([MYSQL], [mysqlclient],
+                     [AC_DEFINE([HAVE_MYSQL], [1], [Use MySQL])])])
 
 AC_CHECK_LIB(
   [ncurses],
@@ -1188,19 +1223,6 @@ AC_CHECK_LIB(
   [AC_SUBST([NCURSES_LIBS], ["-lncurses -lform -lmenu -lpanel"])],
   [AM_COND_IF([ENABLE_NCURSES], AC_MSG_ERROR([You need to install the NCURSES library to build with NCURSES TUI support.  Run configure with --with-ncurses to turn on this feature.]), AC_MSG_WARN([If you wish to use the NCURSES TUI for NM you will need to install the NCURSES library.]))]
 )
-
-# Check for programs to build documentation
-AC_CHECK_PROGS([POD_DOCUMENTATION], [pod2man pod2html], [1] )
-if test "$POD_DOCUMENTATION" = 1; then
-  echo "ERROR: You need to have pod2man for documentation."
-  exit -1
-fi
-
-
-
-
-# Add user defined CFLAGS
-CFLAGS="$CFLAGS $CUSTOM_CFLAGS"
 
 # Checks for header files.
 AC_HEADER_DIRENT
@@ -1234,13 +1256,6 @@ AC_TYPE_SIZE_T
 AC_STRUCT_TM
 AC_TYPE_UID_T
 
-# Determine whether signal handlers return void or int
-# This supports older builds while removing obsolete macros
-AC_RUN_IFELSE(
-  [AC_LANG_PROGRAM([#include <signal.h>], [return 0;])],
-  [AC_DEFINE([RETSIGTYPE],[void],[Return type of signal handlers])],
-  [AC_DEFINE([RETSIGTYPE],[int],[Return type of signal handlers])])
-
 # Checks for library functions.
 # commented out library functions that should exist everywhere.
 # otherwise, autoconf insisted that malloc.c, mktime.c were included in distro...
@@ -1255,11 +1270,125 @@ AC_FUNC_FORK
 #AC_FUNC_STRFTIME
 AC_CHECK_FUNCS([alarm ftruncate getcwd gethostbyaddr gethostbyname gethostname gettimeofday memset mkdir mkfifo rmdir select socket strcasecmp strchr strerror strncasecmp])
 
+AC_CACHE_CHECK([for x86 SSE4.2 CRC-32C acceleration], [ion_cv_x86_crc32c],
+  [AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <nmmintrin.h>
+__attribute__((target("sse4.2")))
+static unsigned ion_probe(unsigned c, unsigned char b)
+{
+	return _mm_crc32_u8(c, b);
+}
+]], [[
+	(void) __builtin_cpu_supports("sse4.2");
+	(void) ion_probe(0, 0);
+]])], [ion_cv_x86_crc32c=yes], [ion_cv_x86_crc32c=no])])
+AS_IF([test "x$ion_cv_x86_crc32c" = xyes],
+  [AC_DEFINE([ION_HAVE_X86_CRC32C], [1],
+    [Define to 1 if the compiler supports the x86 SSE4.2 CRC-32C intrinsic, the target function attribute, and __builtin_cpu_supports.])])
+
+AC_CACHE_CHECK([for x86 64-bit CRC-32C intrinsic], [ion_cv_x86_crc32c_u64],
+  [AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <nmmintrin.h>
+__attribute__((target("sse4.2")))
+static unsigned long long ion_probe(unsigned long long c, unsigned long long v)
+{
+	return _mm_crc32_u64(c, v);
+}
+]], [[
+	(void) ion_probe(0, 0);
+]])], [ion_cv_x86_crc32c_u64=yes], [ion_cv_x86_crc32c_u64=no])])
+AS_IF([test "x$ion_cv_x86_crc32c_u64" = xyes],
+  [AC_DEFINE([ION_HAVE_X86_CRC32C_U64], [1],
+    [Define to 1 if the x86 64-bit crc32 intrinsic _mm_crc32_u64 is available.])])
+
+AC_CACHE_CHECK([for x86 PCLMULQDQ CRC-16 acceleration], [ion_cv_x86_pclmul],
+  [AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <emmintrin.h>
+#include <wmmintrin.h>
+__attribute__((target("sse2,pclmul")))
+static int ion_probe(void)
+{
+	__m128i a = _mm_setzero_si128();
+	return _mm_cvtsi128_si32(_mm_clmulepi64_si128(a, a, 0x00));
+}
+]], [[
+	(void) __builtin_cpu_supports("pclmul");
+	(void) ion_probe();
+]])], [ion_cv_x86_pclmul=yes], [ion_cv_x86_pclmul=no])])
+AS_IF([test "x$ion_cv_x86_pclmul" = xyes],
+  [AC_DEFINE([ION_HAVE_X86_CRC16_CLMUL], [1],
+    [Define to 1 if the compiler supports the x86 SSE2+PCLMULQDQ intrinsics, the target function attribute, and __builtin_cpu_supports.])])
+
+dnl  GCC spells the AArch64 CRC feature "+crc", Clang "crc"; probe both.
+AC_CACHE_CHECK([for AArch64 CRC32 target attribute], [ion_cv_arm_crc_tgt],
+  [ion_cv_arm_crc_tgt=no
+   AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <arm_acle.h>
+__attribute__((target("+crc")))
+static unsigned ion_probe(unsigned c, unsigned long long v)
+{
+	return __crc32cd(c, v);
+}
+]], [[
+	(void) ion_probe(0, 0);
+]])], [ion_cv_arm_crc_tgt='"+crc"'],
+   [AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <arm_acle.h>
+__attribute__((target("crc")))
+static unsigned ion_probe(unsigned c, unsigned long long v)
+{
+	return __crc32cd(c, v);
+}
+]], [[
+	(void) ion_probe(0, 0);
+]])], [ion_cv_arm_crc_tgt='"crc"'])])])
+AS_IF([test "x$ion_cv_arm_crc_tgt" != xno],
+  [AC_DEFINE([ION_HAVE_ARM_CRC], [1],
+    [Define to 1 if the compiler supports AArch64 CRC32 intrinsics and the target function attribute.])
+   AC_DEFINE_UNQUOTED([ION_ARM_TGT_CRC], [$ion_cv_arm_crc_tgt],
+    [Target attribute string selecting the AArch64 CRC extension.])])
+
+dnl  GCC spells the AArch64 crypto feature "+crypto", Clang "aes".
+AC_CACHE_CHECK([for AArch64 PMULL target attribute], [ion_cv_arm_pmull_tgt],
+  [ion_cv_arm_pmull_tgt=no
+   AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <arm_neon.h>
+__attribute__((target("+crypto")))
+static unsigned long long ion_probe(void)
+{
+	poly128_t p = vmull_p64((poly64_t) 1, (poly64_t) 1);
+	return vgetq_lane_u64(vreinterpretq_u64_p128(p), 0);
+}
+]], [[
+	(void) ion_probe();
+]])], [ion_cv_arm_pmull_tgt='"+crypto"'],
+   [AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <arm_neon.h>
+__attribute__((target("aes")))
+static unsigned long long ion_probe(void)
+{
+	poly128_t p = vmull_p64((poly64_t) 1, (poly64_t) 1);
+	return vgetq_lane_u64(vreinterpretq_u64_p128(p), 0);
+}
+]], [[
+	(void) ion_probe();
+]])], [ion_cv_arm_pmull_tgt='"aes"'])])])
+AS_IF([test "x$ion_cv_arm_pmull_tgt" != xno],
+  [AC_DEFINE([ION_HAVE_ARM_PMULL], [1],
+    [Define to 1 if the compiler supports AArch64 PMULL intrinsics and the target function attribute.])
+   AC_DEFINE_UNQUOTED([ION_ARM_TGT_PMULL], [$ion_cv_arm_pmull_tgt],
+    [Target attribute string selecting the AArch64 PMULL/crypto extension.])])
+
+AC_CHECK_HEADERS([sys/auxv.h asm/hwcap.h sys/sysctl.h])
+AC_CHECK_FUNCS([getauxval sysctlbyname])
+
 #Write AM_* flag variables
 AC_SUBST([AM_LDFLAGS],"$AM_LDFLAGS")
 AC_SUBST([AM_CPPFLAGS])
 AC_SUBST([AM_CFLAGS],"$AM_CFLAGS")
 AC_SUBST([AM_LIBTOOLFLAGS],"$AM_LIBTOOLFLAGS")
+AC_SUBST([BP_PKG_REQUIRES_PRIVATE])
+AC_SUBST([BP_PKG_LIBS_PRIVATE])
 AC_SUBST([PKG_CONFIG_CFLAGS])
 AC_SUBST([CRYPTO_LIBS],"$CRYPTO_LIBS")
 AM_CONDITIONAL([LINUX_BUILD], [test "x$PLATFORM" = "xlinux"])
@@ -1271,17 +1400,7 @@ AC_CONFIG_FILES([Makefile])
 AC_CONFIG_FILES([ion.pc])
 
 dnl ===============================================================
-dnl  Guard: create empty stubs so depfiles never fail
-dnl ===============================================================
-AC_CONFIG_COMMANDS_PRE([
-  AS_MKDIR_P([tests])
-  : > tests/testrules.mk      dnl portable “touch” 0-byte file
-  : > pstrules.mk
-  : > man-lists.mk
-])
-
-dnl ===============================================================
-dnl  Autogenerate explicit man‑page rules (ISO‑C, no GNU % rules)
+dnl  Autogenerate explicit man‑page rules (no GNU % rules)
 dnl ===============================================================
 
 dnl ---- helper macro --------------------------------------------
@@ -1306,42 +1425,11 @@ ADD_PODMAN(bss)
 ADD_PODMAN(dtpc)
 ADD_PODMAN(restart)
 
-
-
-
-dnl ===============================================================
-dnl  Autogenerate explicit test-<set> rules
-dnl ===============================================================
-AC_CONFIG_COMMANDS([tests/testrules.mk],[
-  AS_MKDIR_P([tests])                       dnl ← create dir
-  $srcdir/generate-test-rules.sh "$srcdir/tests" > tests/testrules.mk
-],[srcdir=$srcdir])
-
-dnl ===============================================================
-dnl  Autogenerate explicit PS conversion rules
-dnl ===============================================================
-AC_CONFIG_COMMANDS([pstrules.mk],[
-  :                                           dnl (in top dir already)
-  $srcdir/generate-ps-rules.sh "$srcdir" > pstrules.mk
-],[srcdir=$srcdir])
-
-dnl ===============================================================
-dnl  Autogenerate static man-page lists
-dnl ===============================================================
-AC_CONFIG_COMMANDS([man-lists.mk],[
-  AS_MKDIR_P([$builddir])                   dnl ← “build” dir for out-of-tree
-  "$srcdir/generate-man-lists.sh" "$srcdir" "$builddir"
-],[srcdir=$srcdir builddir=$PWD])
-
-
 dnl ===============================================================
 dnl  Ensure required included *.mk files exist (POSIX make needs them)
 dnl ===============================================================
 AC_CONFIG_COMMANDS([podman-stubs], [
   for f in \
-    pstrules.mk \
-    man-lists.mk \
-    tests/testrules.mk \
     ici/doc/podman.mk ltp/doc/podman.mk dgr/doc/podman.mk \
     nm/doc/podman.mk bpv7/doc/podman.mk tc/doc/podman.mk \
     ams/doc/podman.mk cfdp/doc/podman.mk bss/doc/podman.mk \
@@ -1354,12 +1442,9 @@ dnl ===============================================================
 dnl  Configuration Summary
 dnl ===============================================================
 
-# Set native BPSec status based on ENABLE_BSL
-if test "x$ENABLE_BSL" = "xyes"; then
-  NATIVE_BPSEC_STATUS="no"
-else
-  NATIVE_BPSEC_STATUS="yes (default)"
-fi
+AS_IF([test "x$using_bsl" = "xyes"],
+  [native_bpsec_status="no"],
+  [native_bpsec_status="yes (default)"])
 
 AC_MSG_NOTICE([
 ========================================================================
@@ -1369,12 +1454,13 @@ ION Configuration Summary
   Bundle Protocol Version: BPv7
 
   BPSec Implementation:
-    BSL (Bundle Protocol Security Library):  ${ENABLE_BSL:-no}
-    Native ION BPSec:                        ${NATIVE_BPSEC_STATUS}
+    BSL (Bundle Protocol Security Library):  ${using_bsl:-no}
+    Native ION BPSec:                        ${native_bpsec_status}
 
   Optional Convergence Layers:
     DGR (Datagram Retransmission):           ${enable_dgr:-no}
     IMC (Interplanetary Multicast):          ${enable_imc:-no}
+    TCPCLv4 (RFC 9174):                      ${enable_tcpclv4:-no}
 
   Optional Protocols:
     DTPC (Delay Tolerant Payload Conditioning): ${enable_dtpc:-no}
@@ -1383,7 +1469,7 @@ ION Configuration Summary
   Security:
     Crypto Library:                          ${CRYPTO_MBEDTLS:-no (NULL suites)}
 
-  To enable BSL:    ./configure --enable-bsl
+  To enable BSL:    ./configure --with-bsl
   To disable DGR:   ./configure --disable-dgr
   To disable DTPC:  ./configure --disable-dtpc
   To disable TC:    ./configure --disable-tc

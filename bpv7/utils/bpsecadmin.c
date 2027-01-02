@@ -137,8 +137,8 @@ static void	printSyntaxError(int lineNbr)
 {
 	char	buffer[80];
 
-	isprintf(buffer, sizeof(buffer), "Syntax error at line %d of \
-		bpsecadmin.c", lineNbr);
+	isprintf(buffer, sizeof(buffer), "Syntax error at line %d of "
+		"bpsecadmin.c", lineNbr);
 	bpsec_admin_printText(buffer);
 }
 #endif
@@ -3202,7 +3202,7 @@ the program.");
 	else  /*	Scripted.	*/
 	{
 
-		cmdFile = iopen(cmdFileName, O_RDONLY, 0777);
+		cmdFile = open(cmdFileName, O_RDONLY, 0777);
 		if (cmdFile < 0)
 		{
 			PERROR("Can't open command file");

@@ -9,6 +9,11 @@ text lines or interactively at B<bpadmin>'s command prompt (:).  Commands
 are interpreted line-by-line, with exactly one command per line.  The formats
 and effects of the Bundle Protocol management commands are described below.
 
+I<Note:> For specialized routing scenarios, such as bridging IPv4 and IPv6
+networks using TCPCLA, asymmetric duct configuration is required to prevent
+connection conflicts. See the TCP BRIDGING AND ASYMMETRICAL LINKS section
+below for details.
+
 =head1 GENERAL COMMANDS
 
 =over 4
@@ -88,6 +93,30 @@ for any bundle sourced at a node that lacks a synchronized clock (such that
 the creation time in the ID of every locally sourced bundle is always zero).
 The default value is -1, i.e., unlimited.
 
+=item B<m disable-fragmentation> { 0 | 1 }
+
+The B<manage fragmentation> command.  When set to 1, this node performs no
+Bundle Protocol fragmentation: neither the bundles it sources nor the
+in-transit bundles it forwards are ever fragmented, regardless of whether a
+given bundle's "bundle must not be fragmented" flag is set.  A bundle that is
+too large for an outduct (or for the residual volume of a contact) is
+reforwarded and, failing an alternative, sent to limbo rather than being
+split.  Reassembly of fragments arriving from other nodes is unaffected, and
+so is BIBE segmentation, which is a separate mechanism.  The default value is
+0 (fragmentation permitted).  The setting takes effect at runtime, without a
+node restart, and persists across restarts.
+
+=item B<m source-nofragment> { 0 | 1 }
+
+The B<manage source fragmentation policy> command.  When set to 1, every
+bundle sourced at this node is marked "bundle must not be fragmented", so that
+no node along the delivery path fragments it.  Whereas
+B<m disable-fragmentation> governs only the fragmentation this node itself
+performs, this command stamps the do-not-fragment flag into the bundle,
+carrying the policy end to end.  The two commands are independent and may be
+used separately or together.  The default value is 0 (locally sourced bundles
+are fragmentable unless the sending application requests otherwise).
+
 =item B<m custodymode> { none | bibe | orangebook }
 
 The B<manage custody mode> command.  This command sets the custody transfer
@@ -162,6 +191,66 @@ preventing a status report from triggering another status report.
 
 This command requires B<m custodymode orangebook> to be effective for
 compressed reporting.
+
+=item B<m adminauth> { trust | require | allow I<EID> | deny I<EID> }
+
+The B<manage administrative-record authentication> command.  This command
+controls whether the local node acts on a received administrative record
+according to the record's origin.  The records in scope are the bundle
+protocol agent's own action-bearing records: compressed custody signals
+(CCS), reporting signals (CRS) and traditional status reports, and
+contact-discovery (saga) messages.  Such a record can drive local state --
+a custody signal can release a bundle held under custody, and a saga
+message rewrites the contact plan -- yet the bundle protocol agent cannot
+prove the record's origin unless BPSec protects the bundle, so this policy
+binds the record to a trusted source before acting on it.  The modes are:
+
+B<trust>          Act on every administrative record regardless of its
+                  source.  This is the default.
+
+B<require>        Act on an administrative record only when both its
+                  primary block and its payload block are verified by
+                  BPSec: the primary block by a Block Integrity Block
+                  (BIB), the payload block by a BIB or a Block
+                  Confidentiality Block (BCB).  Any other record is
+                  ignored.
+
+B<allow> I<EID>   Authorize source endpoint ID I<EID> to send
+                  administrative records.  Adding any specific EID other
+                  than the "any" sentinel drops "any" and moves the node
+                  from B<trust> into node-state-with-allowlist mode (below).
+
+B<deny> I<EID>    Remove I<EID> from the authorization list.  Use
+                  B<m adminauth deny any> to drop the "any" sentinel
+                  without naming a source, entering
+                  node-state-with-allowlist mode with an empty allowlist.
+
+In node-state-with-allowlist mode -- reached whenever the allowlist holds
+specific EIDs rather than the "any" sentinel -- the node acts on an
+administrative record only when its source is the peer the node expects
+that record from, or is on the allowlist.  The expected peer is
+record-specific: for a custody signal it is the exact next custodian to
+which the node handed the bundle's custody; for a saga message it is a
+contact-plan neighbor.  Any other record is ignored.
+
+The allowlist is consulted live, so B<allow> and B<deny> take effect at
+once.  The B<require> setting, by contrast, is read from the BP database
+when each ION daemon starts and is cached for the life of that process, so
+set B<m adminauth require> in the B<.bprc> before the B<s> (start) command;
+changing it on a running node does not take effect until the node is
+restarted.
+
+The default is B<trust>, so an existing deployment is unaffected until an
+operator opts into a stricter mode.
+
+Note: a node whose BP database was initialized by an earlier ION release
+retains its previously configured authorization list across upgrade; only
+newly initialized nodes start with the B<trust> ("any") default.
+
+This command governs the bundle protocol agent's own administrative
+records only.  Actions and responses at the application layer -- CFDP,
+DTPC, and other services above the bundle protocol agent -- are not vetted
+here and are expected to perform their own authentication.
 
 =item B<m cbraggr> I<crs_limit> I<ccs_limit> I<timeout_seconds>
 
@@ -484,6 +573,13 @@ sourced and sent.  A block that an extension has suppressed for the
 transmission in progress is declined in the same way, since a security
 operation over a block that will not be in the transmitted bundle could not be
 verified by the receiving node.
+
+A rule at B<appin> that sources a BIB over the primary block creates that
+primary block without a CRC, as RFC 9173 requires.  Accept such a BIB only at
+the bundle's destination and verify it at nodes in between.  A node in
+between that accepts the BIB removes it, and because the primary block must
+not change it cannot add a CRC back; the bundle then travels on with a primary
+block that has neither a CRC nor a BIB, which RFC 9171 forbids.
 
 =item B<x>
 
@@ -894,6 +990,45 @@ transmitting bundles to the node[s] to which it is currently assigned.
 
 =back
 
+=head1 TCP BRIDGING AND ASYMMETRICAL LINKS
+
+While standard ION-to-ION connections typically use symmetric outducts and
+inducts, attempting to configure competing parallel TCP connections will
+result in failures in two specific scenarios:
+
+1. Bridging cross-protocol networks (e.g., IPv4 to IPv6) where TCPCLA cannot
+   support running parallel, competing TCP inducts.
+2. Interoperating with strict single-stream DTN implementations that actively
+   reject secondary stream requests.
+
+To resolve this in both cases, you must configure the linked nodes
+asymmetrically so that ION dynamically reuses a single established TCP
+connection rather than attempting to open a secondary stream:
+
+=over 4
+
+=item *
+B<The Active Connector Node:> Configure the outduct pointing to the
+passive node. Crucially, do not configure an induct for the passive node's
+protocol.
+
+=item *
+B<The Passive Listener Node:> Configure only the induct to accept the
+incoming connection. Omit both the outduct and the planduct for this connection
+entirely.
+
+=back
+
+By omitting the outduct and planduct on the passive node, ION acts as a passive
+listener and dynamically utilizes the incoming connection initiated by the
+active node for bidirectional traffic.
+
+I<Startup Sequence Note:> In pure ION-to-ION networks, nodes will typically
+recover and establish this asymmetrical connection dynamically regardless of
+startup order. However, when interoperating with other DTN implementations that
+enforce strict server/client roles, the passive listener node must generally
+be started before the active connecting node.
+
 =head1 EXAMPLES
 
 =over 4
@@ -911,6 +1046,27 @@ set automatically.
 =item r 'ipnadmin flyby.ipnrc'
 
 Runs the administrative program I<ipnadmin> from within I<bpadmin>.
+
+=item Bridging IPv6 to an IPv4 Node
+
+To bridge an IPv6 link to an IPv4-only node without causing TCPCLA conflicts,
+configure the active bridge node with an IPv4 outduct but no IPv4 induct:
+
+  # On the Active IPv6/IPv4 Bridge Node
+  # Note that the IPv6 induct is present, but the IPv4 induct is omitted.
+  a induct tcp [::]:4556 tcpcli
+  a outduct tcp [fd00:5440::1]:4556 ''
+  a outduct tcp 10.0.100.2:4557 ''
+  a plan ipn:100.0
+  a planduct ipn:100.0 tcp 10.0.100.2:4557
+
+Configure the passive IPv4 node with an IPv4 induct, but completely omit the
+outduct and planduct back to the bridge:
+
+  # On the Passive IPv4 Node
+  a induct tcp 10.0.100.2:4557 tcpcli
+  a plan ipn:40.0
+  # No planduct or outduct configured here
 
 =back
 

@@ -57,6 +57,11 @@ on:
         required: false
         type: boolean
         default: true
+      with_bsl:
+        description: "Compile ION with BSL"
+        required: false
+        type: boolean
+        default: false
     outputs:
       status:
         description: "Solaris test status"
@@ -104,10 +109,15 @@ on:
         required: false
         type: string
         default: ""
+      with_bsl:
+        description: "Compile ION with BSL"
+        required: false
+        type: boolean
+        default: false
 
 env:
   VM_WORK_DIR: /var/tmp/ion-gh-workspace
-  PYTHON_VERSION: "3.11.15"
+  VENV_BIN_DIR: /home/runner/.venv/bin
 
 jobs:
   generate-matrix:
@@ -127,7 +137,7 @@ jobs:
 
       - name: Calculate Source Hash
         id: calculate-hash
-        run: echo "hash=${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am', 'build-bsl-for-ion.sh') }}" >> $GITHUB_OUTPUT
+        run: echo "hash=${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am') }}" >> $GITHUB_OUTPUT
 
       - name: Generate test distribution matrix
         id: generate
@@ -136,6 +146,7 @@ jobs:
           tests_to_run: ${{ inputs.tests_to_run }}
           num_runners: ${{ inputs.num_runners }}
           is_solaris: "true"
+          enable_bsl: ${{ inputs.with_bsl }}
 
   build-ion:
     needs: [validate-vms, generate-matrix]
@@ -149,9 +160,9 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ion-build-solaris.tar.gz
-          key: solaris-build-${{ needs.generate-matrix.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: solaris-build-${{ needs.generate-matrix.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            solaris-build-${{ needs.generate-matrix.outputs.src_hash }}-
+            solaris-build-${{ needs.generate-matrix.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-
 
       - name: Setup Solaris SSH Configuration
         if: ${{ steps.cache-build-restore.outputs.cache-matched-key == '' }}
@@ -188,7 +199,7 @@ jobs:
         if: ${{ steps.cache-build-restore.outputs.cache-matched-key == '' }}
         run: |
           cd .github/ansible
-          /home/runner/.pyenv/versions/${{ env.PYTHON_VERSION }}/bin/ansible-playbook copy-code.yml \
+          ${{ env.VENV_BIN_DIR }}/ansible-playbook copy-code.yml \
             -i "$VM_IP," \
             -e "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
             -e "VM_WORK_DIR=${{ env.VM_WORK_DIR }}" \
@@ -202,7 +213,7 @@ jobs:
             export MAKE_CMD=gmake
 
             cd ${{ env.VM_WORK_DIR }}/ion-ios-dev
-            sh .github/scripts/compile-and-buildcheck.sh
+            sh .github/scripts/compile-and-buildcheck.sh${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && ' --bsl' || '' }}
           ' > compile-and-buildcheck.log 2> >(tee -a compile-and-buildcheck.log >&2)
 
           BUILD_STATUS=$?
@@ -217,7 +228,7 @@ jobs:
         env:
           ANSIBLE_CONFIG: .github/ansible/ansible.cfg
         run: |
-          /home/runner/.pyenv/versions/${{ env.PYTHON_VERSION }}/bin/ansible-playbook -i "$VM_IP," .github/ansible/process-artifact.yml \
+          ${{ env.VENV_BIN_DIR }}/ansible-playbook -i "$VM_IP," .github/ansible/process-artifact.yml \
             -e "run_id=${{ github.run_id }}"
 
       - name: Format artifact for caching
@@ -229,7 +240,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: ion-build-solaris.tar.gz
-          key: solaris-build-${{ needs.generate-matrix.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: solaris-build-${{ needs.generate-matrix.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Restore run-specific artifact from cache
         if: ${{ steps.cache-build-restore.outputs.cache-matched-key != '' }}
@@ -336,7 +347,7 @@ jobs:
         run: |
           cd .github/ansible
 
-          /home/runner/.pyenv/versions/${{ env.PYTHON_VERSION }}/bin/ansible-playbook create-zones-parallel.yml \
+          ${{ env.VENV_BIN_DIR }}/ansible-playbook create-zones-parallel.yml \
             -i "${{ matrix.vm }}," \
             -e "@zones_matrix.json" \
             -v
@@ -370,7 +381,7 @@ jobs:
 
       - name: Overlay fresh test scripts over cached binaries
         run: |
-          /home/runner/.pyenv/versions/${{ env.PYTHON_VERSION }}/bin/ansible-playbook \
+          ${{ env.VENV_BIN_DIR }}/ansible-playbook \
             .github/ansible/overlay-fresh-tests.yml \
             -e "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
             -e "ARTIFACT_PATH=$GITHUB_WORKSPACE/artifacts/ion-build-${{ github.run_id }}.tar.gz" \
@@ -378,14 +389,14 @@ jobs:
             -v
 
       - name: Copy artifact to VM
-        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           timeout_seconds: 600
           max_attempts: 3
           retry_wait_seconds: 10
           command: |
             cd .github/ansible
-            /home/runner/.pyenv/versions/${{ env.PYTHON_VERSION }}/bin/ansible-playbook distribute-artifacts.yml \
+            ${{ env.VENV_BIN_DIR }}/ansible-playbook distribute-artifacts.yml \
               -i "${{ matrix.test_batch.vm_hostname }}," \
               -e "RUN_ID=${{ github.run_id }}" \
               -e "JOB_INDEX=${{ matrix.test_batch.job_index }}" \
@@ -433,14 +444,14 @@ jobs:
 
       - name: Use Ansible playbook to collect results
         if: always()
-        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60
+        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
           timeout_seconds: 300
           max_attempts: 3
           retry_wait_seconds: 10
           command: |
             cd .github/ansible
-            /home/runner/.pyenv/versions/${{ env.PYTHON_VERSION }}/bin/ansible-playbook distribute-artifacts.yml \
+            ${{ env.VENV_BIN_DIR }}/ansible-playbook distribute-artifacts.yml \
               -i "${{ matrix.test_batch.vm_hostname }}," \
               -e "RUN_ID=${{ github.run_id }}" \
               -e "JOB_INDEX=${{ matrix.test_batch.job_index }}" \
@@ -495,18 +506,21 @@ jobs:
             echo "⚠ No test result artifacts found to bundle"
           fi
 
+      - name: Check if cancelled
+        if: cancelled()
+        run: echo "SUMMARY_CANCELLED_FLAG=--is-cancelled" >> $GITHUB_ENV
+
       - name: Generate Final Summary Table and Status
         id: test-status
         continue-on-error: true
         env:
-          IS_CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
           TOTAL_BATCHES: ${{ needs.generate-matrix.outputs.count }}
         run: |
           bash .github/scripts/generate-test-summary.sh \
             --platform solaris \
             --artifact-pattern "all-artifacts/test-results-${{ github.run_id }}-batch-*" \
             --total-batches "$TOTAL_BATCHES" \
-            --is-cancelled "$IS_CANCELLED"
+            ${SUMMARY_CANCELLED_FLAG:-} \
 
       - name: Set PR status
         if: ${{ inputs.update_pr_status }}
@@ -535,7 +549,7 @@ jobs:
         # Only delete intermediate artifacts if workflow completed normally
         # Skip cleanup if workflow was cancelled or failed to preserve debugging artifacts
         if: success()
-        uses: geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118
+        uses: geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118 # v6.0.0
         with:
           name: |
             test-results-solaris-*
@@ -583,7 +597,7 @@ jobs:
         run: |
           cd .github/ansible
 
-          /home/runner/.pyenv/versions/${{ env.PYTHON_VERSION }}/bin/ansible-playbook destroy-zone.yml \
+          ${{ env.VENV_BIN_DIR }}/ansible-playbook destroy-zone.yml \
             -i "${{ matrix.vm }}," \
             -e "@destroy_vars.json" \
             -v

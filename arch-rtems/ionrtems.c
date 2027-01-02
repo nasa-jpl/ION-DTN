@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+
 /*
  *  ION runtime image initialization and driver.
  *  RTEMS 6.1 ARM64 port - uses ION Admin Public API
  */
 
+// clang-format off
 #include <bsp.h>
 #include <rtems.h>
 #include <rtems/version.h>
@@ -12,7 +16,9 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <sys/time.h>
-#include <rtems/bsd/bsd.h>
+#ifndef NO_NET
+#include <rtems/bsd/bsd.h>	/* libbsd; absent on the network-free RPU BSP */
+#endif
 #include "platform.h"
 #include "ion.h"
 #include "ionsec.h"
@@ -22,21 +28,28 @@
 #include "ion_admin.h"
 #include "ltp_admin.h"
 #include "bp_admin.h"
+#include "ipnfw.h"		/* ipnInit, ipn_setOvrd (routing override) */
 #include "ltpnm.h"
 #include "cfdp.h"
 #include "cfdpP.h"
 #include "bputa.h"
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #ifdef ENABLE_AMS
 #include <pthread.h>
 #include "ams.h"
 #endif
+#ifdef NO_NET
+#include <pthread.h>		/* throughput receiver runs in its own task */
+#endif
+// clang-format on
 
 #define ION_NODE_NBR	  ((uvast) 19)
 #define LTP_ENGINE_STR	  "19"		   /* must match ION_NODE_NBR */
 #define TEST_ENDPOINT_LTP 1
 #define TEST_ENDPOINT_TCP 2
+#define TEST_ENDPOINT_EPP 1
 #define TEST_LTP_DUCT	  "127.0.0.1:1113" /* udplsi / udplso */
 #define TEST_TCP_DUCT	  "127.0.0.1:4556" /* tcpcli / tcpclo */
 
@@ -206,6 +219,7 @@ static void printRuntimeMemory(const char *checkpoint)
 	}
 }
 
+#ifndef NO_NET
 static void	initNetwork()
 {
 	rtems_status_code sc;
@@ -234,6 +248,7 @@ static void	initNetwork()
 
 	puts("Network initialization complete (loopback interface ready).");
 }
+#endif /* !NO_NET */
 
 static void	initClock()
 {
@@ -263,6 +278,7 @@ static void	initClock()
 	puts("System clock initialized to November 7, 2025.");
 }
 
+#ifndef NO_NET
 static int	startDTN()
 {
 	uvast		nodenbr = ION_NODE_NBR;
@@ -588,6 +604,7 @@ static void	printLtpSpanStats()
 		spanStats.outputCompleteCount);
 	puts(buffer);
 }
+#endif /* !NO_NET */
 
 static void testLoopback(const char *label, const char *payload,
 		unsigned int sinkEp)
@@ -617,6 +634,7 @@ static void testLoopback(const char *label, const char *payload,
 	puts(buf);
 }
 
+#ifndef NO_NET
 #define CFDP_SRC_PATH "/cfdp_src.dat"
 #define CFDP_DST_PATH "/cfdp_dst.dat"
 #define CFDP_PAYLOAD  "Hello, world via CFDP."
@@ -670,7 +688,7 @@ static int writeSourceFile(void)
 
 	puts("Opening CFDP source file...");
 	fflush(stdout);
-	fd = iopen(CFDP_SRC_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	fd = open(CFDP_SRC_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 	{
 		putSysErrmsg("Can't create CFDP source file", CFDP_SRC_PATH);
@@ -698,7 +716,7 @@ static int verifyDestFile(void)
 	char buf[64];
 	int  got;
 
-	fd = iopen(CFDP_DST_PATH, O_RDONLY, 0);
+	fd = open(CFDP_DST_PATH, O_RDONLY, 0);
 	if (fd < 0)
 	{
 		return -1; /* Not delivered yet. */
@@ -1025,6 +1043,539 @@ static int	stopDTN(saddr a1, saddr a2, saddr a3, saddr a4, saddr a5,
 
 	return 0;
 }
+#endif /* !NO_NET */
+
+#ifdef NO_NET
+/*
+ * Network-free ION bring-up over the EPP convergence layer.  Mirrors the
+ * networked startDTN() but drops LTP/UDP: bundles addressed to this node
+ * egress through the statically-linked EPP outduct (eppclo), loop through the
+ * in-image loopback provider, and return via the EPP induct (eppcli).  This is
+ * the single-image analog of tests/loopback-epp (duct name "loopback", egress
+ * plan for the local node).
+ *
+ * VERIFY on first build/run (no toolchain here): the loopback provider talks to
+ * itself through /tmp/epp_loopback_fifo, so it needs IMFS FIFO support
+ * (CONFIGURE_MAXIMUM_FIFOS, below) and a writable /tmp.  In the LWT image
+ * eppcli and eppclo are threads in one process (not two processes as in the
+ * POSIX test), so they share the provider's file descriptors and the process
+ * SIGTERM disposition; that matters only at shutdown, not for a single bundle.
+ */
+/*	Throughput test endpoints.  The egress test (testThroughput) turns on
+ *	the provider's bit-bucket mode, so each bundle forwarded out the EPP or
+ *	SPP duct is discarded at the transport instead of looping back to a
+ *	local receiver -- modeling a one-way link where the data leaves the node
+ *	and never returns to contend for the one R5 CPU.  EPP bundles self-
+ *	address (node 19, forwarded via the self-override); SPP bundles target a
+ *	separate remote node so they ride their own duct.		*/
+#define TPUT_SRC_EID	     "ipn:19.3"
+#define TPUT_EPP_DST_EID     "ipn:19.4"
+#define TPUT_SPP_REMOTE_NODE (21)
+#define TPUT_SPP_DST_EID     "ipn:21.1"
+#define TPUT_TTL	     (300)
+
+static int startDtnEpp(void)
+{
+	uvast	 nodenbr = ION_NODE_NBR;
+	int	 count;
+	time_t	 now;
+	IonParms parms;
+
+	puts("Initializing ION (NO_NET, EPP CLA)...");
+	sm_ipc_init();
+
+	/*	The loopback provider's FIFO lives under /tmp, which a fresh
+	 *	IMFS root does not provide.				*/
+	if (mkdir("/tmp", 0777) != 0 && errno != EEXIST)
+	{
+		printf("Can't create /tmp: %s\n", strerror(errno));
+	}
+
+	memset(&parms, 0, sizeof(IonParms));
+	parms.wmKey = 0;
+	/*	Heap holds bundles, ZCO and payload, so it scales with
+	 *	resident data; ionwm holds only topology/CGR state, so it
+	 *	is sized ~1/100 of the heap.				*/
+	parms.wmSize = 16000000;     /*	16 MB ionwm	*/
+	parms.wmAddress = NULL;
+	istrcpy(parms.sdrName, "ion", sizeof(parms.sdrName));
+	parms.sdrWmSize = 2000000;   /*	SDR control structs	*/
+	parms.configFlags = SDR_IN_DRAM | SDR_BOUNDED;
+	parms.heapWords = 400000000; /*	x4 = 1.6 GB heap	*/
+	parms.heapKey = SM_NO_KEY;
+	parms.logSize = 0;
+	parms.logKey = SM_NO_KEY;
+	istrcpy(parms.pathName, "/ion", sizeof(parms.pathName));
+
+	if (ionInitialize(&parms, nodenbr) < 0)
+	{
+		writeMemo("[?] ION initialization failed.");
+		return -1;
+	}
+
+	if (ionAttach() < 0)
+	{
+		writeMemo("[?] ION attach failed.");
+		return -1;
+	}
+
+	if (ion_register_node(1) < 0)
+	{
+		writeMemo("[?] Node registration failed.");
+		return -1;
+	}
+
+	if (secInitialize() < 0)
+	{
+		writeMemo("[?] Security initialization failed.");
+		return -1;
+	}
+
+	if (secAttach() < 0)
+	{
+		writeMemo("[?] Security attach failed.");
+		return -1;
+	}
+
+	puts("Starting RFX clock...");
+	if (rfx_start() < 0)
+	{
+		writeMemo("[?] RFX start failed.");
+		return -1;
+	}
+
+	count = 5;
+	while (rfx_system_is_started() == 0)
+	{
+		snooze(1);
+		count--;
+		if (count == 0)
+		{
+			writeMemo("[?] RFX start hung up, abandoned.");
+			return -1;
+		}
+	}
+
+	/*	Effectively unlimited contact rate so ION rate control does
+	 *	not cap the throughput test.				*/
+	now = time(NULL);
+	if (ion_add_contact(now + 1, now + 7200, nodenbr, nodenbr, 2000000000,
+			    1.0) < 0)
+	{
+		writeMemo("[?] Failed to add contact.");
+		return -1;
+	}
+
+	if (ion_add_range(now + 1, now + 7200, nodenbr, nodenbr, 1) < 0)
+	{
+		writeMemo("[?] Failed to add range.");
+		return -1;
+	}
+
+	puts("Initializing BP...");
+	if (bp_init() < 0)
+	{
+		writeMemo("[?] BP initialization failed.");
+		return -1;
+	}
+
+	if (bp_attach() < 0)
+	{
+		writeMemo("[?] BP attach failed.");
+		return -1;
+	}
+
+	if (add_scheme("ipn", "ipnfw", "ipnadminep") < 0)
+	{
+		writeMemo("[?] Failed to add IPN scheme.");
+		return -1;
+	}
+
+	if (add_endpoint("ipn:19.0", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add endpoint ipn:19.0.");
+		return -1;
+	}
+
+	if (add_endpoint("ipn:19.1", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add endpoint ipn:19.1.");
+		return -1;
+	}
+
+	if (add_endpoint("ipn:19.2", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add endpoint ipn:19.2.");
+		return -1;
+	}
+
+	/*	Dedicated source/sink endpoints for the throughput test; the
+	 *	others are held by lgagent and the sanity bpsink.	*/
+	if (add_endpoint("ipn:19.3", EnqueueBundle, NULL) < 0 ||
+			add_endpoint("ipn:19.4", EnqueueBundle, NULL) < 0)
+	{
+		writeMemo("[?] Failed to add throughput endpoints.");
+		return -1;
+	}
+
+	/*	EPP protocol + statically-linked loopback CLA.  The static
+	 *	eppcli needs only the duct name; eppclo still parses three
+	 *	arguments (spec, library path, SDLP channel) and ignores the
+	 *	library path under ION_STATIC_LINKAGE_NO_DLOPEN.		*/
+	if (add_protocol("epp", 0) < 0)
+	{
+		writeMemo("[?] Failed to add EPP protocol.");
+		return -1;
+	}
+
+	if (add_induct("epp", "loopback", "eppcli loopback") < 0)
+	{
+		writeMemo("[?] Failed to add EPP induct.");
+		return -1;
+	}
+
+	if (add_outduct("epp", "loopback", "eppclo loopback none 0", 0) < 0)
+	{
+		writeMemo("[?] Failed to add EPP outduct.");
+		return -1;
+	}
+
+	/*	Egress plan: bundles go out the EPP loopback duct.  In the
+	 *	functional test they return through the induct and are delivered;
+	 *	in the egress throughput test the provider's bit-bucket mode
+	 *	discards them at the transport.				*/
+	if (add_plan("ipn:19.0", 0) < 0)
+	{
+		writeMemo("[?] Failed to add plan.");
+		return -1;
+	}
+
+	if (add_planduct("ipn:19.0", "epp", "loopback") < 0)
+	{
+		writeMemo("[?] Failed to add planduct.");
+		return -1;
+	}
+
+	/*	Routing override: pin node 19 to itself as the next-hop neighbor
+	 *	so ipnfw forwards straight to the EPP egress plan and bypasses
+	 *	CGR, which has no sensible route for a node addressing itself and
+	 *	otherwise stalls the forwarder.  Wildcard data label (-1) and
+	 *	source (-1) so every bundle matches.			*/
+	{
+		/*	ipnfw initializes the ipn database at startup, but that
+		 *	is after bp_start below; initialize it here so the
+		 *	override can be stored now (idempotent).		*/
+		if (ipnInit() < 0)
+		{
+			writeMemo("[?] Failed to initialize ipn database.");
+			return -1;
+		}
+
+		if (ipn_setOvrd((unsigned int) -1, nodenbr, (uvast) -1, nodenbr,
+				    NULL, (unsigned char) -1, 0, 0) < 0)
+		{
+			writeMemo("[?] Failed to set routing override.");
+			return -1;
+		}
+	}
+
+	/*	SPP egress path (output only; no induct).  A separate remote node
+	 *	and plan keep SPP bundles on their own duct, distinct from the EPP
+	 *	self-loop above, so the egress test can exercise the SPP provider's
+	 *	bit-bucket mode independently.				*/
+	if (ion_add_contact(now + 1, now + 7200, nodenbr, TPUT_SPP_REMOTE_NODE,
+			    2000000000, 1.0) < 0 ||
+			ion_add_range(now + 1, now + 7200, nodenbr,
+					TPUT_SPP_REMOTE_NODE, 1) < 0)
+	{
+		writeMemo("[?] Failed to add SPP contact/range.");
+		return -1;
+	}
+
+	if (add_protocol("spp", 0) < 0)
+	{
+		writeMemo("[?] Failed to add SPP protocol.");
+		return -1;
+	}
+
+	/*	startOutduct appends the duct name to the CLO command, so the SPP
+	 *	config must be an explicit 3rd argument (apid,seq,type,sechdr);
+	 *	the appended name lands in a 4th slot sppclo ignores.		*/
+	if (add_outduct("spp", "loopback", "sppclo loopback none 123,0,0,0", 0) <
+			0)
+	{
+		writeMemo("[?] Failed to add SPP outduct.");
+		return -1;
+	}
+
+	if (add_plan("ipn:21.0", 0) < 0 ||
+			add_planduct("ipn:21.0", "spp", "loopback") < 0)
+	{
+		writeMemo("[?] Failed to add SPP plan.");
+		return -1;
+	}
+
+	puts("Starting BP...");
+	if (bp_start() < 0)
+	{
+		writeMemo("[?] BP start failed.");
+		return -1;
+	}
+
+	count = 5;
+	while (bp_agent_is_started() == 0)
+	{
+		snooze(1);
+		count--;
+		if (count == 0)
+		{
+			writeMemo("[?] BP start hung up, abandoned.");
+			return -1;
+		}
+	}
+
+	pseudoshell("lgagent ipn:19.2");
+	snooze(1);
+
+	puts("ION startup complete (NO_NET, EPP loopback).");
+	return 0;
+}
+
+static unsigned long getUsecTimestamp(void)
+{
+	struct timeval tv;
+
+	getCurrentTime(&tv);
+	return ((tv.tv_sec * 1000000) + tv.tv_usec);
+}
+
+/*
+ * Bundle-protocol egress throughput test.  Streams bundles whose destination
+ * is forwarded out a convergence-layer duct whose provider is in bit-bucket
+ * mode, so each bundle is discarded at the transport -- modeling data that
+ * leaves the node one way.  This measures the egress path (bp_send -> ipnfw ->
+ * outduct -> provider) without a local receiver competing for the single R5
+ * CPU, which otherwise dominates a self-addressed loopback.  Each bundle
+ * carries a fresh heap-resident ZCO (freed when the bundle's ZCO is destroyed);
+ * the ZCO attendant provides backpressure.  Injection is optionally paced to a
+ * target bit rate.  Runs once per convergence layer (EPP, then SPP).
+ */
+
+extern void	     epp_provider_sink_enable(void);
+extern void	     epp_provider_sink_reset(void);
+extern unsigned long epp_provider_sink_packets(void);
+extern unsigned long epp_provider_sink_elapsed_us(void);
+extern void	     spp_provider_sink_enable(void);
+extern void	     spp_provider_sink_reset(void);
+extern unsigned long spp_provider_sink_packets(void);
+extern unsigned long spp_provider_sink_elapsed_us(void);
+
+typedef struct
+{
+	const char *label;   /* "EPP" / "SPP"			*/
+	const char *destEid; /* forwarded out this CLA's duct		*/
+	void (*sinkReset)(void);
+	unsigned long (*sinkPackets)(void);
+	unsigned long (*sinkElapsedUs)(void);
+} TputProto;
+
+static void runThroughput(BpSAP sap, Sdr sdr, ReqAttendant *attendant,
+		const TputProto *proto, int aduLength, int count, int rateBps)
+{
+	SdrObject      srcObj;
+	SdrObject      zco;
+	int	       i;
+	int	       guard;
+	double	       sentBytes = 0.0;
+	double	       txSeconds;
+	double	       egressSeconds;
+	double	       bundleUsec;
+	struct timeval t0;
+	struct timeval t1;
+	unsigned long  startUsec;
+	unsigned long  egressUsec;
+	unsigned long expected = (unsigned long) count + 1; /* pilot + payload */
+	char line[192];
+
+	proto->sinkReset();
+
+	bundleUsec = (rateBps > 0) ?
+			((double) aduLength * 8.0 * 1000000.0 / (double) rateBps) :
+			0.0;
+	getCurrentTime(&t0);
+	startUsec = getUsecTimestamp();
+
+	for (i = 0; i <= count; i++) /* i == 0 is the pilot	*/
+	{
+		if (sdr_begin_xn(sdr) == 0)
+		{
+			break;
+		}
+
+		srcObj = sdr_malloc(sdr, aduLength);
+		if (sdr_end_xn(sdr) < 0 || srcObj == 0)
+		{
+			writeMemo("[?] tput can't allocate source.");
+			break;
+		}
+
+		zco = ionCreateZco(ZcoSdrSource, srcObj, 0, aduLength,
+				BP_STD_PRIORITY, 0, ZcoOutbound, attendant);
+		if (zco == 0 || zco == (SdrObject) ERROR)
+		{
+			if (sdr_begin_xn(sdr))
+			{
+				sdr_free(sdr, srcObj);
+				oK(sdr_end_xn(sdr));
+			}
+
+			writeMemo("[?] tput can't create ZCO.");
+			break;
+		}
+
+		if (bp_send(sap, (char *) proto->destEid, NULL, TPUT_TTL,
+				    BP_STD_PRIORITY, NoCustodyRequested, 0, 0,
+				    NULL, zco, NULL) < 1)
+		{
+			if (sdr_begin_xn(sdr))
+			{
+				zco_destroy(sdr, zco);
+				oK(sdr_end_xn(sdr));
+			}
+
+			writeMemo("[?] tput bp_send failed.");
+			break;
+		}
+
+		/*	Count every bundle, pilot included, so the byte total
+		 *	matches the timed interval (which starts before the
+		 *	pilot) and the egress packet count.			*/
+		sentBytes += aduLength;
+
+		if (bundleUsec > 0.0) /* smooth pacing		*/
+		{
+			double target = (double) (i + 1) * bundleUsec;
+			double elapsed = (double) (getUsecTimestamp() - startUsec);
+
+			if (target > elapsed)
+			{
+				microsnooze((unsigned int) (target - elapsed));
+			}
+		}
+	}
+
+	getCurrentTime(&t1);
+	txSeconds = (t1.tv_sec - t0.tv_sec) +
+			(t1.tv_usec - t0.tv_usec) / 1000000.0;
+
+	/*	Wait for the outduct to transmit every bundle out of the node.
+	 *	The provider times the egress interval itself, so this poll only
+	 *	bounds completion; it does not set the reported time.		*/
+	for (guard = 6000; proto->sinkPackets() < expected && guard > 0; guard--)
+	{
+		microsnooze(10000); /* 10 ms, up to 60 s	*/
+	}
+
+	if (proto->sinkPackets() < expected)
+	{
+		writeMemo("[?] tput egress poll timed out; run incomplete.");
+	}
+
+	egressUsec = proto->sinkElapsedUs();
+	egressSeconds = (double) egressUsec / 1000000.0;
+
+	/*	Egress rate: payload bytes from first send to last transmit.	*/
+	isprintf(line, sizeof line,
+			"[tput] %s adu=%d count=%d rate=%s | "
+			"ingest %.1f Mbps | egress %.1f Mbps (%.2fs) | "
+			"sent %d/%d",
+			proto->label, aduLength, count,
+			(rateBps > 0 ? itoa(rateBps) : "max"),
+			(txSeconds > 0.0 ? sentBytes * 8.0 / txSeconds / 1000000.0 :
+					   0.0),
+			(egressUsec > 0 ? sentBytes * 8.0 / (double) egressUsec :
+					  0.0),
+			egressSeconds, (int) proto->sinkPackets(),
+			(int) expected);
+	puts(line);
+}
+
+static void testThroughput(void)
+{
+	static const struct
+	{
+		int adu;
+		int count;
+		int rate;
+	} eppRuns[] = {
+		{ 1024, 500, 0 }, { 65536, 40, 0 }, { 262144, 10, 0 },
+		{ 1000000, 4, 0 }, { 65536, 20, 200000 }, /* paced to 0.2 Mbps	*/
+	};
+	/*	SPP frames are capped at SPPCLA_BUFSZ (64 KB), so its ADUs stay
+	 *	well below that.					*/
+	static const struct
+	{
+		int adu;
+		int count;
+		int rate;
+	} sppRuns[] = {
+		{ 1024, 500, 0 }, { 16384, 100, 0 }, { 60000, 30, 0 },
+		{ 16384, 20, 200000 }, /* paced to 0.2 Mbps	*/
+	};
+	static const TputProto epp = { "EPP", TPUT_EPP_DST_EID,
+		epp_provider_sink_reset, epp_provider_sink_packets,
+		epp_provider_sink_elapsed_us };
+	static const TputProto spp = { "SPP", TPUT_SPP_DST_EID,
+		spp_provider_sink_reset, spp_provider_sink_packets,
+		spp_provider_sink_elapsed_us };
+	int		       k;
+	BpSAP		       sap;
+	Sdr		       sdr;
+	ReqAttendant	       attendant;
+
+	/*	Sender attaches, opens its endpoint and starts the ZCO
+	 *	attendant once; the same sender drives both convergence layers.	*/
+	if (bp_attach() < 0 || bp_open(TPUT_SRC_EID, &sap) < 0)
+	{
+		writeMemo("[?] tput sender setup failed.");
+		return;
+	}
+
+	sdr = bp_get_sdr();
+	if (ionStartAttendant(&attendant) < 0)
+	{
+		writeMemo("[?] tput can't start attendant.");
+		bp_close(sap);
+		return;
+	}
+
+	/*	Bit-bucket both egress paths so the test measures ION's transmit
+	 *	rate alone (data leaves the node), with no local receiver.	*/
+	epp_provider_sink_enable();
+	spp_provider_sink_enable();
+
+	puts("=== EPP egress throughput test (bit-bucket provider) ===");
+	for (k = 0; k < (int) (sizeof eppRuns / sizeof eppRuns[0]); k++)
+	{
+		runThroughput(sap, sdr, &attendant, &epp, eppRuns[k].adu,
+				eppRuns[k].count, eppRuns[k].rate);
+		snooze(1); /* let the pipeline quiesce	*/
+	}
+
+	puts("=== SPP egress throughput test (bit-bucket provider) ===");
+	for (k = 0; k < (int) (sizeof sppRuns / sizeof sppRuns[0]); k++)
+	{
+		runThroughput(sap, sdr, &attendant, &spp, sppRuns[k].adu,
+				sppRuns[k].count, sppRuns[k].rate);
+		snooze(1); /* let the pipeline quiesce	*/
+	}
+
+	puts("=== throughput test ended ===");
+
+	ionStopAttendant(&attendant);
+	bp_close(sap);
+}
+#endif /* NO_NET */
 
 rtems_task	Init(rtems_task_argument ignored)
 {
@@ -1036,6 +1587,7 @@ rtems_task	Init(rtems_task_argument ignored)
 	/* Initialize system clock to prevent timestamp corruption */
 	initClock();
 
+#ifndef NO_NET
 	/* Initialize BSD networking stack for UDP support */
 	initNetwork();
 
@@ -1091,6 +1643,58 @@ rtems_task	Init(rtems_task_argument ignored)
 	oK(stopDTN(0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 	puts("ION stopped successfully.");
 	exit(0);
+#else  /* NO_NET */
+	/*
+	 * Network-free build (Cortex-R5 RPU, or any LWT target without
+	 * rtems-libbsd).  ION's IP convergence layers are compiled out; bundles
+	 * move over the statically-linked EPP CLA through the in-image loopback
+	 * provider -- the single-image analog of tests/loopback-epp.
+	 */
+	puts("NO_NET build: IP convergence layers excluded; bundles move over EPP.");
+
+	if (startDtnEpp() < 0)
+	{
+		writeMemo("[?] Can't start ION over EPP.");
+		exit(1);
+	}
+
+	printRuntimeMemory("after ION init");
+
+	testLoopback("EPP", "Hello, world via EPP.", TEST_ENDPOINT_EPP);
+
+	testThroughput();
+	snooze(3);
+
+	puts("Final statistics check:");
+	pseudoshell("bpstats");
+	snooze(1);
+
+	puts("Stopping ION...");
+
+	/*
+	 * Stop the daemons before deleting the SDR, or rfxclock/ipnfw begin a
+	 * transaction against freed storage (sdrxn assertion).  Mirrors stopDTN
+	 * without the LTP/CFDP stages, which are not in the NO_NET build.
+	 */
+	puts("Stopping BP...");
+	bp_stop();
+	while (bp_agent_is_started())
+	{
+		snooze(1);
+	}
+
+	puts("Stopping RFX...");
+	rfx_stop();
+	while (rfx_system_is_started())
+	{
+		snooze(1);
+	}
+
+	ionTerminate(1); /* 1 = delete SDR */
+	sm_ipc_stop();
+	puts("ION stopped successfully.");
+	exit(0);
+#endif /* NO_NET */
 }
 
 /*
@@ -1148,6 +1752,7 @@ void	showUtcDelta()
 #define	CONFIGURE_UNLIMITED_OBJECTS
 #define	CONFIGURE_UNLIMITED_ALLOCATION_SIZE			32
 #define	CONFIGURE_UNIFIED_WORK_AREAS
+#define CONFIGURE_STACK_CHECKER_ENABLED
 #define	CONFIGURE_MAXIMUM_USER_EXTENSIONS			5
 
 #ifndef CONFIGURE_MICROSECONDS_PER_TICK
@@ -1165,9 +1770,20 @@ void	showUtcDelta()
  * wscript. Without AMS/DGR the values of 40/100 are sufficient for the test
  */
 #define CONFIGURE_MAXIMUM_POSIX_THREADS				128
+/*	Minimum stack for pthreads created with NULL attributes.	*/
+#define CONFIGURE_MINIMUM_POSIX_THREAD_STACK_SIZE		(128 * 1024)
 /*	POSIX mutexes and condition variables config removed in RTEMS 6	*/
 #define CONFIGURE_MAXIMUM_POSIX_SEMAPHORES			100
 #define CONFIGURE_MAXIMUM_POSIX_MESSAGE_QUEUES			10
+
+#ifdef NO_NET
+/*
+ * The EPP loopback provider (epp_loopback_provider.c) talks to itself through a
+ * named FIFO, so IMFS needs mkfifo support. RTEMS 6 replaced the old count-based
+ * CONFIGURE_MAXIMUM_FIFOS with this boolean enable.
+ */
+#define CONFIGURE_IMFS_ENABLE_MKFIFO
+#endif
 
 #define	CONFIGURE_STACK_CHECKER_ON
 #define	CONFIGURE_ZERO_WORKSPACE_AUTOMATICALLY			TRUE

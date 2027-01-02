@@ -92,6 +92,12 @@ to distribute tests based on git history.
   Use this OR context/state, not both.
 - `pr_number` (optional): PR number.
   If omitted, auto-detects from branch.
+- `sha` (optional): exact commit SHA to attach the status to.
+  Takes priority over `pr_number` and skips the PR-head lookup entirely.
+  Prefer this over `pr_number` whenever the caller already knows the
+  SHA it tested (e.g., captured early in a PR-triggered run) -- looking
+  up the PR's live head instead lets a late-finishing or superseded run
+  attach its status to a commit it never tested.
 
 **Status Payload Format:**
 
@@ -125,8 +131,10 @@ to distribute tests based on git history.
 
 **Behavior:**
 
-- Auto-detects PR if `pr_number` not provided
-- Skips gracefully if no PR found (not an error)
+- Uses `sha` directly if provided; otherwise resolves the PR's current
+  head via `pr_number` (auto-detecting `pr_number` from branch if that
+  is also omitted)
+- Skips gracefully if neither resolves to anything (not an error)
 - Sets commit status via GitHub API for each context
 
 **Used by:**
@@ -149,6 +157,44 @@ See action file for documentation.
 
 **Used by:** [`.github/workflows/ci-workflow-solaris.yml`](../workflows/ci-workflow-solaris.yml)
 (multiple jobs)
+
+---
+
+### select-random-arc-runner
+
+**Purpose:** Randomly selects a single ARC runner from all 6 available
+ARC Linux runners (Ubuntu 22/24, Oracle Linux 8/9, RHEL 8/9).
+
+**Location:** [`.github/actions/select-random-arc-runner/action.yml`](select-random-arc-runner/action.yml)
+
+**Inputs:** None.
+
+**Outputs:**
+
+- `runner`: The selected runner name (e.g., `arc-runner-set-u24`).
+
+**Behavior:**
+
+- Uses `build-runner-matrix.sh` with all 6 distribution flags enabled.
+- Pipes the JSON output through `jq -r '.[]' | shuf -n 1` for random selection.
+- Prefixes the short-name with `arc-runner-set-`.
+- Writes the result to `$GITHUB_OUTPUT`.
+
+**Example:**
+
+```yaml
+- name: Select random ARC runner
+  id: build-runners
+  uses: ./.github/actions/select-random-arc-runner
+
+- name: Show selected runner
+  run: echo "${{ steps.build-runners.outputs.runner }}"
+```
+
+**Used by:**
+
+- [`.github/workflows/ci-asan-tests.yml`](../workflows/ci-asan-tests.yml)
+  (setup job, used by build, install-and-test, and aggregate-results jobs)
 
 ---
 

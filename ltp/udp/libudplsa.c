@@ -188,7 +188,7 @@ void	*udplsa_handle_datagrams(void *parm)
 		}
 
 		fromSize = sizeof fromAddr;
-		segmentLength = irecvfrom(rtp->linkSocket, buffer, UDPLSA_BUFSZ,
+		segmentLength = recvfrom(rtp->linkSocket, buffer, UDPLSA_BUFSZ,
 				0, (struct sockaddr *) &fromAddr, &fromSize);
 		switch (segmentLength)
 		{

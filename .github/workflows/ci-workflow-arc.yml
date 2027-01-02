@@ -41,6 +41,11 @@ on:
         required: false
         type: number
         default: 7
+      with_bsl:
+        description: "Compile ION with BSL"
+        required: false
+        type: boolean
+        default: false
       runner_u22:
         description: "Enable Ubuntu 22.04 (arc-runner-set-u22)"
         required: false
@@ -83,6 +88,16 @@ on:
         required: false
         type: boolean
         default: true
+      enable_high_speed:
+        description: "Enable high-speed build configuration (--enable-high-speed)"
+        required: false
+        type: boolean
+        default: false
+      status_context_suffix:
+        description: "Suffix for the PR status context name"
+        required: false
+        type: string
+        default: ""
     outputs:
       status_payload:
         description: "Mapped PR status payload"
@@ -123,6 +138,11 @@ on:
         required: false
         type: number
         default: 7
+      with_bsl:
+        description: "Compile ION with BSL"
+        required: false
+        type: boolean
+        default: false
       runner_u22:
         description: "Enable Ubuntu 22.04 (arc-runner-set-u22)"
         required: false
@@ -160,6 +180,16 @@ on:
         required: false
         type: string
         default: ""
+      enable_high_speed:
+        description: "Enable high-speed build configuration (--enable-high-speed)"
+        required: false
+        type: boolean
+        default: false
+      status_context_suffix:
+        description: "Suffix for the PR status context name"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   setup:
@@ -178,7 +208,7 @@ jobs:
 
       - name: Calculate Source Hash
         id: calculate-hash
-        run: echo "hash=${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am', 'build-bsl-for-ion.sh') }}" >> $GITHUB_OUTPUT
+        run: echo "hash=${{ hashFiles('**/*.c', '**/*.h', 'configure.ac', 'Makefile.am') }}" >> $GITHUB_OUTPUT
 
       - name: Build Runner Matrix
         id: build-runners
@@ -193,10 +223,10 @@ jobs:
           RUNNERS=$(./.github/scripts/build-runner-matrix.sh \
           --ubuntu_22=$U22 \
           --ubuntu_24=$U24 \
-            --oracle_linux_8=$OL8 \
-            --oracle_linux_9=$OL9 \
-            --rhel_8=$RHEL8 \
-            --rhel_9=$RHEL9)
+          --oracle_linux_8=$OL8 \
+          --oracle_linux_9=$OL9 \
+          --rhel_8=$RHEL8 \
+          --rhel_9=$RHEL9)
 
           # Map short names (u22, u24, etc.) to full runner names (arc-runner-set-u22, etc.)
           FULL_RUNNERS=$(echo "$RUNNERS" | jq -c 'map("arc-runner-set-" + .)')
@@ -209,11 +239,18 @@ jobs:
           tests_to_run: ${{ inputs.tests_to_run }}
           num_runners: ${{ inputs.num_runners }}
           is_solaris: "false"
+          enable_bsl: ${{ inputs.with_bsl }}
 
       - name: Generate timestamp for artifacts
         id: generate-timestamp
+        env:
+          ENABLE_HIGH_SPEED: ${{ inputs.enable_high_speed }}
         run: |
-          TIMESTAMP=$(date +'%Y%m%d-%H%M%S')
+          SUFFIX=""
+          if [ "${ENABLE_HIGH_SPEED}" = "true" ]; then
+            SUFFIX="-high-speed"
+          fi
+          TIMESTAMP=$(date +'%Y%m%d-%H%M%S')${SUFFIX}
           echo "timestamp=$TIMESTAMP" >> $GITHUB_OUTPUT
           echo "Generated timestamp: $TIMESTAMP"
 
@@ -224,6 +261,8 @@ jobs:
       matrix:
         runner: ${{ fromJSON(needs.setup.outputs.active_runners) }}
     runs-on: ${{ matrix.runner }}
+    env:
+      BSL: ${{ inputs.with_bsl }}
 
     steps:
       - name: Checkout Code
@@ -240,17 +279,17 @@ jobs:
             !.github/
             !compile-and-buildcheck.log
             !**/*.md
-          key: ion-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ion-build-${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }}-${{ needs.setup.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ion-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-
+            ion-build-${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }}-${{ needs.setup.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-
 
       - name: Build ION and Run Buildcheck
         if: ${{ steps.cache-build-restore.outputs.cache-matched-key == '' }}
         timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '90') }}
         env:
-          EXTRA_CONFIGURE_FLAGS: "CFLAGS=-DHAVE_VALGRIND_VALGRIND_H"
+          EXTRA_CONFIGURE_FLAGS: "${{ inputs.enable_high_speed && '--enable-high-speed ' || '' }}CFLAGS=-DHAVE_VALGRIND_VALGRIND_H"
         run: |
-          ./.github/scripts/compile-and-buildcheck.sh > compile-and-buildcheck.log 2>&1 || {
+          ./.github/scripts/compile-and-buildcheck.sh${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && ' --bsl' || '' }} > compile-and-buildcheck.log 2>&1 || {
             BUILD_STATUS=$?
             echo "Build or buildcheck failed with status $BUILD_STATUS" >&2
             exit $BUILD_STATUS
@@ -275,7 +314,7 @@ jobs:
             !.github/
             !compile-and-buildcheck.log
             !**/*.md
-          key: ion-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ion-build-${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }}-${{ needs.setup.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   install-and-test:
     needs: [setup, build]
@@ -319,9 +358,9 @@ jobs:
             !.github/
             !compile-and-buildcheck.log
             !**/*.md
-          key: ion-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ion-build-${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }}-${{ needs.setup.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ion-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-
+            ion-build-${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }}-${{ needs.setup.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-
 
       - name: Restore Cached Build (Attempt 2 - Retry on failure)
         # Only run attempt 2 if attempt 1 completely failed to find a matching key
@@ -336,9 +375,15 @@ jobs:
             !.github/
             !compile-and-buildcheck.log
             !**/*.md
-          key: ion-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ion-build-${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }}-${{ needs.setup.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ion-build-${{ matrix.runner }}-${{ needs.setup.outputs.src_hash }}-
+            ion-build-${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }}-${{ needs.setup.outputs.src_hash }}-${{ (inputs.with_bsl == true || inputs.with_bsl == 'true') && 'bsl' || 'native' }}-
+
+      - name: Fail if build cache could not be restored
+        if: ${{ steps.cache-restore-1.outputs.cache-matched-key == '' && steps.cache-restore-2.outputs.cache-matched-key == '' }}
+        run: |
+          echo "::error::Could not restore the build cache for ${{ matrix.runner }}${{ inputs.enable_high_speed && '-high-speed' || '' }} (batch ${{ matrix.test_batch.batch }}); refusing to report success without running tests."
+          exit 1
 
       # Re-checkout the correct ref with clean:false: this resets all tracked
       # files (tests/, demos/, killm, ...) to this job's ref regardless of the
@@ -499,7 +544,7 @@ jobs:
         uses: actions/download-artifact@v8
         continue-on-error: true
         with:
-          pattern: "*arc-runner-set-*-${{ needs.setup.outputs.timestamp }}*"
+          pattern: "*arc-runner-set-*-${{ needs.setup.outputs.timestamp }}-batch-*"
           path: all-artifacts
           merge-multiple: true
 
@@ -518,19 +563,30 @@ jobs:
             echo "No test result artifacts found."
           fi
 
+      - name: Check if cancelled
+        if: cancelled()
+        run: echo "SUMMARY_CANCELLED_FLAG=--is-cancelled" >> $GITHUB_ENV
+
       - name: Generate test summary and PR status payload
         id: test-summary
         env:
           ACTIVE_RUNNERS: ${{ needs.setup.outputs.active_runners }}
-          IS_CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
           TOTAL_BATCHES: ${{ needs.setup.outputs.count }}
+          STATUS_CONTEXT_SUFFIX: ${{ inputs.status_context_suffix }}
+          TIMESTAMP: ${{ needs.setup.outputs.timestamp }}
         run: |
+          SUFFIX_ARGS=""
+          if [ -n "${STATUS_CONTEXT_SUFFIX:-}" ]; then
+            SUFFIX_ARGS="--status-context-suffix ${STATUS_CONTEXT_SUFFIX}"
+          fi
           ./.github/scripts/generate-test-summary.sh \
             --platform arc \
             --artifact-pattern "all-artifacts/test-results-*-batch-*" \
             --active-runners "$ACTIVE_RUNNERS" \
-            --is-cancelled "$IS_CANCELLED" \
-            --total-batches "$TOTAL_BATCHES"
+            ${SUMMARY_CANCELLED_FLAG:-} \
+            --total-batches "$TOTAL_BATCHES" \
+            --timestamp "$TIMESTAMP" \
+            $SUFFIX_ARGS
 
       - name: Set PR status per runner
         run: |
@@ -560,9 +616,9 @@ jobs:
 
       - name: Clean up ALL intermediate artifacts
         if: success()
-        uses: geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118
+        uses: geekyeggo/delete-artifact@176a747ab7e287e3ff4787bf8a148716375ca118 # v6.0.0
         with:
           name: |
-            test-results-arc-*
-            compile-and-buildcheck-log-arc-*
+            test-results-arc-*-${{ needs.setup.outputs.timestamp }}-batch-*
+            compile-and-buildcheck-log-arc-*-${{ needs.setup.outputs.timestamp }}
           failOnError: false

@@ -1,0 +1,14 @@
+# bprc for the TCPCLv4 protocol-behaviour test. Substituted by dotest.
+1
+m heapmax 262144
+a scheme ipn 'ipnfw' 'ipnadminep'
+a endpoint ipn:1.1 q
+a endpoint ipn:1.2 q
+a protocol tcpclv4
+a induct  tcpclv4 TCPDUCT 'CLICMD'
+a outduct tcpclv4 PEERDUCT ''
+# Node 2 is the synthetic peer: bundles for it egress via a tcpclv4 outduct
+# naming the port that peer.py listens on (or does not).
+a plan ipn:2.0
+a planduct ipn:2.0 tcpclv4 PEERDUCT
+s

@@ -1,32 +1,10 @@
 # Knowledge Base, Issues & Patches
 
-Last Updated: 04/08/2026
+Last Updated: 12/16/2026
 
 This is a short list of information regarding ION operation, known issues, and patches.
 
 Most of these information are likely to be found in other longer documents but it is presented here in a summarized form for easier search. Another useful document is the [ION Deployment Guide](./deployment-guide.md) which contains recommendations on configuring and running ION and performance data.
-
-- [Knowledge Base, Issues \& Patches](#knowledge-base-issues--patches)
-  - [Convergence Layer Adaptor](#convergence-layer-adaptor)
-    - [UDP CLA](#udp-cla)
-    - [LTP CLA](#ltp-cla)
-  - [Bundle Protocol](#bundle-protocol)
-    - [Routing](#routing)
-  - [Contributed Code](#contributed-code)
-  - [Docker Container](#docker-container)
-  - [ION Configuration](#ion-configuration)
-    - [Memory/Storage Allocation](#memorystorage-allocation)
-    - [Multiple ION nodes in one host](#multiple-ion-nodes-in-one-host)
-  - [SDR Issues](#sdr-issues)
-    - [Transaction Reversal](#transaction-reversal)
-    - ['Init' Process PID 1](#init-process-pid-1)
-    - [Permission Issue with named semaphore](#permission-issue-with-named-semaphore)
-    - [POSIX Named Semaphore not working properly on FreeBSD](#posix-named-semaphore-not-working-properly-on-freebsd)
-  - [Compilation](#compilation)
-    - [FreeBSD](#freebsd)
-  - [Reporting Issues](#reporting-issues)
-  - [Patches](#patches)
-  - [Security Advisories](#security-advisories)
 
 ## Convergence Layer Adaptor
 
@@ -55,6 +33,36 @@ ION handles routing based on the following general hierarchy:
 4. Routing to a neighbor if that neighbor happen to be either the `gateway` or `destination`
 5. Routing to an `exit` node
 6. Place bundle in `limbo` state awaiting either TTL expiration or rerouting
+
+### BPSec: a primary-block BIB accepted before the destination
+
+A BIB that signs the primary block should be accepted
+only at the bundle's destination.
+Nodes in between should verify it, not accept it.
+
+ION follows RFC 9173 section 3.8.1:
+the bundle's source creates a primary block that it signs
+without a CRC (CRC type 0).
+RFC 9171 section 4.3.1 allows a primary block without a CRC
+only while a BIB covers it,
+and it does not allow the primary block to change
+between creation and delivery.
+
+If a node other than the destination accepts the BIB,
+it removes the BIB and cannot add a CRC back.
+The bundle then travels on with a primary block
+that has neither a CRC nor a BIB.
+A receiver that enforces RFC 9171 discards it;
+an ION node built with native BPSec does.
+
+To avoid this, give a primary-block BIB
+an acceptor rule only at the destination,
+and use verifier rules at the nodes in between.
+BIBs and BCBs over other blocks are not affected in the same way:
+RFC 9173 sections 3.8.2 and 4.8.2 have an acceptor before the destination
+add a CRC back to the target block.
+ION does not add it back yet,
+so those blocks also travel on without a CRC.
 
 ## Contributed Code
 

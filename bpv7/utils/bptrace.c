@@ -727,9 +727,9 @@ static int	handleCrsReport(BpDelivery *dlv, unsigned char *cursor,
 
 static int run_listen_bptrace(char *listenEid)
 {
-	signal(SIGABRT, sighandler);
-	signal(SIGINT, sighandler);
-	signal(SIGTERM, sighandler);
+	isignal(SIGABRT, sighandler);
+	isignal(SIGINT, sighandler);
+	isignal(SIGTERM, sighandler);
 
 	/* Corrected allocation with sizeof(statusReport *) and calloc */
 	reports = (statusReport **)calloc(128, sizeof(statusReport *));
@@ -956,9 +956,9 @@ static int run_terminal_bptrace(char *ownEid, char *destEid, char *traceEid,
 			int ttl, char *classOfService, char *trace, char *flagString,
 			int rtt, uvast seqId)
 {
-	signal(SIGABRT, sighandler);
-	signal(SIGINT, sighandler);
-	signal(SIGTERM, sighandler);
+	isignal(SIGABRT, sighandler);
+	isignal(SIGINT, sighandler);
+	isignal(SIGTERM, sighandler);
 	reports = (statusReport **)calloc(128, sizeof(statusReport *));
 	if (reports == NULL)
 	{
@@ -1345,9 +1345,15 @@ int	main(int argc, char **argv)
 	}
 
 	/* Normal mode routing */
+	if (traceEid == NULL || ownEid == NULL)
+	{
+		return -1;
+	}
+
 	char* traceEid_num = strchr(traceEid, ':')+1;
 	char* traceEid_dot = strrchr(traceEid, '.')+1;
 	char* ownEid_num = strchr(ownEid, ':')+1;
+
 	printDBG(3, "trace id num: %s\n", traceEid_num);
 	printDBG(3, "own id num: %s\n", ownEid_num);
 	printDBG(3, "ncmp: %d\n", strncmp(traceEid_num, ownEid_num, traceEid_dot - traceEid_num));

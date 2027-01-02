@@ -134,9 +134,19 @@ payload length");
 	PUTS("\t   m primarycrc <set CRC type for locally sourced primary block, 0, 1, or 2>");
 	PUTS("\t   m payloadcrc <set CRC type for locally sourced payload block, 0, 1, or 2>");
 	PUTS("\t   m maxcount <max value of bundle ID sequence number>");
+	PUTS("\t   m disable-fragmentation { 0 | 1 }");
+	PUTS("\t   m source-nofragment { 0 | 1 }");
 	PUTS("\t   m bsl <local ipn eid> <key reg. file path name> <policy config. file pathname>");
 	PUTS("\t   m custodymode <custody transfer mode: none | bibe | orangebook>");
 	PUTS("\t   m srmode <status report mode: none | traditional | compressed | both>");
+	PUTS("\t   m adminauth <require | trust | allow <EID> | deny <EID>>");
+	PUTS("\t      trust (default): act on any admin record regardless of source.");
+	PUTS("\t      allow/deny <EID>: add/remove an authorized admin-record source;");
+	PUTS("\t      the first specific EID switches the node to accepting a record");
+	PUTS("\t      only from the peer it expects it from (a custody signal's next");
+	PUTS("\t      custodian, a saga neighbor) or an allowlisted source.");
+	PUTS("\t      require: act only on records whose primary block (BIB) and");
+	PUTS("\t      payload block (BIB or BCB) are verified (restart to apply).");
 	PUTS("\t   m cbraggr <CRS limit> <CCS limit> <timeout seconds>");
 	PUTS("\t      Aggregate limits: max bundles before sending signal (0=immediate)");
 	PUTS("\t      Timeout: max seconds to wait before sending aggregated signal");
@@ -2178,6 +2188,90 @@ static void	manageMaxcount(int tokenCount, char **tokens)
 	}
 }
 
+static int parseBooleanArg(const char *token, int *value)
+{
+	char *end;
+	long  parsed;
+
+	parsed = strtol(token, &end, 10);
+	if (*token == '\0' || *end != '\0' || (parsed != 0 && parsed != 1))
+	{
+		return -1; /* Not exactly "0" or "1". */
+	}
+
+	*value = (int) parsed;
+	return 0;
+}
+
+static void manageDisableFragmentation(int tokenCount, char **tokens)
+{
+	Sdr	  sdr = getIonsdr();
+	SdrObject bpdbObj = getBpDbObject();
+	BpVdb	 *vdb = getBpVdb();
+	BpDB	  bpdb;
+	int	  disable;
+
+	if (tokenCount != 3 || parseBooleanArg(tokens[2], &disable) < 0)
+	{
+		SYNTAX_ERROR;
+		return;
+	}
+
+	CHKVOID(sdr_begin_xn(sdr));
+	sdr_stage(sdr, (char *) &bpdb, bpdbObj, sizeof(BpDB));
+	bpdb.disableFragmentation = disable;
+	sdr_write(sdr, bpdbObj, (char *) &bpdb, sizeof(BpDB));
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't change disableFragmentation.", NULL);
+		return;
+	}
+
+	/*
+	 * Mirror into the volatile database so forwarder and CLO daemons
+	 * observe the change without a restart.
+	 */
+	if (vdb != NULL)
+	{
+		vdb->disableFragmentation = disable;
+	}
+}
+
+static void manageSourceNoFragment(int tokenCount, char **tokens)
+{
+	Sdr	  sdr = getIonsdr();
+	SdrObject bpdbObj = getBpDbObject();
+	BpVdb	 *vdb = getBpVdb();
+	BpDB	  bpdb;
+	int	  mark;
+
+	if (tokenCount != 3 || parseBooleanArg(tokens[2], &mark) < 0)
+	{
+		SYNTAX_ERROR;
+		return;
+	}
+
+	CHKVOID(sdr_begin_xn(sdr));
+	sdr_stage(sdr, (char *) &bpdb, bpdbObj, sizeof(BpDB));
+	bpdb.markSourceNoFragment = mark;
+	sdr_write(sdr, bpdbObj, (char *) &bpdb, sizeof(BpDB));
+	if (sdr_end_xn(sdr) < 0)
+	{
+		putErrmsg("Can't change markSourceNoFragment.", NULL);
+		return;
+	}
+
+	/*
+	 * Mirror into the volatile database so a bundle sourced immediately
+	 * after this command is marked correctly.
+	 */
+
+	if (vdb != NULL)
+	{
+		vdb->markSourceNoFragment = mark;
+	}
+}
+
 #if USING_BSL
 static void	manageBSL(int tokenCount, char **tokens)
 {
@@ -2314,6 +2408,87 @@ running daemons; restart the node for this change to take effect.");
 	}
 }
 
+static void	manageAdminAuth(int tokenCount, char **tokens)
+{
+	Sdr	sdr = getIonsdr();
+
+	if (tokenCount == 4)
+	{
+		if (strcmp(tokens[2], "allow") == 0)
+		{
+			if (bp_addAdminAuthEid(sdr, tokens[3]) < 0)
+			{
+				putErrmsg("Can't authorize admin-record \
+source.", tokens[3]);
+			}
+			else
+			{
+				printText("Admin-record source authorized.");
+			}
+		}
+		else if (strcmp(tokens[2], "deny") == 0)
+		{
+			if (bp_removeAdminAuthEid(sdr, tokens[3]) < 0)
+			{
+				putErrmsg("Can't withdraw admin-record \
+source.", tokens[3]);
+			}
+			else
+			{
+				printText("Admin-record source withdrawn.");
+			}
+		}
+		else
+		{
+			SYNTAX_ERROR;
+		}
+
+		return;
+	}
+
+	if (tokenCount != 3)
+	{
+		SYNTAX_ERROR;
+		return;
+	}
+
+	if (strcmp(tokens[2], "require") == 0)
+	{
+		if (bp_setAdminAuthRequireBib(sdr, 1) < 0)
+		{
+			putErrmsg("Can't set admin-record authentication mode.",
+					NULL);
+			return;
+		}
+	}
+	else if (strcmp(tokens[2], "trust") == 0)
+	{
+		/*	Turn off require-BIB and restore the "any" sentinel,
+		 *	returning the node to accept-all.		*/
+
+		if (bp_setAdminAuthRequireBib(sdr, 0) < 0
+		|| bp_addAdminAuthEid(sdr, BP_ADMIN_AUTH_ANY) < 0)
+		{
+			putErrmsg("Can't set admin-record authentication mode.",
+					NULL);
+			return;
+		}
+	}
+	else
+	{
+		printText("Admin-record authentication must be 'require', \
+'trust', or 'allow'/'deny' <endpoint ID>.");
+		return;
+	}
+
+	printText("Admin-record authentication mode set.");
+	if (bp_agent_is_started())
+	{
+		printText("Note: the require-BIB setting is cached by running \
+daemons; restart the node for a change to it to take effect.");
+	}
+}
+
 static void	manageCrebExplicitEid(int tokenCount, char **tokens)
 {
 	Sdr	sdr = getIonsdr();
@@ -2435,6 +2610,18 @@ static void	executeManage(int tokenCount, char **tokens)
 		return;
 	}
 
+	if (strcmp(tokens[1], "disable-fragmentation") == 0)
+	{
+		manageDisableFragmentation(tokenCount, tokens);
+		return;
+	}
+
+	if (strcmp(tokens[1], "source-nofragment") == 0)
+	{
+		manageSourceNoFragment(tokenCount, tokens);
+		return;
+	}
+
 #if USING_BSL
 	if (strcmp(tokens[1], "bsl") == 0)
 	{
@@ -2452,6 +2639,12 @@ static void	executeManage(int tokenCount, char **tokens)
 	if (strcmp(tokens[1], "srmode") == 0)
 	{
 		manageSrMode(tokenCount, tokens);
+		return;
+	}
+
+	if (strcmp(tokens[1], "adminauth") == 0)
+	{
+		manageAdminAuth(tokenCount, tokens);
 		return;
 	}
 
@@ -3045,7 +3238,7 @@ the program.");
 	}
 	else					/*	Scripted.	*/
 	{
-		cmdFile = iopen(cmdFileName, O_RDONLY, 0777);
+		cmdFile = open(cmdFileName, O_RDONLY, 0777);
 		if (cmdFile < 0)
 		{
 			PERROR("Can't open command file");

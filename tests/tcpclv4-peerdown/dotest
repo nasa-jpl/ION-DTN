@@ -1,0 +1,200 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-FileCopyrightText: 2026, California Institute of Technology. ALL RIGHTS RESERVED. U.S. Government sponsorship acknowledged.
+#
+# Peer-down test for the TCPCLv4 CLA (tcpclv4).
+#
+# BP keeps no copy of a bundle that has no source once a CLA has taken it from
+# the outduct, so it cannot offer such a bundle again.  tcpclv4 therefore leaves
+# bundles in the outduct until it has a session to carry them.  Node 2 sends
+# node 3 bundles without a source while node 3 is not running; the test checks
+# that node 2 keeps them, starts node 3, and checks that every one is delivered.
+#
+# While a bundle waits, tcpclv4 has BP route it again from time to time.  So
+# before node 3 is started the test points node 2's egress plan at an address
+# where nothing listens, checks that a waiting bundle follows it there, and
+# points the plan back at node 3.
+#
+# Requires the standard bp test tools.
+
+. ../test_utils.sh
+
+# Tear ION down on every exit path, a skip or a failure included.
+trap 'killm f >/dev/null 2>&1' EXIT
+
+bundles=3
+peerduct="127.0.0.1:4777"
+deadduct="127.0.0.1:4778"
+node2="$PWD/2.ipn.tcpclv4"
+node3="$PWD/3.ipn.tcpclv4"
+
+echo "########################################"
+echo
+pwd | sed "s/\/.*\///" | xargs echo "NAME: "
+echo
+echo "PURPOSE: Testing that the TCPCLv4 CLA keeps bundles queued while"
+echo "         its peer is down, and delivers them once it is up."
+echo
+echo "########################################"
+
+failed=0
+fail() { echo "FAILURE: $1"; failed=1; }
+pass() { echo "  PASS: $1"; }
+
+# The number of bundles node 2 holds.
+held()
+{
+    (cd "$node2" && bplist count 2>/dev/null) | grep "Report count" |
+        awk '{ gsub(/[^0-9]/, "", $NF); print $NF }'
+}
+
+# True once node 2 holds no bundle.  It is called through waitForPredicate.
+# shellcheck disable=SC2329
+drained()
+{
+    [ "$(held)" = 0 ]
+}
+
+# Give node 2's bpadmin the commands in the arguments, one to a line.
+admin()
+{
+    printf '%s\n' "$@" > "$node2/admin.cmd"
+    (cd "$node2" && bpadmin admin.cmd) >/dev/null 2>&1
+}
+
+# start_node <directory>: start the ION node configured there.
+start_node()
+{
+    (
+        cd "$1" || exit 1
+        ionadmin amroc.ionrc
+        sleep 1
+        bpadmin amroc.bprc
+        sleep 1
+        ionadmin ../global.ionrc
+    ) >/dev/null 2>&1
+    waitForLog "tcpclv4 is running" "$1/ion.log" 15000 >/dev/null 2>&1
+}
+
+for t in tcpclv4 bpsource bpsink bplist; do
+    if ! command -v "$t" >/dev/null 2>&1; then
+        echo "SKIP: '$t' not found."
+        exit 2
+    fi
+done
+
+echo "Killing old ION..."
+./cleanup 2>/dev/null
+sleep 1
+
+export ION_NODE_LIST_DIR="$PWD"
+rm -f ./ion_nodes
+
+echo "Starting node 2, with node 3 down..."
+if ! start_node "$node2"; then
+    echo "ERROR: TCPCLv4 CLA daemon did not start on node 2."
+    tail -30 "$node2/ion.log" 2>/dev/null
+    exit 1
+fi
+
+# Phase 1: bundles sent while the peer is down stay queued
+echo "Phase 1: bundles for a peer that is down are kept..."
+n=1
+while [ "$n" -le "$bundles" ]; do
+    (cd "$node2" && bpsource ipn:3.1 "peer-down bundle $n") >/dev/null 2>&1
+    n=$((n + 1))
+done
+
+if waitForLog "tcpclv4 can't reach peer" "$node2/ion.log" 15000 \
+        >/dev/null 2>&1; then
+    pass "node 2 dialled node 3 and could not reach it."
+else
+    fail "node 2 did not report that it could not reach node 3."
+fi
+
+if waitForLog "no session for the queued bundles" "$node2/ion.log" 15000 \
+        >/dev/null 2>&1; then
+    pass "node 2 said that it has no session for its bundles."
+else
+    fail "node 2 did not say that it has no session for its bundles."
+fi
+
+# Several more dials fail before node 3 is started.
+sleep 5
+count=$(held)
+if [ "$count" = "$bundles" ]; then
+    pass "node 2 still holds all $bundles bundles."
+else
+    fail "node 2 holds '$count' bundles, not $bundles."
+    tail -20 "$node2/ion.log" 2>/dev/null
+fi
+
+# Phase 2: the waiting bundles follow a change of egress plan
+# The plan is pointed at an address where nothing listens.  A sender dials only
+# for a bundle in its outduct, so a dial to that address shows that BP has
+# routed a waiting bundle again.
+echo "Phase 2: bundles that are waiting follow a change of plan..."
+admin "a outduct tcpclv4 ${deadduct} ''" \
+    "d planduct tcpclv4 ${peerduct}" \
+    "a planduct ipn:3.0 tcpclv4 ${deadduct}"
+
+if waitForLog "tcpclv4 can't reach peer: ${deadduct}" "$node2/ion.log" \
+        30000 >/dev/null 2>&1; then
+    pass "a waiting bundle went to the outduct the plan now names."
+else
+    fail "no waiting bundle went to the outduct the plan now names."
+fi
+
+count=$(held)
+if [ "$count" = "$bundles" ]; then
+    pass "node 2 still holds all $bundles bundles."
+else
+    fail "node 2 holds '$count' bundles, not $bundles."
+fi
+
+# Phase 3: they are delivered once the peer is up and the plan names it
+echo "Phase 3: the bundles are delivered once the peer can be reached..."
+if ! start_node "$node3"; then
+    echo "ERROR: TCPCLv4 CLA daemon did not start on node 3."
+    tail -30 "$node3/ion.log" 2>/dev/null
+    exit 1
+fi
+
+(cd "$node3" && exec bpsink ipn:3.1 > sink.out 2>&1) &
+sink=$!
+
+admin "d planduct tcpclv4 ${deadduct}" \
+    "a planduct ipn:3.0 tcpclv4 ${peerduct}"
+
+n=1
+while [ "$n" -le "$bundles" ]; do
+    if waitForFileContent "peer-down bundle $n" "$node3/sink.out" 60000 \
+            >/dev/null 2>&1; then
+        pass "bundle $n delivered."
+    else
+        fail "bundle $n was not delivered."
+    fi
+    n=$((n + 1))
+done
+
+kill "$sink" 2>/dev/null
+wait "$sink" 2>/dev/null
+
+if waitForPredicate drained 15000 200 >/dev/null 2>&1; then
+    pass "node 2 holds no bundle any more."
+else
+    fail "node 2 still holds '$(held)' bundles."
+fi
+
+if [ "$failed" -ne 0 ]; then
+    echo "--- node 2 ion.log ---"
+    tail -30 "$node2/ion.log" 2>/dev/null
+    echo "--- node 3 ion.log ---"
+    tail -30 "$node3/ion.log" 2>/dev/null
+fi
+
+echo "Cleaning up..."
+killm f >/dev/null 2>&1
+rm -f "$node3/sink.out" "$node2/admin.cmd"
+
+exit $failed
